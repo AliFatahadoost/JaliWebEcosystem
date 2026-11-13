@@ -1,0 +1,23 @@
+# --- NetBeans (Ant-based project) ---
+**/nbproject/private/
+**/nbproject/build-impl.xml
+**/nbproject/genfiles.properties
+build/
+dist/
+nbbuild/
+nbdist/
+
+# --- Java ---
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# --- IDE / OS ---
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.swp
