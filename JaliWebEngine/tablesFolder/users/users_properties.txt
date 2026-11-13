@@ -1,5 +1,0 @@
-column::0;name::USER_ID;variableType::NUMERIC;properties::[primary key];
-column::1;name::USERNAME;variableType::STRING;properties::[not null,unique];
-column::2;name::PASSWORD;variableType::STRING;properties::[not null];
-column::3;name::BIRTHDAY;variableType::DATE;properties::];
-column::4;name::JOIN_TIME;variableType::DATETIME;properties::];
