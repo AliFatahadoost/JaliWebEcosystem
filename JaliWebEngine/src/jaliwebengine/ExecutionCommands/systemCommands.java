@@ -4,9 +4,9 @@ public class systemCommands {
     public static boolean printQuery(String commandInp)
     {
         String command = commandInp;
-        if( command.contains("print") )
+        if( command.toLowerCase().contains("print") )
         {
-            command = command.substring(command.indexOf("print"));
+            command = command.substring(command.toLowerCase().indexOf("print"));
             if(command.indexOf("\"") == -1 && command.indexOf("\\") == command.indexOf("\"") - 1)
             {
                 System.out.println("ERROR there was no \' \" \' after your print command!\n how should i know what are you printing");
@@ -15,7 +15,7 @@ public class systemCommands {
             
             int startOfText = command.indexOf("\"");
                  
-            if(!command.substring(command.indexOf("print") + 5, startOfText).equals(" "))
+            if(!command.substring(command.toLowerCase().indexOf("print") + 5, startOfText).equals(" "))
             {
                 System.out.println("ERROR there was something between the TEXT and print command");
                 return true;

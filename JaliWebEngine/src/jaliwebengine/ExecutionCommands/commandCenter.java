@@ -36,7 +36,7 @@ public class commandCenter {
     public static void commandParsingExecuter(String commandInp)
     {
     
-        String command = commandInp.toLowerCase().replaceAll(" {2,}", " ");
+        String command = commandInp.replaceAll(" {2,}", " ");
         boolean commandFound = false;
         
         commandFound = systemCommands.printQuery(command) || commandFound;
