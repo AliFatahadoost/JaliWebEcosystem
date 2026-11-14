@@ -15,6 +15,9 @@ public class QueryParse {
         
         commandFound = CreateInstructions.CreateInstructionFamily(command) || commandFound;
         commandFound = DropInstruction.DropInstructionFamily(command) || commandFound;
+        commandFound = InsertInstruction.insertInstructionFamily(command) || commandFound;
+        commandFound = SelectInstruction.selectInstructionFamily(command) || commandFound;
+        commandFound = UpdateInstruction.updateInstructionFamily(command) || commandFound;
         return commandFound;
     }
    
