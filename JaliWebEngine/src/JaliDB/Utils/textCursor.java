@@ -42,6 +42,7 @@ public class textCursor {
             nextWord = afterCursorText.substring(0);
             this.afterCursorText = "";
         }   
+        
         return nextWord;
     }
     

@@ -1,6 +1,7 @@
 package JaliDB.QueryInstructionFactories;
 
 import JaliDB.Utils.textCursor;
+import jaliwebengine.JaliWebEngine;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -36,8 +37,9 @@ public class CreateInstructionFactory {
             textCursor command = new textCursor(commandInp.substring(commandInp.toLowerCase().indexOf("create") 
                                   , (commandInp.indexOf(";") != -1)? commandInp.indexOf(";") : (commandInp.length() - 1)));
             command.getNextWord();
-            if(command.getNextWord().toLowerCase().equals("table"))
+            if(command.showNextWord().toLowerCase().equals("table"))
             {
+                command.getNextWord();
                 String tableName = command.getNextWord();
                 if(!(command.getNextWord().equals("(")))
                 {
@@ -131,7 +133,7 @@ public class CreateInstructionFactory {
                 for(columnInformation column : columns)
                 {
                     columnIndex ++;
-                    JaliDBInstruction = JaliDBInstruction + "COLUMN_NAME" + columnIndex + ":" + column.columnName + ",COLUMN_DATA_TYPE" + columnIndex 
+                    JaliDBInstruction = JaliDBInstruction + "COLUMN_NAME" + ":" + column.columnName + ",COLUMN_DATA_TYPE" 
                                         + ":" + column.dataType + ",CONSTRAINTS:{";
                     
                     for(String property : column.properties)
@@ -147,7 +149,7 @@ public class CreateInstructionFactory {
                 
                 System.out.println(JaliDBInstruction);
                 
-                Path queueFolder = Paths.get("QueueFolder");
+                Path queueFolder = Paths.get(JaliWebEngine.selectedDB+"QueueFolder");
                 Path queueFile = Paths.get(queueFolder.toString(), "TableCreationQueue.txt");
                 
                 try
@@ -168,10 +170,32 @@ public class CreateInstructionFactory {
                 }
             }
             else
-            if(command.showNextWord().toLowerCase().equals("script"))
+            if(command.showNextWord().toLowerCase().equals("database"))
             {
-            
+                command.getNextWord();
+                String dataBaseName = command.getNextWord();
+                
+                try
+                {
+                    Path newDB = Paths.get(dataBaseName+"_DB");
+                    
+                    if(!Files.exists(newDB))
+                    {
+                        Files.createDirectories(newDB);
+                        Files.createDirectories(Paths.get(newDB.toString() + "/tables"));
+                        Files.createDirectories(Paths.get(newDB.toString() + "/procedures"));
+                    }
+                    System.out.println("dataBase created");
+                
+                }
+                catch (Exception e)
+                {
+                    System.out.println("something went wrong during the creation of DB: " + e.toString());
+                }
+                
+                return true;
             }
+            System.out.println(command.showNextWord().toLowerCase());
             
             
             return true;
