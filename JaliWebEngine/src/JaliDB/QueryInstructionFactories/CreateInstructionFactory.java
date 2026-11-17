@@ -1,5 +1,6 @@
 package JaliDB.QueryInstructionFactories;
 
+import JaliDB.Utils.DBDataTypeEnum;
 import JaliDB.Utils.textCursor;
 import jaliwebengine.JaliWebEngine;
 import java.nio.file.Files;
@@ -14,13 +15,48 @@ public class CreateInstructionFactory {
     {
     
         public String columnName;
-        public String dataType;
+        public DBDataTypeEnum dataType;
+        public int dataTypeBytes;
         public ArrayList<String> properties;
         
-        public columnInformation(String columnName, String dataType)
+        public columnInformation(String columnName, String dataTypeInp)
         {
             this.columnName = columnName;
-            this.dataType = dataType;
+            String dataType = dataTypeInp.trim();
+            boolean rightType = false;
+            for(DBDataTypeEnum type : DBDataTypeEnum.values())
+            {
+                if(dataType.toLowerCase().contains(type.nameInDB.toLowerCase()))
+                {
+                    if(dataType.toLowerCase().startsWith(type.nameInDB.toLowerCase() + "(") && dataType.toLowerCase().endsWith(")"))
+                    {
+                        if(!type.canAcceptPrecision){
+                            System.out.println("the column " + columnName + " cannot accept a percision point");
+                            break;
+                        }
+                        if(textCursor.isInt(dataType.substring(dataType.indexOf(type.nameInDB + "(") + (type.nameInDB + "(").length(), dataType.indexOf(")"))))
+                            dataTypeBytes = Integer.parseInt(dataType.substring(dataType.indexOf(type.nameInDB + "(") + (type.nameInDB + "(").length(), dataType.indexOf(")")));
+                        else
+                        {
+                            System.out.println("bytes passed for column" + columnName + " was not an Integer Number");
+                            break;
+                        }
+                    }
+                    else
+                        dataTypeBytes = type.byteCount;
+                    
+                    this.dataType = type;
+                    rightType = true;
+                }
+            }
+            
+            if(!rightType)
+            {
+            
+                throw new IllegalArgumentException("the Column DataTypes had some problems in declartion check the before messages");
+            
+            }
+            
             this.properties = new ArrayList<>();
         }
         
@@ -65,13 +101,17 @@ public class CreateInstructionFactory {
                     
                     if(shouldCreateColumn)
                     {
-                        columnInformation column = new columnInformation(word, (command.showNextWord().toLowerCase().equals("string"))?
+                        columnInformation column;
+                        try{
+                        column = new columnInformation(word, (command.showNextWord().toLowerCase().equals("string"))?
                                 (command.getNextWord().toLowerCase() + command.getNextWord() + command.getNextWord()+command.getNextWord()) : command.getNextWord().toLowerCase());
-                        
-                        if(column.dataType.contains("string") && (!(column.dataType.contains("(")) || !(column.dataType.contains(")"))))
+                        }
+                        catch(Exception e)
                         {
-                            System.out.println("you haven't initilized the String Max Length please do like this example : String(50)");
+                        
+                            System.out.println("something went wrong during the creation of column " + e.toString());
                             return true;
+                        
                         }
                         
                         columns.add(column);
@@ -134,7 +174,9 @@ public class CreateInstructionFactory {
                 {
                     columnIndex ++;
                     JaliDBInstruction = JaliDBInstruction + "COLUMN_NAME" + ":" + column.columnName + ",COLUMN_DATA_TYPE" 
-                                        + ":" + column.dataType + ",CONSTRAINTS:{";
+                    + ":" + column.dataType.toString() +
+                    ((column.dataType.canAcceptPrecision && column.dataTypeBytes != column.dataType.byteCount)?("("+ column.dataTypeBytes +")"): "")
+                    + ",CONSTRAINTS:{";
                     
                     for(String property : column.properties)
                     {

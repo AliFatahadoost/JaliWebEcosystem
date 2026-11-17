@@ -60,4 +60,11 @@ public class textCursor {
         return nextWord;
     }
     
+    
+    public static boolean isInt(String txt)
+    {
+        try{Integer.parseInt(txt); return true;}
+        catch(NumberFormatException e){return false;}
+    }
+    
 }
