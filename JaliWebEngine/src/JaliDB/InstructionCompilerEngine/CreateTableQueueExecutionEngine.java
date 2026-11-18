@@ -33,15 +33,15 @@ public class CreateTableQueueExecutionEngine {
             {
                 if(dataType.toLowerCase().contains(type.nameInDB.toLowerCase()))
                 {
-                    if(dataType.startsWith(type.nameInDB + "(") && dataType.endsWith(")"))
+                    if(dataType.toLowerCase().startsWith(type.nameInDB.toLowerCase() + "(") && dataType.endsWith(")"))
                     {
                         if(!type.canAcceptPrecision)
                         {
                             System.out.println("the column " + columnName + " cannot accept a percision point");
                             break;
                         }
-                        if(textCursor.isInt(dataType.substring(dataType.indexOf(type.nameInDB + "(") + (type.nameInDB + "(").length(), dataType.indexOf(")"))))
-                            dataTypeBytes = Integer.parseInt(dataType.substring(dataType.indexOf(type.nameInDB + "(") + (type.nameInDB + "(").length(), dataType.indexOf(")")));
+                        if(textCursor.isInt(dataType.substring(dataType.indexOf(type.nameInDB + "(") + (type.nameInDB + "(").length() + 1, dataType.indexOf(")"))))
+                            dataTypeBytes = Integer.parseInt(dataType.substring(dataType.indexOf(type.nameInDB + "(") + (type.nameInDB + "(").length() + 1, dataType.indexOf(")")));
                         else
                         {
                             System.out.println("bytes passed for column" + columnName + " was not an Integer Number");
@@ -227,8 +227,9 @@ public class CreateTableQueueExecutionEngine {
             
             for(column Column : Table.columns)
             {
-                totalBytesPerRow = Column.dataTypeBytes;
+                totalBytesPerRow += Column.dataTypeBytes + 1;
             }
+            totalBytesPerRow -= 1;
             
             Files.createDirectories(tableIndexDir);
             
@@ -254,13 +255,13 @@ public class CreateTableQueueExecutionEngine {
             
             for(column Column : Table.columns){
                 if(Column.constraints.contains("PRIMARY KEY")){
-                    systemIndexFile = Paths.get(tableIndexDir.toString(),"primaryIndex_"+ Column.columnName +".txt");
+                    systemIndexFile = Paths.get(tableIndexDir.toString(),"numericIndex_"+ Column.columnName +".txt");
                     Files.createFile(systemIndexFile);
                     Files.write(systemIndexFile, "current_index:0;".getBytes());
                     continue;
                 }
                 if(Column.constraints.contains("AUTO INCREMENT")){
-                    systemIndexFile = Paths.get(tableIndexDir.toString(),"incrementingData_"+ Column.columnName +".txt");
+                    systemIndexFile = Paths.get(tableIndexDir.toString(),"numericIndex_"+ Column.columnName +".txt");
                     Files.createFile(systemIndexFile);
                     Files.write(systemIndexFile, "current_index:0;".getBytes());
                     continue;

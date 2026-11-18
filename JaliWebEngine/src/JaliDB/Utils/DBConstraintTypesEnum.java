@@ -11,4 +11,19 @@ public enum DBConstraintTypesEnum {
         this.syntax = syntax;
     }
     
+    public static DBConstraintTypesEnum getTypeByName(String constraintSyntax)
+    {
+        for(DBConstraintTypesEnum type : DBConstraintTypesEnum.values())
+        {
+            if(type.syntax.toLowerCase().equals(constraintSyntax))
+            {
+            
+                return type;
+            
+            }
+        }
+        
+        return null;
+    }
+    
 }

@@ -189,8 +189,6 @@ public class CreateInstructionFactory {
                 JaliDBInstruction = JaliDBInstruction.substring(0 , JaliDBInstruction.length() - 1);
                 JaliDBInstruction = JaliDBInstruction + "]\n" ;
                 
-                System.out.println(JaliDBInstruction);
-                
                 Path queueFolder = Paths.get(JaliWebEngine.selectedDB+"QueueFolder");
                 Path queueFile = Paths.get(queueFolder.toString(), "TableCreationQueue.txt");
                 
