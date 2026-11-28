@@ -4,9 +4,19 @@ import java.util.ArrayList;
 
 public class ColumnTemplates {
     
-    TableTemplates Table;
     String columnName;
     DataTypeTemplates type;
-    ArrayList<ConstraintsTemplates> constraints;
     
+    
+    public ColumnTemplates(String columnName, DataTypeTemplates type)
+    {
+        this.columnName = columnName;
+        this.type = type;
+    }
+    
+    
+    public int getColumnByteSize()
+    {
+        return this.type.byteSize;
+    }
 }

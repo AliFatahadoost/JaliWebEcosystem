@@ -11,7 +11,7 @@ public class DataTypeTemplates {
     
     private enum DataTypeEnum{
         Numeric("Numeric", 8), Text("Text", 255), Decimal("Decimal", 8), Date("Date", 10), Time("Time", 8), DateTime("DateTime", 19),
-        DataFile("DataFile", -1);
+        DataFile("DataFile", -1), Boolean("boolean", 1);
 
         private final String syntaxName;
         private final int defaultByteSize;
@@ -51,6 +51,9 @@ public class DataTypeTemplates {
     public boolean canDataBeStoredInMe(String data)
     {
         if(this.type.equals(DataTypeEnum.DataFile) || data.toLowerCase().equals("null"))
+            return true;
+        else 
+        if(this.type.equals(DataTypeEnum.Boolean) || data.toLowerCase().equals("0") || data.toLowerCase().equals("1"))
             return true;
         else 
         if(this.type.equals(DataTypeEnum.Text) && data.startsWith("`") && data.endsWith("`") && data.length() >= 2 && data.length() <= this.byteSize)
@@ -119,7 +122,7 @@ public class DataTypeTemplates {
         dataType.type = getTypeByName(dataTypeName);
         
         if(dataType.type.equals(DataTypeEnum.Date) || dataType.type.equals(DataTypeEnum.DateTime) || dataType.type.equals(DataTypeEnum.Time) ||
-           dataType.type.equals(DataTypeEnum.DataFile))
+           dataType.type.equals(DataTypeEnum.DataFile) || dataType.type.equals(DataTypeEnum.Boolean))
             throw new Exception("this DataType doesn't support a user Defined byteSize please remove the byteSize from the method input");
         
         if(byteSize < 1)
@@ -196,7 +199,7 @@ public class DataTypeTemplates {
             return this.type.syntaxName+"("+byteSize+","+precision+")";
         else 
         if(type.equals(DataTypeEnum.Date) || type.equals(DataTypeEnum.DateTime) || type.equals(DataTypeEnum.Time) ||
-           type.equals(DataTypeEnum.DataFile))
+           type.equals(DataTypeEnum.DataFile) || type.equals(DataTypeEnum.Boolean))
             return this.type.syntaxName;
         else
             return this.type.syntaxName+"("+byteSize+")";
