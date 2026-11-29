@@ -1,89 +1,338 @@
 package jaliwebengine.JaliUtils;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 public class wordParser {
-    
-    private String text;
+
+    private final String text;
+    private final List<String> tokens;
+
+    private int cursor = 0;
+
     private String selectedWord = "";
-    private String textBeforeCursor = "";
-    private String textAfterCursor;
-    
-    public wordParser(String text)
-    {
-        this.text = text.replace(",", " , ")
-                        .replace("(", " ( ")
-                        .replace(")", " ) ")
-                        .replace("[", " [ ")
-                        .replace("]", " ] ")
-                        .replace("{", " { ")
-                        .replace("}", " } ")
-                        .replace(";", " ; ")
-                        .replace("=", " = ")
-                        .replace("`", " ` ")
-                        .strip().replaceAll("\\s+", " ");
-        this.textAfterCursor = this.text;
+
+
+    public wordParser(String text) {
+
+        if (text == null) {
+            throw new IllegalArgumentException(
+                    "Parser input cannot be null."
+            );
+        }
+
+        this.text = text;
+        this.tokens = tokenize(text);
     }
-    
-    public String getCurrentWord(){return this.selectedWord;}
-    public String goToNextWord()
-    {
-        this.textAfterCursor = textAfterCursor.strip();
-        this.textBeforeCursor = textBeforeCursor.strip();
-        String temp;
-        if(textAfterCursor.indexOf(" ") != -1){
-            temp = textAfterCursor.substring(0, textAfterCursor.indexOf(" "));
-            //textBeforeCursor = textAfterCursor.substring(0, textAfterCursor.indexOf(" ")) +" "+ textBeforeCursor;
-            textAfterCursor = textAfterCursor.substring(textAfterCursor.indexOf(" ")).strip();
-        }
-        else
-        {
-            temp = textAfterCursor.substring(0);
-            //textBeforeCursor = textAfterCursor.substring(0) +" "+ textBeforeCursor;
-            textAfterCursor = "";
-        }
-        if(temp.contains("`"))
-        {
-            if(textAfterCursor.indexOf("`") != -1){
-                temp = temp + textAfterCursor.substring(0, textAfterCursor.indexOf("`") + 1);
-                //textBeforeCursor = textAfterCursor.substring(0, textAfterCursor.indexOf("`") + 1) +" "+ textBeforeCursor;
-                textAfterCursor = textAfterCursor.substring(textAfterCursor.indexOf("`") + 1);
-            }
-            else
-                System.out.println("the string which you started with ` doesn't end with an ` which causes problems in the parser");
-        }   
-        this.selectedWord = temp.replace(" `", "`").replace("` ", "`").replace(" ` ", "`");
-        textBeforeCursor = temp + " " + textBeforeCursor + " ";
-        return this.selectedWord;
+
+
+    /*
+     * Returns the currently selected token.
+     */
+    public String getCurrentWord() {
+        return selectedWord;
     }
-    
-    public String goToPastWord()
-    {
-        this.textAfterCursor = textAfterCursor.strip();
-        this.textBeforeCursor = textBeforeCursor.strip();
-        
-        String temp;
-        if(textBeforeCursor.indexOf(" ") != -1){
-            temp = textBeforeCursor.substring(0, textBeforeCursor.indexOf(" "));
-            //textAfterCursor = textBeforeCursor.substring(0, textBeforeCursor.indexOf(" ")) +" "+ textAfterCursor;
-            textBeforeCursor = textBeforeCursor.substring(textBeforeCursor.indexOf(" ")).strip();
+
+
+    /*
+     * Returns the next token.
+     *
+     * Returns an empty string when there are no more tokens.
+     */
+    public String goToNextWord() {
+
+        if (!hasNext()) {
+            selectedWord = "";
+            return "";
         }
-        else
-        {
-            temp = textBeforeCursor.substring(0);
-            //textAfterCursor = textBeforeCursor.substring(0) +" "+ textAfterCursor;
-            textBeforeCursor = "";
+
+        selectedWord = tokens.get(cursor);
+
+        cursor++;
+
+        return selectedWord;
+    }
+
+
+    /*
+     * Returns the previous token.
+     *
+     * Moving backwards also updates the cursor.
+     */
+    public String goToPastWord() {
+
+        if (!hasPrevious()) {
+            selectedWord = "";
+            return "";
         }
-        if(temp.contains("`"))
-        {
-            if(textBeforeCursor.indexOf("`") != -1){
-                temp = temp + textBeforeCursor.substring(0, textBeforeCursor.indexOf("`") + 1);
-                //textAfterCursor = textBeforeCursor.substring(0, textBeforeCursor.indexOf("`") + 1) +" "+ textAfterCursor;
-                textBeforeCursor = textBeforeCursor.substring(textBeforeCursor.indexOf("`") + 1);
+
+        cursor--;
+
+        selectedWord = tokens.get(cursor);
+
+        return selectedWord;
+    }
+
+
+    /*
+     * Checks whether another token exists.
+     */
+    public boolean hasNext() {
+        return cursor < tokens.size();
+    }
+
+
+    /*
+     * Checks whether a previous token exists.
+     */
+    public boolean hasPrevious() {
+        return cursor > 0;
+    }
+
+
+    /*
+     * Returns the current token position.
+     */
+    public int getCursorPosition() {
+        return cursor;
+    }
+
+
+    /*
+     * Returns the total number of tokens.
+     */
+    public int getTokenCount() {
+        return tokens.size();
+    }
+
+
+    /*
+     * Returns an unmodifiable view of all tokens.
+     */
+    public List<String> getTokens() {
+        return Collections.unmodifiableList(tokens);
+    }
+
+
+    /*
+     * Resets navigation to the beginning.
+     */
+    public void reset() {
+
+        cursor = 0;
+        selectedWord = "";
+    }
+
+
+    /*
+     * Tokenizes SQL input.
+     *
+     * Backtick-delimited strings remain a single token.
+     * Multi-character comparison operators remain together.
+     */
+    private List<String> tokenize(String input) {
+
+        ArrayList<String> result = new ArrayList<>();
+
+        StringBuilder token = new StringBuilder();
+
+        int i = 0;
+
+        while (i < input.length()) {
+
+            char current = input.charAt(i);
+
+
+            // Ignore whitespace.
+
+            if (Character.isWhitespace(current)) {
+
+                addToken(result, token);
+
+                i++;
+
+                continue;
             }
-            else
-                System.out.println("the string which you started with ` doesn't end with an ` which causes problems in the parser");
-        }   
-        this.selectedWord = temp.replace(" `", "`").replace("` ", "`").replace(" ` ", "`");
-        textAfterCursor = temp + " " + textAfterCursor + " ";
-        return this.selectedWord;
+
+
+            // Handle backtick-delimited strings.
+
+            if (current == '`') {
+
+                addToken(result, token);
+
+                StringBuilder quoted = new StringBuilder();
+
+                quoted.append(current);
+
+                i++;
+
+                boolean closed = false;
+
+                while (i < input.length()) {
+
+                    char next = input.charAt(i);
+
+                    quoted.append(next);
+
+                    i++;
+
+                    if (next == '`') {
+
+                        // Two consecutive backticks represent
+                        // an escaped backtick inside a string.
+
+                        if (i < input.length()
+                                && input.charAt(i) == '`') {
+
+                            quoted.append('`');
+
+                            i++;
+
+                        } else {
+
+                            closed = true;
+
+                            break;
+                        }
+                    }
+                }
+
+                if (!closed) {
+
+                    throw new IllegalArgumentException(
+                            "Unclosed backtick string."
+                    );
+                }
+
+                result.add(quoted.toString());
+
+                continue;
+            }
+
+
+            // Handle punctuation.
+
+            if (isPunctuation(current)) {
+
+                addToken(result, token);
+
+                result.add(String.valueOf(current));
+
+                i++;
+
+                continue;
+            }
+
+
+            // Handle SQL operators.
+
+            if (isOperator(current)) {
+
+                addToken(result, token);
+
+                String operator = String.valueOf(current);
+
+                if (i + 1 < input.length()) {
+
+                    char next = input.charAt(i + 1);
+
+                    if (isCombinedOperator(current, next)) {
+
+                        operator += next;
+
+                        i++;
+                    }
+                }
+
+                result.add(operator);
+
+                i++;
+
+                continue;
+            }
+
+
+            // Ordinary characters belong to the current token.
+
+            token.append(current);
+
+            i++;
+        }
+
+
+        // Add the final token.
+
+        addToken(result, token);
+
+        return result;
+    }
+
+
+    /*
+     * Adds a token if the builder contains something.
+     */
+    private void addToken(
+            List<String> result,
+            StringBuilder token
+    ) {
+
+        if (token.length() > 0) {
+
+            result.add(token.toString());
+
+            token.setLength(0);
+        }
+    }
+
+
+    /*
+     * SQL punctuation characters.
+     */
+    private boolean isPunctuation(char character) {
+
+        return character == ','
+                || character == '('
+                || character == ')'
+                || character == '['
+                || character == ']'
+                || character == '{'
+                || character == '}'
+                || character == ';';
+    }
+
+
+    /*
+     * SQL operator characters.
+     */
+    private boolean isOperator(char character) {
+
+        return character == '='
+                || character == '<'
+                || character == '>'
+                || character == '!'
+                || character == '+'
+                || character == '-'
+                || character == '*'
+                || character == '/'
+                || character == '%';
+    }
+
+
+    /*
+     * Recognizes multi-character operators.
+     */
+    private boolean isCombinedOperator(
+            char first,
+            char second
+    ) {
+
+        return (first == '<' && second == '=')
+                || (first == '>' && second == '=')
+                || (first == '!' && second == '=')
+                || (first == '<' && second == '>')
+                || (first == '<' && second == '<')
+                || (first == '>' && second == '>');
     }
 }

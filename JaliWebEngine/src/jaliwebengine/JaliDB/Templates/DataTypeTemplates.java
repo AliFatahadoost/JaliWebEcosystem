@@ -1,208 +1,487 @@
 package jaliwebengine.JaliDB.Templates;
 
-import jaliwebengine.JaliUtils.*;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.ResolverStyle;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class DataTypeTemplates {
-    
-    
+
     DataTypeEnum type;
     int byteSize;
     int precision;
-    
-    private enum DataTypeEnum{
-        Numeric("Numeric", 8), Text("Text", 255), Decimal("Decimal", 8), Date("Date", 10), Time("Time", 8), DateTime("DateTime", 19),
-        DataFile("DataFile", -1), Boolean("boolean", 1);
+
+    private enum DataTypeEnum {
+
+        Numeric("Numeric", 8),
+        Text("Text", 255),
+        Decimal("Decimal", 8),
+        Date("Date", 10),
+        Time("Time", 8),
+        DateTime("DateTime", 19),
+        DataFile("DataFile", -1),
+        Boolean("boolean", 1);
 
         private final String syntaxName;
         private final int defaultByteSize;
 
-        DataTypeEnum(String syntaxName, int defaultByteSize)
-        {
+        DataTypeEnum(String syntaxName, int defaultByteSize) {
             this.syntaxName = syntaxName;
             this.defaultByteSize = defaultByteSize;
         }
     }
-    
-    public static DataTypeTemplates loadDataTypeFromMetaData(String metaData) throws Exception
-    {
-        wordParser p = new wordParser(metaData);
-        
-        String dataTypeName = p.goToNextWord();
-        p.goToNextWord();
-        if(p.getCurrentWord().equals(""))
-            return getDataTypeObj(dataTypeName);
-        else
-        if(p.getCurrentWord().equals("("))
-        {
-            int byteSize = Integer.parseInt(p.goToNextWord());
-            
-            if(p.goToNextWord().equals(","))
-            {
-                int precision = Integer.parseInt(p.goToNextWord());
-                return getDataTypeObj(dataTypeName, byteSize, precision);
-            }
-            
-            return getDataTypeObj(dataTypeName, byteSize);
+
+    private static final Pattern TYPE_PATTERN =
+            Pattern.compile(
+                    "^\\s*([a-zA-Z]+)\\s*(?:\\(\\s*(\\d+)\\s*(?:,\\s*(\\d+)\\s*)?\\))?\\s*$"
+            );
+
+    private static final Pattern INTEGER_PATTERN =
+            Pattern.compile("^[+-]?\\d+$");
+
+    private static final Pattern DECIMAL_PATTERN =
+            Pattern.compile("^[+-]?\\d+(?:\\.\\d+)?$");
+
+    private static final DateTimeFormatter DATE_FORMAT =
+            new DateTimeFormatterBuilder()
+                    .appendPattern("uuuu-MM-dd")
+                    .toFormatter(Locale.ROOT)
+                    .withResolverStyle(ResolverStyle.STRICT);
+
+    private static final DateTimeFormatter TIME_FORMAT =
+            new DateTimeFormatterBuilder()
+                    .appendPattern("HH:mm:ss")
+                    .toFormatter(Locale.ROOT)
+                    .withResolverStyle(ResolverStyle.STRICT);
+
+    private static final DateTimeFormatter DATETIME_FORMAT =
+            new DateTimeFormatterBuilder()
+                    .appendPattern("uuuu-MM-dd HH:mm:ss")
+                    .toFormatter(Locale.ROOT)
+                    .withResolverStyle(ResolverStyle.STRICT);
+
+    private DataTypeTemplates() {
+    }
+
+    /*
+     * Loads a data type from its metadata representation.
+     *
+     * Examples:
+     * Numeric(10)
+     * Text(255)
+     * Decimal(10,2)
+     * Date
+     * Boolean
+     * DataFile
+     */
+    public static DataTypeTemplates loadDataTypeFromMetaData(
+            String metaData
+    ) throws Exception {
+
+        if (metaData == null || metaData.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Data type metadata cannot be empty."
+            );
         }
-        
-        throw new Exception ("invalid meta Data Estatement Couldn't extract dataType");
+
+        Matcher matcher = TYPE_PATTERN.matcher(metaData);
+
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException(
+                    "Invalid data type metadata: " + metaData
+            );
+        }
+
+        String typeName = matcher.group(1);
+        String byteSizeText = matcher.group(2);
+        String precisionText = matcher.group(3);
+
+        if (byteSizeText == null) {
+            return getDataTypeObj(typeName);
+        }
+
+        int byteSize = Integer.parseInt(byteSizeText);
+
+        if (precisionText != null) {
+            int precision = Integer.parseInt(precisionText);
+
+            return getDataTypeObj(
+                    typeName,
+                    byteSize,
+                    precision
+            );
+        }
+
+        return getDataTypeObj(typeName, byteSize);
     }
-    
-    public boolean canDataBeStoredInMe(String data)
-    {
-        if(this.type.equals(DataTypeEnum.DataFile) || data.toLowerCase().equals("null"))
+
+    /*
+     * Checks whether a supplied value can be stored
+     * using this data type.
+     *
+     * The string "null" is accepted here.
+     * NOT NULL enforcement belongs to constraints.
+     */
+    public boolean canDataBeStoredInMe(String data) {
+
+        if (data == null) {
+            return false;
+        }
+
+        if (data.equalsIgnoreCase("null")) {
             return true;
-        else 
-        if(this.type.equals(DataTypeEnum.Boolean) || data.toLowerCase().equals("0") || data.toLowerCase().equals("1"))
-            return true;
-        else 
-        if(this.type.equals(DataTypeEnum.Text) && data.startsWith("`") && data.endsWith("`") && data.length() >= 2 && data.length() <= this.byteSize)
-            return true;
-        else 
-        if(this.type.equals(DataTypeEnum.Numeric) && isValidNumber.IsStringInt(data) && data.length() <= this.byteSize)
-            return true;
-        else 
-        if(this.type.equals(DataTypeEnum.Decimal) && isValidNumber.IsStringDecimal(data) && data.length() <= this.byteSize)
-            return true;
-        else 
-        if(this.type.equals(DataTypeEnum.Date) && data.matches("\\d{4}-\\d{2}-\\d{2}") && data.length() == this.byteSize)
-            return true;
-        else 
-        if(this.type.equals(DataTypeEnum.Time) && data.matches("\\d{2}:\\d{2}:\\d{2}") && data.length() == this.byteSize)
-            return true;
-        else 
-        if(this.type.equals(DataTypeEnum.DateTime) && data.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}") && data.length() == this.byteSize)
-            return true;
-        
-        return false;
+        }
+
+        try {
+
+            switch (type) {
+
+                case DataFile:
+                    return true;
+
+                case Boolean:
+                    return data.equalsIgnoreCase("true")
+                            || data.equalsIgnoreCase("false")
+                            || data.equals("0")
+                            || data.equals("1");
+
+                case Text:
+                    return isValidText(data);
+
+                case Numeric:
+                    return isValidNumeric(data);
+
+                case Decimal:
+                    return isValidDecimal(data);
+
+                case Date:
+                    return isValidDate(data);
+
+                case Time:
+                    return isValidTime(data);
+
+                case DateTime:
+                    return isValidDateTime(data);
+
+                default:
+                    return false;
+            }
+
+        } catch (Exception e) {
+            return false;
+        }
     }
-    
-    
-    public String getName()
-    {
-        return this.type.syntaxName;
+
+    private boolean isValidText(String data) {
+
+        if (!data.startsWith("`") || !data.endsWith("`")) {
+            return false;
+        }
+
+        if (data.length() < 2) {
+            return false;
+        }
+
+        int actualByteSize =
+                data.getBytes(StandardCharsets.UTF_8).length;
+
+        return actualByteSize <= byteSize;
     }
-    
-    public int getByteSize() throws Exception
-    {
-        if(!this.type.equals(DataTypeEnum.DataFile))
-            return this.byteSize;
-        else
-            throw new Exception("this is a DataFile and doesn't have a predefined size");
+
+    private boolean isValidNumeric(String data) {
+
+        if (!INTEGER_PATTERN.matcher(data).matches()) {
+            return false;
+        }
+
+        if (data.length() > byteSize) {
+            return false;
+        }
+
+        try {
+            new BigInteger(data);
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
-    
-    public int getprecision() throws Exception
-    {
-        if(this.type.equals(DataTypeEnum.Decimal))
-            return this.precision;
-        else
-            throw new Exception("this is a non-decimal Type and doesn't have a precision point");
+
+    private boolean isValidDecimal(String data) {
+
+        if (!DECIMAL_PATTERN.matcher(data).matches()) {
+            return false;
+        }
+
+        if (data.length() > byteSize) {
+            return false;
+        }
+
+        try {
+
+            BigDecimal value = new BigDecimal(data);
+
+            int actualPrecision =
+                    Math.max(0, value.stripTrailingZeros().scale());
+
+            return actualPrecision <= precision;
+
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
-    
-    public static DataTypeTemplates getDataTypeObj(String dataTypeName) throws Exception
-    {
+
+    private boolean isValidDate(String data) {
+
+        if (data.length() != 10) {
+            return false;
+        }
+
+        try {
+            LocalDate.parse(data, DATE_FORMAT);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isValidTime(String data) {
+
+        if (data.length() != 8) {
+            return false;
+        }
+
+        try {
+            LocalTime.parse(data, TIME_FORMAT);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isValidDateTime(String data) {
+
+        if (data.length() != 19) {
+            return false;
+        }
+
+        try {
+            LocalDateTime.parse(data, DATETIME_FORMAT);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public String getName() {
+        return type.syntaxName;
+    }
+
+    public int getByteSize() throws Exception {
+
+        if (type != DataTypeEnum.DataFile) {
+            return byteSize;
+        }
+
+        throw new Exception(
+                "DataFile does not have a predefined byte size."
+        );
+    }
+
+    public int getprecision() throws Exception {
+
+        if (type == DataTypeEnum.Decimal) {
+            return precision;
+        }
+
+        throw new Exception(
+                "This data type does not have decimal precision."
+        );
+    }
+
+    public boolean isVariableLength() {
+        return type == DataTypeEnum.DataFile;
+    }
+
+    public boolean isNumeric() {
+        return type == DataTypeEnum.Numeric
+                || type == DataTypeEnum.Decimal;
+    }
+
+    public boolean isText() {
+        return type == DataTypeEnum.Text;
+    }
+
+    public boolean isBoolean() {
+        return type == DataTypeEnum.Boolean;
+    }
+
+    /*
+     * Creates a data type using its default size.
+     */
+    public static DataTypeTemplates getDataTypeObj(
+            String dataTypeName
+    ) throws Exception {
+
         DataTypeTemplates dataType = new DataTypeTemplates();
+
         dataType.type = getTypeByName(dataTypeName);
         dataType.byteSize = dataType.type.defaultByteSize;
-        
-        if(dataType.type.equals(DataTypeEnum.Decimal))
-        {
+
+        if (dataType.type == DataTypeEnum.Decimal) {
             dataType.precision = 2;
-        }
-        else{
+        } else {
             dataType.precision = -1;
         }
-        
+
         return dataType;
     }
-    
-    public static DataTypeTemplates getDataTypeObj(String dataTypeName, int byteSize) throws Exception
-    {
+
+    /*
+     * Creates a data type with a custom byte size.
+     */
+    public static DataTypeTemplates getDataTypeObj(
+            String dataTypeName,
+            int byteSize
+    ) throws Exception {
+
         DataTypeTemplates dataType = new DataTypeTemplates();
+
         dataType.type = getTypeByName(dataTypeName);
-        
-        if(dataType.type.equals(DataTypeEnum.Date) || dataType.type.equals(DataTypeEnum.DateTime) || dataType.type.equals(DataTypeEnum.Time) ||
-           dataType.type.equals(DataTypeEnum.DataFile) || dataType.type.equals(DataTypeEnum.Boolean))
-            throw new Exception("this DataType doesn't support a user Defined byteSize please remove the byteSize from the method input");
-        
-        if(byteSize < 1)
-            throw new Exception("this Version of the getDataTypeObj doesn't support types without a `data size > 0`"
-                    + " dataTypes if you want to save files remove the byteSize from the method call");
-        
+
+        if (dataType.type == DataTypeEnum.Date
+                || dataType.type == DataTypeEnum.DateTime
+                || dataType.type == DataTypeEnum.Time
+                || dataType.type == DataTypeEnum.DataFile
+                || dataType.type == DataTypeEnum.Boolean) {
+
+            throw new IllegalArgumentException(
+                    "This data type does not support a custom byte size."
+            );
+        }
+
+        if (byteSize < 1) {
+            throw new IllegalArgumentException(
+                    "Byte size must be greater than zero."
+            );
+        }
+
         dataType.byteSize = byteSize;
-        
-        if(dataType.type.equals(DataTypeEnum.Decimal))
-        {
+
+        if (dataType.type == DataTypeEnum.Decimal) {
             dataType.precision = 2;
-        }
-        else{
+
+            if (dataType.precision > byteSize - 2) {
+                throw new IllegalArgumentException(
+                        "Byte size is too small for the default decimal precision."
+                );
+            }
+
+        } else {
             dataType.precision = -1;
         }
-        
+
         return dataType;
     }
-    
-    public static DataTypeTemplates getDataTypeObj(String dataTypeName, int byteSize, int precision) throws Exception
-    {
+
+    /*
+     * Creates a Decimal data type with custom size
+     * and decimal precision.
+     */
+    public static DataTypeTemplates getDataTypeObj(
+            String dataTypeName,
+            int byteSize,
+            int precision
+    ) throws Exception {
+
         DataTypeTemplates dataType = new DataTypeTemplates();
+
         dataType.type = getTypeByName(dataTypeName);
-        
-        if(!dataType.type.equals(DataTypeEnum.Decimal))
-            throw new Exception("this version of the getDataTypeObj only support Decimal dataTypes which why it takes"
-                    + " precision point if your type is anything but Decimal remove the precision points in the method call");
-        
-        if(byteSize < 1)
-            throw new Exception("this Version of the getDataTypeObj doesn't support types without a `data size > 0`"
-                    + " dataTypes if you want to save files remove the byteSize from the method call");
-        
-        if(precision < 1)
-            throw new Exception("this Version of the getDataTypeObj doesn't support types without a `precision > 0`"
-                    + " dataTypes if you want to save non-decimal data remove the precision from the method call");
-        
-        if(precision > byteSize - 2)
-            throw new Exception("the precision declared causes the decimal points to be larger then all of the bytes placed for this"
-                    + "DataType container");
-        
-        
+
+        if (dataType.type != DataTypeEnum.Decimal) {
+            throw new IllegalArgumentException(
+                    "Custom precision is only supported by Decimal."
+            );
+        }
+
+        if (byteSize < 1) {
+            throw new IllegalArgumentException(
+                    "Byte size must be greater than zero."
+            );
+        }
+
+        if (precision < 1) {
+            throw new IllegalArgumentException(
+                    "Decimal precision must be greater than zero."
+            );
+        }
+
+        if (precision > byteSize - 2) {
+            throw new IllegalArgumentException(
+                    "Decimal precision is too large for the specified byte size."
+            );
+        }
+
+        dataType.byteSize = byteSize;
         dataType.precision = precision;
-        dataType.byteSize = byteSize;
+
         return dataType;
     }
-    
-    private static DataTypeEnum getTypeByName(String name) throws Exception
-    {
-        for(DataTypeEnum type : DataTypeEnum.values())
-        {
-            if(type.syntaxName.toLowerCase().equals(name.toLowerCase()))
-                return type;
+
+    private static DataTypeEnum getTypeByName(
+            String name
+    ) throws Exception {
+
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Data type name cannot be empty."
+            );
         }
-        
-        throw new Exception("given syntax name had no valid dataType");
+
+        for (DataTypeEnum type : DataTypeEnum.values()) {
+
+            if (type.syntaxName.equalsIgnoreCase(name.trim())) {
+                return type;
+            }
+        }
+
+        throw new IllegalArgumentException(
+                "Unknown data type: " + name
+        );
     }
-    
+
     @Override
-    public String toString()
-    {
-        if(type.equals(DataTypeEnum.Decimal))
-            return this.type.syntaxName+"("+byteSize+","+precision+")";
-        else 
-        if(type.equals(DataTypeEnum.Date) || type.equals(DataTypeEnum.DateTime) || type.equals(DataTypeEnum.Time) ||
-           type.equals(DataTypeEnum.DataFile))
-            return this.type.syntaxName;
-        else
-            return this.type.syntaxName+"("+byteSize+")";
+    public String toString() {
+        return genMetaData();
     }
-    
-    public String genMetaData()
-    {
-        if(type.equals(DataTypeEnum.Decimal))
-            return this.type.syntaxName+"("+byteSize+","+precision+")";
-        else 
-        if(type.equals(DataTypeEnum.Date) || type.equals(DataTypeEnum.DateTime) || type.equals(DataTypeEnum.Time) ||
-           type.equals(DataTypeEnum.DataFile) || type.equals(DataTypeEnum.Boolean))
-            return this.type.syntaxName;
-        else
-            return this.type.syntaxName+"("+byteSize+")";
+
+    /*
+     * Generates the canonical metadata representation.
+     */
+    public String genMetaData() {
+
+        if (type == DataTypeEnum.Decimal) {
+            return type.syntaxName
+                    + "(" + byteSize
+                    + "," + precision + ")";
+        }
+
+        if (type == DataTypeEnum.Date
+                || type == DataTypeEnum.DateTime
+                || type == DataTypeEnum.Time
+                || type == DataTypeEnum.DataFile
+                || type == DataTypeEnum.Boolean) {
+
+            return type.syntaxName;
+        }
+
+        return type.syntaxName + "(" + byteSize + ")";
     }
-    
 }
