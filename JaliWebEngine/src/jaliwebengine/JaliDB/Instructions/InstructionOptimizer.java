@@ -56,7 +56,10 @@ public final class InstructionOptimizer {
      *         or zero if no suitable batch or worker is available.
      */
     public synchronized int optimizeOnce() throws IOException {
-
+        
+        synchronized (mainQueue) {
+        
+        
         List<JaliInstruction> mainSnapshot =
                 mainQueue.snapshot();
 
@@ -240,6 +243,7 @@ public final class InstructionOptimizer {
         }
 
         return batch.size();
+        }
     }
 
 

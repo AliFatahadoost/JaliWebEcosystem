@@ -25,7 +25,8 @@ public final class JaliInstruction {
         ALTER_DROP_COLUMN,
         INSERT,
         UPDATE,
-        SELECT
+        SELECT,
+        DELETE
     }
 
     public enum ExecutionStatus {

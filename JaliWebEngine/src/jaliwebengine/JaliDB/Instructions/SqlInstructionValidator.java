@@ -75,7 +75,8 @@ public final class SqlInstructionValidator {
             case INSERT:
             case UPDATE:
             case SELECT:
-
+            case DELETE:
+                
                 requireName(databaseName, "Database name");
                 requireName(tableName, "Table name");
 

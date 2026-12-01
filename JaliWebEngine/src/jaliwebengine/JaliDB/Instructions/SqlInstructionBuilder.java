@@ -1,10 +1,14 @@
 package jaliwebengine.JaliDB.Instructions;
 
+import jaliwebengine.JaliDB.Instructions.Parsing.Statements.Select.SelectJoinClause;
+import jaliwebengine.JaliDB.Instructions.Parsing.Statements.Select.SelectTableReference;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Locale;
 
 public class SqlInstructionBuilder {
 
@@ -37,12 +41,6 @@ public class SqlInstructionBuilder {
         return build(statement, parameters, null);
     }
 
-    /**
-     * Builds an instruction using an explicit database context.
-     *
-     * The database context belongs to this instruction only.
-     * It is never stored as shared mutable state.
-     */
     public JaliInstruction build(
             String sql,
             List<String> parameters,
@@ -55,9 +53,6 @@ public class SqlInstructionBuilder {
         return build(statement, parameters, databaseName);
     }
 
-    /**
-     * Builds an instruction from an already parsed statement.
-     */
     public JaliInstruction build(
             SqlStatementParser.ParsedStatement statement,
             List<String> parameters
@@ -66,9 +61,6 @@ public class SqlInstructionBuilder {
         return build(statement, parameters, null);
     }
 
-    /**
-     * Builds an instruction with an explicit database context.
-     */
     public JaliInstruction build(
             SqlStatementParser.ParsedStatement statement,
             List<String> parameters,
@@ -111,7 +103,6 @@ public class SqlInstructionBuilder {
                 statement.getType().name()
         );
 
-        // Preserve original SQL and encoded parameter markers.
         arguments.put(
                 "originalSql",
                 statement.getOriginalSql()
@@ -122,68 +113,137 @@ public class SqlInstructionBuilder {
                 statement.getOriginalSql()
         );
 
-        // Database and table information.
+        // -----------------------------------------------------
+        // DATABASE AND TABLE INFORMATION
+        // -----------------------------------------------------
+
         putIfPresent(
                 arguments,
                 "databaseName",
                 instructionDatabaseName
         );
 
+        String instructionTableName = statement.getTableName();
+
+        if (statement.getType()
+                == SqlStatementParser.StatementType.SELECT) {
+
+            SelectTableReference baseTable =
+                    statement.getBaseTable();
+
+            if (baseTable == null) {
+                throw new IllegalArgumentException(
+                        "SELECT requires a valid base table."
+                );
+            }
+
+            instructionTableName =
+                    baseTable.getTableName();
+        }
+
         putIfPresent(
                 arguments,
                 "tableName",
-                statement.getTableName()
+                instructionTableName
         );
 
-        // SELECT and INSERT columns.
-        putList(
-                arguments,
-                "column",
-                statement.getColumns()
-        );
+        // -----------------------------------------------------
+        // SELECT PROJECTIONS AND INSERT COLUMNS
+        // -----------------------------------------------------
 
-        // INSERT values.
+        if (statement.getType()
+                == SqlStatementParser.StatementType.SELECT) {
+
+            putList(
+                    arguments,
+                    "column",
+                    statement.getProjections()
+            );
+
+        } else {
+
+            putList(
+                    arguments,
+                    "column",
+                    statement.getColumns()
+            );
+        }
+
+        // -----------------------------------------------------
+        // INSERT VALUES
+        // -----------------------------------------------------
+
         putList(
                 arguments,
                 "value",
                 statement.getValues()
         );
 
-        // CREATE TABLE definitions.
+        // -----------------------------------------------------
+        // CREATE TABLE DEFINITIONS
+        // -----------------------------------------------------
+
         putList(
                 arguments,
                 "columnDefinition",
                 statement.getColumnDefinitions()
         );
 
-        // UPDATE assignments.
+        // -----------------------------------------------------
+        // UPDATE ASSIGNMENTS
+        // -----------------------------------------------------
+
         putMap(
                 arguments,
                 "assignment",
                 statement.getAssignments()
         );
 
-        // WHERE condition.
+        // -----------------------------------------------------
+        // WHERE CONDITION
+        // -----------------------------------------------------
+
+        String whereCondition =
+                statement.getWhereCondition();
+
+        boolean hasWhere =
+                statement.hasWhere();
+
+        if (statement.getType()
+                == SqlStatementParser.StatementType.SELECT) {
+
+            whereCondition =
+                    statement.getSelectClauses().get("where");
+
+            hasWhere = whereCondition != null;
+        }
+
         putIfPresent(
                 arguments,
                 "whereCondition",
-                statement.getWhereCondition()
+                whereCondition
         );
 
         arguments.put(
                 "hasWhere",
-                Boolean.toString(statement.hasWhere())
+                Boolean.toString(hasWhere)
         );
 
-        // ALTER TABLE information.
+        // -----------------------------------------------------
+        // ALTER TABLE INFORMATION
+        // -----------------------------------------------------
+
         if (statement.getAlterOperation() != null) {
 
             SqlStatementParser.AlterOperation alterOperation =
                     statement.getAlterOperation();
 
-            String columnDefinition = statement.getColumnDefinition();
+            String columnDefinition =
+                    statement.getColumnDefinition();
 
-            if (columnDefinition == null || columnDefinition.isBlank()) {
+            if (columnDefinition == null
+                    || columnDefinition.isBlank()) {
+
                 throw new IllegalArgumentException(
                         "ALTER TABLE requires a column definition or column name."
                 );
@@ -206,9 +266,13 @@ public class SqlInstructionBuilder {
 
                 int separator = -1;
 
-                for (int i = 0; i < columnDefinition.length(); i++) {
+                for (int i = 0;
+                     i < columnDefinition.length();
+                     i++) {
 
-                    if (Character.isWhitespace(columnDefinition.charAt(i))) {
+                    if (Character.isWhitespace(
+                            columnDefinition.charAt(i))) {
+
                         separator = i;
                         break;
                     }
@@ -220,11 +284,13 @@ public class SqlInstructionBuilder {
                     );
                 }
 
-                columnName = columnDefinition.substring(0, separator).strip();
+                columnName =
+                        columnDefinition.substring(0, separator).strip();
 
             } else {
 
-                columnName = columnDefinition.strip();
+                columnName =
+                        columnDefinition.strip();
             }
 
             arguments.put(
@@ -233,17 +299,203 @@ public class SqlInstructionBuilder {
             );
         }
 
-        // Additional SELECT clauses.
+        // -----------------------------------------------------
+        // ADDITIONAL SELECT CLAUSES AND JOIN METADATA
+        // -----------------------------------------------------
+
+        Map<String, String> additionalClauses =
+                new LinkedHashMap<>();
+
+        if (statement.getType()
+                == SqlStatementParser.StatementType.SELECT) {
+
+            for (Map.Entry<String, String> entry
+                    : statement.getSelectClauses().entrySet()) {
+
+                String key = entry.getKey();
+
+                if (key.equalsIgnoreCase("where")) {
+                    continue;
+                }
+
+                String normalizedKey;
+
+                switch (key.toLowerCase(Locale.ROOT)) {
+
+                    case "order_by":
+                        normalizedKey = "ORDER BY";
+                        break;
+
+                    case "group_by":
+                        normalizedKey = "GROUP BY";
+                        break;
+
+                    default:
+                        normalizedKey =
+                                key.toUpperCase(Locale.ROOT);
+                        break;
+                }
+
+                additionalClauses.put(
+                        normalizedKey,
+                        entry.getValue()
+                );
+            }
+
+            // -------------------------------------------------
+            // MULTI-JOIN METADATA
+            // -------------------------------------------------
+
+            List<SelectJoinClause> joins =
+                    statement.getJoins();
+
+            if (joins == null) {
+                throw new IllegalArgumentException(
+                        "SELECT JOIN collection cannot be null."
+                );
+            }
+
+            if (!joins.isEmpty()) {
+
+                SelectTableReference baseTable =
+                        statement.getBaseTable();
+
+                if (baseTable == null) {
+                    throw new IllegalArgumentException(
+                            "JOIN requires a base table."
+                    );
+                }
+
+                additionalClauses.put(
+                        "joinCount",
+                        Integer.toString(joins.size())
+                );
+
+                additionalClauses.put(
+                        "joinBaseTable",
+                        baseTable.getTableName()
+                );
+
+                additionalClauses.put(
+                        "joinBaseAlias",
+                        baseTable.getAlias()
+                );
+
+                for (int i = 0; i < joins.size(); i++) {
+
+                    SelectJoinClause join = joins.get(i);
+
+                    if (join == null) {
+                        throw new IllegalArgumentException(
+                                "JOIN at position " + i + " cannot be null."
+                        );
+                    }
+
+                    SelectTableReference joinedTable =
+                            join.getTableReference();
+
+                    if (joinedTable == null) {
+                        throw new IllegalArgumentException(
+                                "JOIN at position " + i
+                                        + " requires a valid table reference."
+                        );
+                    }
+
+                    String onExpression =
+                            join.getOnExpression();
+
+                    if (onExpression == null
+                            || onExpression.isBlank()) {
+
+                        throw new IllegalArgumentException(
+                                "JOIN at position " + i
+                                        + " requires a valid ON expression."
+                        );
+                    }
+
+                    String prefix = "join." + i + ".";
+
+                    additionalClauses.put(
+                            prefix + "type",
+                            join.getJoinType().name()
+                    );
+
+                    additionalClauses.put(
+                            prefix + "table",
+                            joinedTable.getTableName()
+                    );
+
+                    additionalClauses.put(
+                            prefix + "alias",
+                            joinedTable.getAlias()
+                    );
+
+                    additionalClauses.put(
+                            prefix + "onExpression",
+                            onExpression
+                    );
+                }
+
+                /*
+                 * Backward compatibility:
+                 *
+                 * Existing single-JOIN execution components and
+                 * tests can continue reading the original metadata
+                 * keys while the multi-JOIN execution pipeline
+                 * is introduced.
+                 */
+                SelectJoinClause firstJoin = joins.get(0);
+
+                SelectTableReference firstJoinedTable =
+                        firstJoin.getTableReference();
+
+                additionalClauses.put(
+                        "joinOnExpression",
+                        firstJoin.getOnExpression()
+                );
+
+                additionalClauses.put(
+                        "joinType",
+                        firstJoin.getJoinType().name()
+                );
+
+                additionalClauses.put(
+                        "joinTable",
+                        firstJoinedTable.getTableName()
+                );
+
+                additionalClauses.put(
+                        "baseAlias",
+                        baseTable.getAlias()
+                );
+
+                additionalClauses.put(
+                        "joinAlias",
+                        firstJoinedTable.getAlias()
+                );
+            }
+
+        } else {
+
+            additionalClauses.putAll(
+                    statement.getAdditionalClauses()
+            );
+        }
+
         putMap(
                 arguments,
                 "additionalClause",
-                statement.getAdditionalClauses()
+                additionalClauses
         );
+
+        // -----------------------------------------------------
+        // BUILD INSTRUCTION
+        // -----------------------------------------------------
 
         return new JaliInstruction(
                 operation,
                 instructionDatabaseName,
-                statement.getTableName(),
+                instructionTableName,
                 arguments,
                 new ArrayList<>(parameters)
         );
@@ -264,14 +516,10 @@ public class SqlInstructionBuilder {
             case CREATE_DATABASE:
             case DROP_DATABASE:
 
-                // Database-management instructions target the
-                // database explicitly named in the SQL statement.
                 return statement.getDatabaseName();
 
             default:
 
-                // Table and record operations use the caller's
-                // database context.
                 if (databaseContext == null) {
                     return null;
                 }
@@ -327,11 +575,7 @@ public class SqlInstructionBuilder {
                 );
 
             case DELETE:
-
-                throw new UnsupportedOperationException(
-                        "DELETE instructions are not yet supported by "
-                                + "JaliInstruction.Operation."
-                );
+                return JaliInstruction.Operation.DELETE;
 
             default:
 
@@ -377,12 +621,6 @@ public class SqlInstructionBuilder {
         }
     }
 
-    /**
-     * Stores lists using indexed keys.
-     *
-     * This prevents commas and other delimiters inside values
-     * from corrupting the instruction arguments.
-     */
     private void putList(
             Map<String, String> arguments,
             String prefix,
@@ -403,9 +641,6 @@ public class SqlInstructionBuilder {
         }
     }
 
-    /**
-     * Stores maps using indexed key/value pairs.
-     */
     private void putMap(
             Map<String, String> arguments,
             String prefix,

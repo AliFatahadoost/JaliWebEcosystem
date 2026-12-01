@@ -1,0 +1,586 @@
+package jaliwebengine.JaliDB.Instructions.Execution.Select.Execution;
+
+import jaliwebengine.JaliDB.Storage.DatabaseRecord;
+
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.JoinDefinition;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.JoinType;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.ResolvedColumn;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.TableSchema;
+
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Evaluation.SelectWhereEvaluator;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+public final class SelectMultiJoinExecutor {
+
+    private final SelectWhereEvaluator whereEvaluator;
+
+    public SelectMultiJoinExecutor() {
+        this.whereEvaluator = new SelectWhereEvaluator();
+    }
+
+    /**
+     * Executes one JOIN stage against an accumulated result set.
+     *
+     * existingRows contains the result of the base table and
+     * all previously executed JOIN stages.
+     *
+     * joinedRecords contains the snapshot of the next table.
+     */
+    public List<Map<String, String>> execute(
+            List<Map<String, String>> existingRows,
+            List<DatabaseRecord> joinedRecords,
+            JoinDefinition definition,
+            List<TableSchema> existingTables,
+            TableSchema joinedTable,
+            List<String> parameters
+    ) {
+
+        validateArguments(
+                existingRows,
+                joinedRecords,
+                definition,
+                existingTables,
+                joinedTable,
+                parameters
+        );
+
+        JoinType joinType = definition.getJoinType();
+
+        Set<Integer> matchedJoinedRecords = new HashSet<>();
+
+        List<Map<String, String>> results =
+                new ArrayList<>();
+
+        /*
+         * Process every accumulated row.
+         */
+        for (Map<String, String> existingRow : existingRows) {
+
+            if (existingRow == null) {
+                continue;
+            }
+
+            boolean matched = false;
+
+            for (int joinedIndex = 0;
+                    joinedIndex < joinedRecords.size();
+                    joinedIndex++) {
+
+                DatabaseRecord joinedRecord =
+                        joinedRecords.get(joinedIndex);
+
+                if (isInvalidRecord(joinedRecord)) {
+                    continue;
+                }
+
+                Map<String, String> combined =
+                        combineRows(
+                                existingRow,
+                                joinedRecord,
+                                existingTables,
+                                joinedTable
+                        );
+
+                if (!matchesCondition(
+                        combined,
+                        joinedRecord,
+                        definition,
+                        parameters
+                )) {
+                    continue;
+                }
+
+                matched = true;
+                matchedJoinedRecords.add(joinedIndex);
+
+                results.add(combined);
+            }
+
+            /*
+             * LEFT and FULL preserve unmatched accumulated rows.
+             */
+            if ((joinType == JoinType.LEFT
+                    || joinType == JoinType.FULL)
+                    && !matched) {
+
+                results.add(
+                        combineRows(
+                                existingRow,
+                                null,
+                                existingTables,
+                                joinedTable
+                        )
+                );
+            }
+        }
+
+        /*
+         * RIGHT and FULL preserve unmatched new-table records.
+         */
+        if (joinType == JoinType.RIGHT
+                || joinType == JoinType.FULL) {
+
+            for (int joinedIndex = 0;
+                    joinedIndex < joinedRecords.size();
+                    joinedIndex++) {
+
+                if (matchedJoinedRecords.contains(joinedIndex)) {
+                    continue;
+                }
+
+                DatabaseRecord joinedRecord =
+                        joinedRecords.get(joinedIndex);
+
+                if (isInvalidRecord(joinedRecord)) {
+                    continue;
+                }
+
+                results.add(
+                        combineRows(
+                                null,
+                                joinedRecord,
+                                existingTables,
+                                joinedTable
+                        )
+                );
+            }
+        }
+
+        return results;
+    }
+
+    // ---------------------------------------------------------
+    // JOIN CONDITION
+    // ---------------------------------------------------------
+
+    private boolean matchesCondition(
+            Map<String, String> combined,
+            DatabaseRecord joinedRecord,
+            JoinDefinition definition,
+            List<String> parameters
+    ) {
+
+        if (definition.hasOnExpression()) {
+
+            return whereEvaluator.evaluate(
+                    definition.getOnExpression(),
+                    combined,
+                    parameters
+            );
+        }
+
+        ResolvedColumn left =
+                definition.getLeftColumn();
+
+        ResolvedColumn right =
+                definition.getRightColumn();
+
+        if (left == null || right == null) {
+
+            throw new IllegalArgumentException(
+                    "JOIN requires an ON expression "
+                            + "or two resolved columns."
+            );
+        }
+
+        String leftValue =
+                getResolvedValue(
+                        combined,
+                        joinedRecord,
+                        left
+                );
+
+        String rightValue =
+                getResolvedValue(
+                        combined,
+                        joinedRecord,
+                        right
+                );
+
+        /*
+         * SQL equality does not match NULL with NULL.
+         */
+        if (leftValue == null || rightValue == null) {
+            return false;
+        }
+
+        return leftValue.equals(rightValue);
+    }
+
+    private String getResolvedValue(
+            Map<String, String> combined,
+            DatabaseRecord joinedRecord,
+            ResolvedColumn column
+    ) {
+
+        if (column.getTableName() != null) {
+
+            String tableKey =
+                    column.getTableName().toLowerCase(Locale.ROOT)
+                            + "."
+                            + column.getColumnName().toLowerCase(Locale.ROOT);
+
+            if (combined.containsKey(tableKey)) {
+                return combined.get(tableKey);
+            }
+        }
+
+        if (column.getTableAlias() != null) {
+
+            String aliasKey =
+                    column.getTableAlias().toLowerCase(Locale.ROOT)
+                            + "."
+                            + column.getColumnName().toLowerCase(Locale.ROOT);
+
+            if (combined.containsKey(aliasKey)) {
+                return combined.get(aliasKey);
+            }
+        }
+
+        return combined.get(
+                column.getColumnName().toLowerCase(Locale.ROOT)
+        );
+    }
+
+    private String getNewTableName(
+            Map<String, String> combined,
+            ResolvedColumn column
+    ) {
+        return column.getTableName();
+    }
+
+    // ---------------------------------------------------------
+    // ROW COMBINATION
+    // ---------------------------------------------------------
+
+    private Map<String, String> combineRows(
+            Map<String, String> existingRow,
+            DatabaseRecord joinedRecord,
+            List<TableSchema> existingTables,
+            TableSchema joinedTable
+    ) {
+
+        Map<String, String> combined =
+                existingRow == null
+                        ? new LinkedHashMap<>()
+                        : new LinkedHashMap<>(existingRow);
+        
+        /*
+        * When the accumulated side is unmatched during a
+        * RIGHT or FULL JOIN, preserve every earlier table's
+        * qualified columns with NULL values.
+        */
+       if (existingRow == null) {
+
+           for (TableSchema table : existingTables) {
+
+               for (String actualName : table.getColumns().values()) {
+
+                   String normalized =
+                           actualName.toLowerCase(Locale.ROOT);
+
+                   combined.put(
+                           table.getTableName().toLowerCase(Locale.ROOT)
+                                   + "." + normalized,
+                           null
+                   );
+
+                   if (!table.getAlias().equalsIgnoreCase(
+                           table.getTableName()
+                   )) {
+
+                       combined.put(
+                               table.getAlias().toLowerCase(Locale.ROOT)
+                                       + "." + normalized,
+                               null
+                       );
+                   }
+               }
+           }
+       }
+        
+
+        Map<String, String> joinedValues =
+                joinedRecord == null
+                        ? null
+                        : joinedRecord.getValues();
+
+        String tableName =
+                joinedTable.getTableName();
+
+        String alias =
+                joinedTable.getAlias();
+
+        /*
+         * Add the new table's qualified columns.
+         */
+        for (Map.Entry<String, String> column
+                : joinedTable.getColumns().entrySet()) {
+
+            String actualName = column.getValue();
+
+            String normalized =
+                    actualName.toLowerCase(Locale.ROOT);
+
+            String value = joinedValues == null
+                    ? null
+                    : joinedValues.get(actualName);
+
+            combined.put(
+                    tableName.toLowerCase(Locale.ROOT)
+                            + "." + normalized,
+                    value
+            );
+
+            if (!alias.equalsIgnoreCase(tableName)) {
+
+                combined.put(
+                        alias.toLowerCase(Locale.ROOT)
+                                + "." + normalized,
+                        value
+                );
+            }
+        }
+
+        /*
+         * Rebuild unqualified column values.
+         *
+         * First remove all unqualified keys belonging to
+         * participating schemas. Qualified keys are retained.
+         */
+        Set<String> participatingColumns =
+                new HashSet<>();
+
+        for (TableSchema table : existingTables) {
+
+            for (String column : table.getColumns().keySet()) {
+                participatingColumns.add(
+                        column.toLowerCase(Locale.ROOT)
+                );
+            }
+        }
+
+        for (String column : joinedTable.getColumns().keySet()) {
+
+            participatingColumns.add(
+                    column.toLowerCase(Locale.ROOT)
+            );
+        }
+
+        for (String column : participatingColumns) {
+            combined.remove(column);
+        }
+
+        /*
+         * Add unqualified columns from existing tables only
+         * when exactly one existing table contains that column
+         * and the new table does not also contain it.
+         */
+        for (TableSchema table : existingTables) {
+
+            for (Map.Entry<String, String> column
+                    : table.getColumns().entrySet()) {
+
+                String normalized =
+                        column.getKey().toLowerCase(Locale.ROOT);
+
+                if (containsColumn(
+                        normalized,
+                        joinedTable.getColumns()
+                )) {
+                    continue;
+                }
+
+                int occurrences =
+                        countColumnOccurrences(
+                                normalized,
+                                existingTables
+                        );
+
+                if (occurrences != 1) {
+                    continue;
+                }
+
+                String value = existingRow == null
+                        ? null
+                        : existingRow.get(normalized);
+
+                combined.put(normalized, value);
+            }
+        }
+
+        /*
+         * Add unqualified new-table columns only when no
+         * existing table contains the same column.
+         */
+        for (Map.Entry<String, String> column
+                : joinedTable.getColumns().entrySet()) {
+
+            String normalized =
+                    column.getKey().toLowerCase(Locale.ROOT);
+
+            if (countColumnOccurrences(
+                    normalized,
+                    existingTables
+            ) != 0) {
+                continue;
+            }
+
+            String value = joinedValues == null
+                    ? null
+                    : joinedValues.get(column.getValue());
+
+            combined.put(normalized, value);
+        }
+
+        return combined;
+    }
+
+    // ---------------------------------------------------------
+    // SCHEMA HELPERS
+    // ---------------------------------------------------------
+
+    private int countColumnOccurrences(
+            String columnName,
+            List<TableSchema> tables
+    ) {
+
+        int count = 0;
+
+        for (TableSchema table : tables) {
+
+            if (containsColumn(
+                    columnName,
+                    table.getColumns()
+            )) {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private boolean containsColumn(
+            String columnName,
+            Map<String, String> schema
+    ) {
+
+        for (Map.Entry<String, String> column
+                : schema.entrySet()) {
+
+            if (column.getKey().equalsIgnoreCase(columnName)
+                    || column.getValue().equalsIgnoreCase(columnName)) {
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // ---------------------------------------------------------
+    // RECORD VALIDATION
+    // ---------------------------------------------------------
+
+    private boolean isInvalidRecord(
+            DatabaseRecord record
+    ) {
+
+        if (record == null) {
+            return true;
+        }
+
+        Map<String, String> values =
+                record.getValues();
+
+        if (values == null) {
+            return true;
+        }
+
+        String deleted =
+                values.get("system_made_is_deleted");
+
+        if (deleted == null) {
+            return false;
+        }
+
+        String normalized = deleted.strip();
+
+        return normalized.equals("1")
+                || normalized.equalsIgnoreCase("true");
+    }
+
+    // ---------------------------------------------------------
+    // ARGUMENT VALIDATION
+    // ---------------------------------------------------------
+
+    private void validateArguments(
+            List<Map<String, String>> existingRows,
+            List<DatabaseRecord> joinedRecords,
+            JoinDefinition definition,
+            List<TableSchema> existingTables,
+            TableSchema joinedTable,
+            List<String> parameters
+    ) {
+
+        if (existingRows == null || joinedRecords == null) {
+
+            throw new IllegalArgumentException(
+                    "JOIN record collections cannot be null."
+            );
+        }
+
+        if (definition == null) {
+
+            throw new IllegalArgumentException(
+                    "JOIN definition cannot be null."
+            );
+        }
+
+        if (existingTables == null || existingTables.isEmpty()) {
+
+            throw new IllegalArgumentException(
+                    "Existing JOIN table schemas cannot be empty."
+            );
+        }
+
+        if (joinedTable == null) {
+
+            throw new IllegalArgumentException(
+                    "New JOIN table schema cannot be null."
+            );
+        }
+
+        if (parameters == null) {
+
+            throw new IllegalArgumentException(
+                    "JOIN parameters cannot be null."
+            );
+        }
+
+        if (definition.getJoinType() == null) {
+
+            throw new IllegalArgumentException(
+                    "JOIN type cannot be null."
+            );
+        }
+
+        if (!definition.hasOnExpression()
+                && (definition.getLeftColumn() == null
+                || definition.getRightColumn() == null)) {
+
+            throw new IllegalArgumentException(
+                    "JOIN requires a valid ON expression "
+                            + "or two resolved columns."
+            );
+        }
+    }
+}

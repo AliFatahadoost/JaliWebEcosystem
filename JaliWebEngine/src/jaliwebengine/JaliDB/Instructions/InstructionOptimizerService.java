@@ -2,6 +2,7 @@ package jaliwebengine.JaliDB.Instructions;
 
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Runs the instruction optimizer in a dedicated background thread.
@@ -86,19 +87,23 @@ public final class InstructionOptimizerService
 
 
     /**
-     * Requests the optimizer service to stop.
-     *
-     * This method does not wait for termination.
-     * Use awaitTermination when waiting is required.
-     */
-    public synchronized void stop() {
+    * Requests the optimizer service to stop gracefully.
+    *
+    * The current optimization cycle is allowed to finish.
+    * If the optimizer is sleeping, it is awakened without
+    * interrupting any active persistence operation.
+    *
+    * This method does not wait for termination.
+    * Use awaitTermination when waiting is required.
+    */
+   public synchronized void stop() {
 
-        running = false;
+       running = false;
 
-        if (optimizerThread != null) {
-            optimizerThread.interrupt();
-        }
-    }
+       if (optimizerThread != null) {
+           LockSupport.unpark(optimizerThread);
+       }
+   }
 
 
     /**
@@ -155,24 +160,11 @@ public final class InstructionOptimizerService
                     break;
                 }
 
-                if (waitMillis > 0) {
+                if (waitMillis > 0 && running) {
 
-                    try {
-
-                        Thread.sleep(waitMillis);
-
-                    } catch (InterruptedException exception) {
-
-                        if (!running) {
-                            break;
-                        }
-
-                        /*
-                         * An unexpected interruption should not
-                         * silently terminate the optimizer.
-                         */
-                        lastFailure = exception;
-                    }
+                    LockSupport.parkNanos(
+                            TimeUnit.MILLISECONDS.toNanos(waitMillis)
+                    );
                 }
             }
 
@@ -241,76 +233,87 @@ public final class InstructionOptimizerService
 
 
     /**
-     * Waits for the optimizer thread to terminate.
-     *
-     * A timeout of zero performs an immediate termination check.
-     *
-     * @return true if the thread terminated, false if it is
-     *         still running after the timeout.
-     */
-    public synchronized boolean awaitTermination(
-            long timeoutMillis
-    ) throws InterruptedException {
+    * Waits for the optimizer thread to terminate.
+    *
+    * A timeout of zero performs an immediate termination check.
+    *
+    * The service monitor is released before joining the thread
+    * so the optimizer can acquire the monitor in its finally block.
+    *
+    * @return true if the thread terminated, false if it is
+    *         still running after the timeout.
+    */
+   public boolean awaitTermination(
+           long timeoutMillis
+   ) throws InterruptedException {
 
-        if (timeoutMillis < 0) {
-            throw new IllegalArgumentException(
-                    "Timeout cannot be negative."
-            );
-        }
+       if (timeoutMillis < 0) {
+           throw new IllegalArgumentException(
+                   "Timeout cannot be negative."
+           );
+       }
 
-        Thread thread = optimizerThread;
+       /*
+        * Safely obtain the current optimizer thread.
+        *
+        * Do not hold this monitor while waiting for termination.
+        */
+       Thread thread;
 
-        if (thread == null || !thread.isAlive()) {
-            return true;
-        }
+       synchronized (this) {
+           thread = optimizerThread;
+       }
 
-        if (thread == Thread.currentThread()) {
-            throw new IllegalStateException(
-                    "Optimizer thread cannot wait for its own termination."
-            );
-        }
+       if (thread == null || !thread.isAlive()) {
+           return true;
+       }
 
-        if (timeoutMillis == 0) {
-            return !thread.isAlive();
-        }
+       if (thread == Thread.currentThread()) {
+           throw new IllegalStateException(
+                   "Optimizer thread cannot wait for its own termination."
+           );
+       }
 
-        long timeoutNanos =
-                TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+       if (timeoutMillis == 0) {
+           return !thread.isAlive();
+       }
 
-        long startTime = System.nanoTime();
+       long timeoutNanos =
+               TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
 
-        long deadline = startTime + timeoutNanos;
+       long deadline =
+               System.nanoTime() + timeoutNanos;
 
-        while (thread.isAlive()) {
+       while (thread.isAlive()) {
 
-            long remainingNanos =
-                    deadline - System.nanoTime();
+           long remainingNanos =
+                   deadline - System.nanoTime();
 
-            if (remainingNanos <= 0) {
-                return false;
-            }
+           if (remainingNanos <= 0) {
+               return false;
+           }
 
-            long remainingMillis =
-                    TimeUnit.NANOSECONDS.toMillis(
-                            remainingNanos
-                    );
+           long remainingMillis =
+                   TimeUnit.NANOSECONDS.toMillis(
+                           remainingNanos
+                   );
 
-            int remainingNanosPart =
-                    (int) (
-                            remainingNanos
-                                    - TimeUnit.MILLISECONDS.toNanos(
-                                            remainingMillis
-                                    )
-                    );
+           int remainingNanosPart =
+                   (int) (
+                           remainingNanos
+                                   - TimeUnit.MILLISECONDS.toNanos(
+                                           remainingMillis
+                                   )
+                   );
 
-            thread.join(
-                    remainingMillis,
-                    remainingNanosPart
-            );
-        }
+           thread.join(
+                   remainingMillis,
+                   remainingNanosPart
+           );
+       }
 
-        return true;
-    }
+       return true;
+   }
 
 
     /**

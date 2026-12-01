@@ -145,47 +145,55 @@ public class InstructionSubmissionManager {
                 "Compiled instruction cannot be null."
         );
 
-        // Step 1: Add the instruction to the main queue.
-        // Reject immediately if the queue has reached its capacity.
-        boolean enqueued = mainQueue.enqueue(instruction);
+        /*
+         * Coordinate submission with the optimizer.
+         *
+         * The optimizer uses the same mainQueue monitor while
+         * transferring and persisting instructions.
+         */
+        synchronized (mainQueue) {
 
-        if (!enqueued) {
-            throw new IllegalStateException(
-                    "Instruction submission rejected: "
-                            + "the main instruction queue is full."
-            );
-        }
+            // Step 1: Add the instruction to the main queue.
+            boolean enqueued = mainQueue.enqueue(instruction);
 
-        // Step 2: Persist the updated queue.
-        try {
+            if (!enqueued) {
+                throw new IllegalStateException(
+                        "Instruction submission rejected: "
+                                + "the main instruction queue is full."
+                );
+            }
 
-            persistenceManager.save(mainQueue);
-
-        } catch (Exception persistenceException) {
-
-            // Remove the newly submitted instruction from memory.
-            mainQueue.remove(instruction);
-
-            // Attempt to persist the restored queue state.
+            // Step 2: Persist the updated queue.
             try {
 
                 persistenceManager.save(mainQueue);
 
-            } catch (Exception rollbackException) {
+            } catch (Exception persistenceException) {
 
-                persistenceException.addSuppressed(
-                        rollbackException
+                // Remove the newly submitted instruction.
+                mainQueue.remove(instruction);
+
+                // Persist the restored queue state.
+                try {
+
+                    persistenceManager.save(mainQueue);
+
+                } catch (Exception rollbackException) {
+
+                    persistenceException.addSuppressed(
+                            rollbackException
+                    );
+                }
+
+                throw new IllegalStateException(
+                        "Instruction submission failed because "
+                                + "the main queue could not be persisted.",
+                        persistenceException
                 );
             }
 
-            throw new IllegalStateException(
-                    "Instruction submission failed because "
-                            + "the main queue could not be persisted.",
-                    persistenceException
-            );
+            return instruction;
         }
-
-        return instruction;
     }
 
     // ---------------------------------------------------------
