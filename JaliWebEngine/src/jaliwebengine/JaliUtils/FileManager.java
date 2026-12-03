@@ -167,6 +167,47 @@ public class FileManager {
             }
         }
     }
+    
+    /*
+     * Appends binary data and forces it to storage
+     * using one FileChannel.
+     *
+     * This avoids opening a separate channel for append
+     * and durability operations.
+     */
+    public synchronized void appendBytesAndForce(
+            byte[] data,
+            boolean metadata
+    ) throws IOException {
+
+        if (data == null) {
+            throw new IllegalArgumentException(
+                    "Data cannot be null."
+            );
+        }
+
+        try (FileChannel channel = FileChannel.open(
+                filePath,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.APPEND)) {
+
+            ByteBuffer buffer = ByteBuffer.wrap(data);
+
+            while (buffer.hasRemaining()) {
+
+                int written = channel.write(buffer);
+
+                if (written == 0) {
+                    throw new IOException(
+                            "Append made no progress."
+                    );
+                }
+            }
+
+            channel.force(metadata);
+        }
+    }
 
     // Append text to the end of the file.
     public void appendText(String data) throws IOException {

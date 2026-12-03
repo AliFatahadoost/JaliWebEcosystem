@@ -443,7 +443,171 @@ public final class ConstraintManager {
         }
     }
 
+    /*
+    * Validates and indexes multiple inserted records.
+    *
+    * All records are validated before any index is modified.
+    * Each UNIQUE index receives one persistent batch operation.
+    *
+    * Record IDs must be unique within the supplied batch.
+    */
+   public synchronized void indexInsertedRecords(
+           List<Map<String, String>> records,
+           List<Long> recordIds
+   ) throws Exception {
 
+       if (records == null) {
+           throw new IllegalArgumentException(
+                   "Records cannot be null."
+           );
+       }
+
+       if (recordIds == null) {
+           throw new IllegalArgumentException(
+                   "Record IDs cannot be null."
+           );
+       }
+
+       if (records.size() != recordIds.size()) {
+           throw new IllegalArgumentException(
+                   "Records and record IDs must have the same size."
+           );
+       }
+
+       if (records.isEmpty()) {
+           return;
+       }
+
+       /*
+        * Normalize and validate the complete batch before
+        * performing any persistent index operation.
+        */
+       List<Map<String, String>> normalizedRecords =
+               new ArrayList<>();
+
+       Set<Long> seenRecordIds =
+               new LinkedHashSet<>();
+
+       for (int i = 0; i < records.size(); i++) {
+
+           Long recordId = recordIds.get(i);
+
+           if (recordId == null || recordId < 0) {
+               throw new IllegalArgumentException(
+                       "Invalid record ID at batch position: " + i
+               );
+           }
+
+           if (!seenRecordIds.add(recordId)) {
+               throw new IllegalArgumentException(
+                       "Duplicate record ID in batch: " + recordId
+               );
+           }
+
+           Map<String, String> normalized =
+                   normalizeRecord(records.get(i));
+
+           validateRecord(normalized);
+
+           normalizedRecords.add(normalized);
+       }
+
+       /*
+        * Track completed index batches so they can be rolled back
+        * if a later UNIQUE index operation fails.
+        */
+       List<UniqueRule> insertedRules =
+               new ArrayList<>();
+
+       try {
+
+           for (UniqueRule rule : uniqueRules) {
+
+               List<Map.Entry<String, Long>> entries =
+                       new ArrayList<>();
+
+               /*
+                * Build all associations for this UNIQUE constraint.
+                */
+               for (int i = 0; i < normalizedRecords.size(); i++) {
+
+                   String key = buildUniqueKey(
+                           normalizedRecords.get(i),
+                           rule.columns
+                   );
+
+                   /*
+                    * SQL-style NULL behavior:
+                    * records containing NULL in any component
+                    * are excluded from the UNIQUE index.
+                    */
+                   if (key == null) {
+                       continue;
+                   }
+
+                   entries.add(
+                           new java.util.AbstractMap.SimpleImmutableEntry<>(
+                                   key,
+                                   recordIds.get(i)
+                           )
+                   );
+               }
+
+               if (entries.isEmpty()) {
+                   continue;
+               }
+
+               /*
+                * Persist all associations for this constraint
+                * through one batch operation.
+                */
+               indexManager.insertBatch(
+                       rule.indexName,
+                       entries
+               );
+
+               insertedRules.add(rule);
+           }
+
+       } catch (Exception exception) {
+
+           /*
+            * Roll back previously completed index batches.
+            */
+           for (UniqueRule rule : insertedRules) {
+
+               for (int i = 0; i < normalizedRecords.size(); i++) {
+
+                   String key = buildUniqueKey(
+                           normalizedRecords.get(i),
+                           rule.columns
+                   );
+
+                   if (key == null) {
+                       continue;
+                   }
+
+                   try {
+
+                       indexManager.remove(
+                               rule.indexName,
+                               key,
+                               recordIds.get(i)
+                       );
+
+                   } catch (Exception rollbackException) {
+
+                       exception.addSuppressed(
+                               rollbackException
+                       );
+                   }
+               }
+           }
+
+           throw exception;
+       }
+   }
+    
     /*
      * Removes a record's unique-index associations.
      */

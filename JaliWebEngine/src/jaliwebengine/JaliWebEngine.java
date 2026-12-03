@@ -15,22 +15,14 @@ public class JaliWebEngine {
         System.out.println(System.nanoTime());
         try {
             
-            engine.runQuery("CREATE DATABASE MAIN");
-            System.out.println(System.nanoTime());
-            engine.runQuery("MAIN", "CREATE TABLE USER (USER_ID NUMERIC PRIMARY KEY IDENTITY(1,1), USERNAME TEXT(100) unique NOT NULL, PASSWORD TEXT(100) NOT NULL)");
-            System.out.println(System.nanoTime());
-            for(int i =0 ;i < 10; i++)
-            engine.runQuery("MAIN","INSERT INTO USER (USERNAME, PASSWORD) values (`ALI"+i+"`, `123"+i+"`)");
-            System.out.println(System.nanoTime());
-            InstructionExecutionResult result = engine.runQuery("MAIN", "SELECT * FROM USER");
-            System.out.println(System.nanoTime());
-            for (var row : result.getRows()) {
+            InstructionExecutionResult result =
+                    engine.runQuery(
+                            "JALIDB_STRESS",
+                            "UPDATE BENCH_TABLE_001 SET SCORE = 889 WHERE VALUE_NUM = 82"
+                    );
 
-                System.out.println(
-                        "ID: " + row.getValue("USER_ID")
-                                + " | USERNAME: "
-                                + row.getValue("USERNAME")
-                );
+            if (!result.isSuccessful()) {
+                throw new AssertionError(result.getMessage());
             }
             
         } finally {

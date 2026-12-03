@@ -49,12 +49,26 @@ public final class TableStorage {
 
 
     /*
-     * Inserts a record and returns its record number.
+     * Inserts a single record and returns its record number.
      */
     public synchronized long insert(DatabaseRecord record)
             throws Exception {
 
         return recordManager.appendRecord(record);
+    }
+
+
+    /*
+     * Inserts multiple records in one batch.
+     *
+     * Returns the assigned zero-based record IDs
+     * in the same order as the supplied records.
+     */
+    public synchronized List<Long> insertBatch(
+            List<DatabaseRecord> records
+    ) throws Exception {
+
+        return recordManager.appendRecords(records);
     }
 
 

@@ -22,6 +22,7 @@ public class ParsedStatement {
 
     private final List<String> columns = new ArrayList<>();
     private final List<String> values = new ArrayList<>();
+    private final List<List<String>> valueRows = new ArrayList<>();
     private final List<String> columnDefinitions = new ArrayList<>();
 
     private final Map<String, String> assignments =
@@ -81,6 +82,19 @@ public class ParsedStatement {
 
         this.columns.addAll(source.columns);
         this.values.addAll(source.values);
+
+        for (List<String> row : source.valueRows) {
+            this.valueRows.add(
+                    new ArrayList<>(row)
+            );
+        }
+
+        if (this.valueRows.isEmpty() && !this.values.isEmpty()) {
+            this.valueRows.add(
+                    new ArrayList<>(this.values)
+            );
+        }
+
         this.columnDefinitions.addAll(source.columnDefinitions);
 
         this.assignments.putAll(source.assignments);
@@ -109,6 +123,19 @@ public class ParsedStatement {
 
         this.columns.addAll(builder.columns);
         this.values.addAll(builder.values);
+
+        for (List<String> row : builder.valueRows) {
+            this.valueRows.add(
+                    new ArrayList<>(row)
+            );
+        }
+
+        if (this.valueRows.isEmpty() && !this.values.isEmpty()) {
+            this.valueRows.add(
+                    new ArrayList<>(this.values)
+            );
+        }
+
         this.columnDefinitions.addAll(builder.columnDefinitions);
 
         this.assignments.putAll(builder.assignments);
@@ -166,6 +193,21 @@ public class ParsedStatement {
 
     public List<String> getValues() {
         return Collections.unmodifiableList(values);
+    }
+    
+    public List<List<String>> getValueRows() {
+
+        List<List<String>> result = new ArrayList<>();
+
+        for (List<String> row : valueRows) {
+            result.add(
+                    Collections.unmodifiableList(
+                            new ArrayList<>(row)
+                    )
+            );
+        }
+
+        return Collections.unmodifiableList(result);
     }
 
     public List<String> getColumnDefinitions() {
@@ -242,6 +284,7 @@ public class ParsedStatement {
 
         private final List<String> columns = new ArrayList<>();
         private final List<String> values = new ArrayList<>();
+        private final List<List<String>> valueRows = new ArrayList<>();
         private final List<String> columnDefinitions = new ArrayList<>();
 
         private final Map<String, String> assignments =
@@ -346,6 +389,54 @@ public class ParsedStatement {
 
             return this;
         }
+        
+        public Builder addValueRow(List<String> row) {
+
+        if (row == null) {
+            throw new IllegalArgumentException(
+                    "INSERT value row cannot be null."
+            );
+        }
+
+        List<String> copy = new ArrayList<>();
+
+        for (String value : row) {
+            copy.add(
+                    Objects.requireNonNull(
+                            value,
+                            "INSERT value cannot be null."
+                    )
+            );
+        }
+
+        valueRows.add(copy);
+
+        if (valueRows.size() == 1) {
+            values.clear();
+            values.addAll(copy);
+        }
+
+        return this;
+    }
+
+
+    public Builder valueRows(List<List<String>> rows) {
+
+        if (rows == null) {
+            throw new IllegalArgumentException(
+                    "INSERT value rows cannot be null."
+            );
+        }
+
+        valueRows.clear();
+        values.clear();
+
+        for (List<String> row : rows) {
+            addValueRow(row);
+        }
+
+        return this;
+    }
 
 
         public Builder addColumnDefinition(String definition) {

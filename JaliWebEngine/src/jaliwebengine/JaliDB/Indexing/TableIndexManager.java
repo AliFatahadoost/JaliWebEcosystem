@@ -314,6 +314,21 @@ public final class TableIndexManager {
 
 
     /*
+    * Inserts multiple key-record associations into an index
+    * using one persistent batch operation.
+    */
+   public synchronized void insertBatch(
+           String indexName,
+           List<Map.Entry<String, Long>> entries
+   ) throws IOException {
+
+       ManagedIndex managedIndex =
+               requireIndex(indexName);
+
+       managedIndex.fileManager.insertBatch(entries);
+   }
+    
+    /*
      * Removes a key-record association from an index.
      */
     public synchronized void remove(

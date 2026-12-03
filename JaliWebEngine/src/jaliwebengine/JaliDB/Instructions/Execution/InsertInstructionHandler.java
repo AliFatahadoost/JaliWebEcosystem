@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.ArrayList;
 
 public final class InsertInstructionHandler
         implements InstructionExecutionEngine.OperationHandler {
@@ -121,45 +122,56 @@ public final class InsertInstructionHandler
                 "columnCount"
         );
 
-        int valueCount = getInsertCount(
-                instruction,
-                "valueCount"
-        );
-
         if (columnCount <= 0) {
             throw new IllegalArgumentException(
                     "INSERT requires at least one column."
             );
         }
 
-        if (columnCount != valueCount) {
+        // -----------------------------------------------------
+        // DETERMINE ROW COUNT
+        // -----------------------------------------------------
+
+        String rowCountMetadata =
+                instruction.getArgument("valueRowCount");
+
+        boolean hasBatchMetadata =
+                rowCountMetadata != null;
+
+        int rowCount;
+
+        if (hasBatchMetadata) {
+
+            rowCount = getInsertCount(
+                    instruction,
+                    "valueRowCount"
+            );
+
+        } else {
+
+            // Backward compatibility with older instructions.
+            rowCount = 1;
+        }
+
+        if (rowCount <= 0) {
             throw new IllegalArgumentException(
-                    "INSERT column count does not match value count."
+                    "INSERT requires at least one VALUES row."
             );
         }
+
+        // -----------------------------------------------------
+        // TABLE SCHEMA
+        // -----------------------------------------------------
 
         List<ColumnTemplates> tableColumns =
                 database.getTable(tableName).getColumns();
 
-        Map<String, String> recordValues =
-                new LinkedHashMap<>();
-
         Map<String, String> actualColumnNames =
                 new HashMap<>();
 
-        Set<String> assignedColumns =
-                new HashSet<>();
-
-        /*
-         * Initialize every schema column.
-         *
-         * TableManager requires a complete record.
-         */
         for (ColumnTemplates column : tableColumns) {
 
             String columnName = column.getColumnName();
-
-            recordValues.put(columnName, null);
 
             actualColumnNames.put(
                     columnName.toLowerCase(Locale.ROOT),
@@ -167,93 +179,195 @@ public final class InsertInstructionHandler
             );
         }
 
-        /*
-         * Initialize the three system columns.
-         */
-        recordValues.put("system_made_row_id", "0");
-        recordValues.put("system_made_is_deleted", "0");
-        recordValues.put("system_made_row_threadLock_id", "0");
+        List<String> parameters =
+                instruction.getParameters();
 
-        List<String> parameters = instruction.getParameters();
+        List<Map<String, String>> records =
+                new ArrayList<>(rowCount);
 
-        /*
-         * Resolve each supplied column and value.
-         */
-        for (int i = 0; i < columnCount; i++) {
+        // -----------------------------------------------------
+        // PREPARE EVERY ROW
+        // -----------------------------------------------------
 
-            String requestedColumn =
-                    instruction.getArgument("column." + i);
+        for (int rowIndex = 0;
+             rowIndex < rowCount;
+             rowIndex++) {
 
-            String encodedValue =
-                    instruction.getArgument("value." + i);
+            String rowPrefix =
+                    "valueRow." + rowIndex;
 
-            if (requestedColumn == null
-                    || requestedColumn.isBlank()) {
+            int valueCount;
 
-                throw new IllegalArgumentException(
-                        "Missing INSERT column at position " + i
+            if (hasBatchMetadata) {
+
+                valueCount = getInsertCount(
+                        instruction,
+                        rowPrefix + ".valueCount"
+                );
+
+            } else {
+
+                valueCount = getInsertCount(
+                        instruction,
+                        "valueCount"
                 );
             }
 
-            if (encodedValue == null) {
+            if (columnCount != valueCount) {
                 throw new IllegalArgumentException(
-                        "Missing INSERT value at position " + i
+                        "INSERT column count does not match value count "
+                                + "in row "
+                                + (rowIndex + 1)
+                                + ". Expected "
+                                + columnCount
+                                + " but received "
+                                + valueCount
+                                + "."
                 );
             }
 
-            String actualColumn = actualColumnNames.get(
-                    requestedColumn.toLowerCase(Locale.ROOT)
-            );
+            Map<String, String> recordValues =
+                    new LinkedHashMap<>();
 
-            if (actualColumn == null) {
-                throw new IllegalArgumentException(
-                        "Unknown INSERT column: " + requestedColumn
+            // Initialize all schema columns.
+            for (ColumnTemplates column : tableColumns) {
+
+                recordValues.put(
+                        column.getColumnName(),
+                        null
                 );
             }
 
-            if (actualColumn.startsWith("system_made_")) {
-                throw new IllegalArgumentException(
-                        "System columns cannot be explicitly inserted: "
-                                + requestedColumn
-                );
-            }
-
-            if (!assignedColumns.add(
-                    actualColumn.toLowerCase(Locale.ROOT)
-            )) {
-
-                throw new IllegalArgumentException(
-                        "Duplicate INSERT column: " + requestedColumn
-                );
-            }
-
-            String resolvedValue = resolveInsertValue(
-                    encodedValue,
-                    parameters
+            // Initialize system columns.
+            recordValues.put(
+                    "system_made_row_id",
+                    "0"
             );
 
             recordValues.put(
-                    actualColumn,
-                    resolvedValue
+                    "system_made_is_deleted",
+                    "0"
             );
+
+            recordValues.put(
+                    "system_made_row_threadLock_id",
+                    "0"
+            );
+
+            Set<String> assignedColumns =
+                    new HashSet<>();
+
+            // -------------------------------------------------
+            // RESOLVE VALUES
+            // -------------------------------------------------
+
+            for (int valueIndex = 0;
+                 valueIndex < columnCount;
+                 valueIndex++) {
+
+                String requestedColumn =
+                        instruction.getArgument(
+                                "column." + valueIndex
+                        );
+
+                String valueArgument =
+                        hasBatchMetadata
+                                ? rowPrefix + ".value." + valueIndex
+                                : "value." + valueIndex;
+
+                String encodedValue =
+                        instruction.getArgument(valueArgument);
+
+                if (requestedColumn == null
+                        || requestedColumn.isBlank()) {
+
+                    throw new IllegalArgumentException(
+                            "Missing INSERT column at position "
+                                    + valueIndex
+                    );
+                }
+
+                if (encodedValue == null) {
+                    throw new IllegalArgumentException(
+                            "Missing INSERT value in row "
+                                    + (rowIndex + 1)
+                                    + ", column "
+                                    + (valueIndex + 1)
+                    );
+                }
+
+                String actualColumn =
+                        actualColumnNames.get(
+                                requestedColumn.toLowerCase(Locale.ROOT)
+                        );
+
+                if (actualColumn == null) {
+                    throw new IllegalArgumentException(
+                            "Unknown INSERT column: "
+                                    + requestedColumn
+                    );
+                }
+
+                if (actualColumn.startsWith("system_made_")) {
+                    throw new IllegalArgumentException(
+                            "System columns cannot be explicitly inserted: "
+                                    + requestedColumn
+                    );
+                }
+
+                if (!assignedColumns.add(
+                        actualColumn.toLowerCase(Locale.ROOT)
+                )) {
+
+                    throw new IllegalArgumentException(
+                            "Duplicate INSERT column: "
+                                    + requestedColumn
+                    );
+                }
+
+                String resolvedValue = resolveInsertValue(
+                        encodedValue,
+                        parameters
+                );
+
+                recordValues.put(
+                        actualColumn,
+                        resolvedValue
+                );
+            }
+
+            records.add(recordValues);
         }
 
-        /*
-         * Execute against the shared table runtime.
-         */
-        long recordId =
+        // -----------------------------------------------------
+        // EXECUTE ONE BATCH AGAINST THE TABLE RUNTIME
+        // -----------------------------------------------------
+
+        List<Long> insertedIds =
                 databaseEngine.getTableRuntimeRegistry().execute(
                         database,
                         tableName,
-                        manager -> manager.insert(recordValues)
+                        manager -> manager.insertBatch(records)
                 );
 
+        if (insertedIds == null
+                || insertedIds.size() != records.size()) {
+
+            throw new IllegalStateException(
+                    "INSERT batch returned an unexpected number of record IDs."
+            );
+        }
+
         return InstructionExecutionResult.success(
-                "Record inserted successfully into table '"
+                records.size()
+                        + " record(s) inserted successfully into table '"
                         + tableName
-                        + "'. Record ID: "
-                        + recordId,
-                1
+                        + "'. First record ID: "
+                        + insertedIds.get(0)
+                        + ", last record ID: "
+                        + insertedIds.get(insertedIds.size() - 1)
+                        + ".",
+                records.size()
         );
     }
 

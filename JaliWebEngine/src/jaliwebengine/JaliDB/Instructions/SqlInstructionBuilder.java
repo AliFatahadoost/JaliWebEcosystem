@@ -180,6 +180,78 @@ public class SqlInstructionBuilder {
         );
 
         // -----------------------------------------------------
+        // MULTI-ROW INSERT VALUES
+        // -----------------------------------------------------
+
+        if (statement.getType()
+                == SqlStatementParser.StatementType.INSERT) {
+
+            List<List<String>> valueRows =
+                    statement.getValueRows();
+
+            if (valueRows == null || valueRows.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "INSERT requires at least one VALUES row."
+                );
+            }
+
+            if (valueRows.size() > 10000) {
+                throw new IllegalArgumentException(
+                        "INSERT cannot contain more than 10000 rows."
+                );
+            }
+
+            int columnCount = statement.getColumns().size();
+
+            arguments.put(
+                    "valueRowCount",
+                    Integer.toString(valueRows.size())
+            );
+
+            for (int rowIndex = 0;
+                 rowIndex < valueRows.size();
+                 rowIndex++) {
+
+                List<String> row = valueRows.get(rowIndex);
+
+                if (row == null || row.size() != columnCount) {
+                    throw new IllegalArgumentException(
+                            "INSERT row " + (rowIndex + 1)
+                                    + " has an invalid number of values."
+                    );
+                }
+
+                String rowPrefix = "valueRow." + rowIndex;
+
+                arguments.put(
+                        rowPrefix + ".valueCount",
+                        Integer.toString(row.size())
+                );
+
+                for (int valueIndex = 0;
+                     valueIndex < row.size();
+                     valueIndex++) {
+
+                    String value = row.get(valueIndex);
+
+                    if (value == null || value.isBlank()) {
+                        throw new IllegalArgumentException(
+                                "INSERT contains an empty value at row "
+                                        + (rowIndex + 1)
+                                        + ", column "
+                                        + (valueIndex + 1)
+                        );
+                    }
+
+                    arguments.put(
+                            rowPrefix + ".value." + valueIndex,
+                            value
+                    );
+                }
+            }
+        }
+
+        // -----------------------------------------------------
         // CREATE TABLE DEFINITIONS
         // -----------------------------------------------------
 

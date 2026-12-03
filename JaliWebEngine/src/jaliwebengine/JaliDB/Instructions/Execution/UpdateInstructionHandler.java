@@ -309,7 +309,40 @@ public final class UpdateInstructionHandler
                             Map<String, String> newValues =
                                     new LinkedHashMap<>(oldValues);
 
-                            newValues.putAll(assignments);
+                            /*
+                             * Apply assignments using the exact column-name casing
+                             * already present in the stored record.
+                             *
+                             * This prevents SCORE and score from becoming duplicate
+                             * keys when ConstraintManager normalizes column names.
+                             */
+                            for (Map.Entry<String, String> assignment
+                                    : assignments.entrySet()) {
+
+                                String existingColumnName = null;
+
+                                for (String storedColumnName : newValues.keySet()) {
+
+                                    if (storedColumnName.equalsIgnoreCase(
+                                            assignment.getKey()
+                                    )) {
+                                        existingColumnName = storedColumnName;
+                                        break;
+                                    }
+                                }
+
+                                if (existingColumnName == null) {
+                                    throw new IllegalStateException(
+                                            "UPDATE column is missing from the stored record: "
+                                                    + assignment.getKey()
+                                    );
+                                }
+
+                                newValues.put(
+                                        existingColumnName,
+                                        assignment.getValue()
+                                );
+                            }
 
                             /*
                              * Preserve the original record before

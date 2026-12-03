@@ -10,7 +10,8 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.Locale;
-
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Coordinates table storage, constraints, indexes and DataFile columns.
@@ -100,6 +101,33 @@ public final class TableManager {
                 constraints
         );
     }
+    
+    /*
+    * Restores the AUTO_INCREMENT sequence state captured
+    * before a batch insertion attempt.
+    */
+   private void restoreAutoIncrementState(
+           Map<String, Long> previousState,
+           boolean persist
+   ) throws Exception {
+
+       for (Map.Entry<String, Long> entry
+               : previousState.entrySet()) {
+
+           constraints.restoreAutoIncrementNextValue(
+                   entry.getKey(),
+                   entry.getValue()
+           );
+       }
+
+       /*
+        * If persistence was attempted, persist the restored
+        * state as well.
+        */
+       if (persist) {
+           persistAutoIncrementState();
+       }
+   }
     
     /**
      * Registers the DataFileManager belonging to a DataFile column.
@@ -243,7 +271,208 @@ public final class TableManager {
         }
     }
 
+    /**
+    * Inserts multiple normal records as one storage batch.
+    *
+    * Registered DataFile columns must contain null values.
+    * Use the DataFile insertion methods for records containing
+    * external file contents.
+    *
+    * Auto-increment state is persisted once for the batch.
+    * Unique indexes are registered before the physical batch write.
+    *
+    * If validation, index registration, or storage insertion fails,
+    * previously registered indexes and auto-increment state
+    * are rolled back.
+    *
+    * @param records records to insert
+    * @return physical record IDs in input order
+    */
+    public synchronized List<Long> insertBatch(
+            List<Map<String, String>> records
+    ) throws Exception {
 
+        ensureOpen();
+
+        if (records == null) {
+            throw new IllegalArgumentException(
+                    "Records cannot be null."
+            );
+        }
+
+        if (records.isEmpty()) {
+            return List.of();
+        }
+
+        /*
+         * Snapshot the input so the caller cannot change the
+         * collection structure while the batch is being prepared.
+         */
+        List<Map<String, String>> inputSnapshot =
+                new ArrayList<>();
+
+        for (Map<String, String> values : records) {
+
+            if (values == null) {
+                throw new IllegalArgumentException(
+                        "A batch record cannot be null."
+                );
+            }
+
+            inputSnapshot.add(
+                    new LinkedHashMap<>(values)
+            );
+        }
+
+        for (Map<String, String> values : inputSnapshot) {
+            validateNoUnresolvedDataFiles(values);
+        }
+
+        /*
+         * Preserve the AUTO_INCREMENT state so failed batches
+         * do not consume sequence values.
+         */
+        Map<String, Long> autoIncrementSnapshot =
+                constraints.getAutoIncrementNextValues();
+
+        boolean sequencePersistenceAttempted = false;
+        boolean indexesRegistered = false;
+        boolean storageWritten = false;
+
+        List<Map<String, String>> preparedRecords =
+                new ArrayList<>();
+
+        List<DatabaseRecord> databaseRecords =
+                new ArrayList<>();
+
+        List<Long> expectedRecordIds =
+                new ArrayList<>();
+
+        try {
+
+            /*
+             * The storage lock protects record ID allocation and
+             * prevents another writer from changing the next ID
+             * while this batch is being committed.
+             */
+            synchronized (storage) {
+
+                long firstRecordId = storage.getRecordCount();
+
+                /*
+                 * Prepare and validate every record.
+                 */
+                for (Map<String, String> values : inputSnapshot) {
+
+                    Map<String, String> prepared =
+                            constraints.prepareInsert(values);
+
+                    preparedRecords.add(prepared);
+
+                    databaseRecords.add(
+                            new DatabaseRecord(prepared)
+                    );
+                }
+
+                /*
+                 * Persist sequence state once for the entire batch.
+                 */
+                sequencePersistenceAttempted = true;
+                persistAutoIncrementState();
+
+                /*
+                 * Calculate the expected physical record IDs.
+                 */
+                for (int i = 0; i < preparedRecords.size(); i++) {
+
+                    expectedRecordIds.add(
+                            Math.addExact(firstRecordId, i)
+                    );
+                }
+
+                /*
+                 * Register all UNIQUE associations through the
+                 * new ConstraintManager batch operation.
+                 */
+                constraints.indexInsertedRecords(
+                        preparedRecords,
+                        expectedRecordIds
+                );
+
+                indexesRegistered = true;
+
+                /*
+                 * Append all physical records using one storage batch.
+                 */
+                List<Long> actualRecordIds =
+                        storage.insertBatch(databaseRecords);
+
+                storageWritten = true;
+
+                /*
+                 * Verify that storage assigned the IDs we reserved.
+                 */
+                if (!expectedRecordIds.equals(actualRecordIds)) {
+
+                    throw new IllegalStateException(
+                            "Batch storage returned unexpected record IDs. "
+                            + "Expected: " + expectedRecordIds
+                            + ", actual: " + actualRecordIds
+                    );
+                }
+
+                return List.copyOf(actualRecordIds);
+            }
+
+        } catch (Exception exception) {
+
+            /*
+             * If physical storage has not committed, remove the
+             * index associations registered for this batch.
+             */
+            if (indexesRegistered && !storageWritten) {
+
+                for (int i = 0; i < preparedRecords.size(); i++) {
+
+                    try {
+
+                        constraints.removeRecord(
+                                preparedRecords.get(i),
+                                expectedRecordIds.get(i)
+                        );
+
+                    } catch (Exception rollbackException) {
+
+                        exception.addSuppressed(
+                                rollbackException
+                        );
+                    }
+                }
+            }
+
+            /*
+             * Restore AUTO_INCREMENT only if storage did not commit.
+             */
+            if (!storageWritten) {
+
+                try {
+
+                    restoreAutoIncrementState(
+                            autoIncrementSnapshot,
+                            sequencePersistenceAttempted
+                    );
+
+                } catch (Exception rollbackException) {
+
+                    exception.addSuppressed(
+                            rollbackException
+                    );
+                }
+            }
+
+            throw exception;
+        }
+    }
     /**
      * Inserts a record containing normal values and DataFile contents.
      *

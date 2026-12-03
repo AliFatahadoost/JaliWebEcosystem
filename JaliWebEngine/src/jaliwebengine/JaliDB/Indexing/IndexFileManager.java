@@ -8,6 +8,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.zip.CRC32;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 
 public final class IndexFileManager {
 
@@ -27,7 +32,24 @@ public final class IndexFileManager {
 
     private long recoveredOperations;
 
+    private static final class PendingInsert {
 
+        private final String key;
+        private final byte[] keyBytes;
+        private final long recordId;
+
+        private PendingInsert(
+                String key,
+                byte[] keyBytes,
+                long recordId
+        ) {
+            this.key = key;
+            this.keyBytes = keyBytes;
+            this.recordId = recordId;
+        }
+    }
+    
+    
     /*
      * Creates the manager and restores the index from disk.
      */
@@ -95,6 +117,174 @@ public final class IndexFileManager {
         index.insert(key, recordId);
     }
 
+    /*
+ * Inserts multiple key-record associations using one
+ * persistent append and one durability force.
+ */
+public synchronized void insertBatch(
+            List<Map.Entry<String, Long>> entries
+    ) throws IOException {
+
+        if (entries == null) {
+            throw new IllegalArgumentException(
+                    "Index entries cannot be null."
+            );
+        }
+
+        if (entries.isEmpty()) {
+            return;
+        }
+
+        Map<String, Set<Long>> pendingByKey =
+                new LinkedHashMap<>();
+
+        List<PendingInsert> pending =
+                new ArrayList<>();
+
+        long totalBytes = 0;
+
+        for (Map.Entry<String, Long> entry : entries) {
+
+            if (entry == null) {
+                throw new IllegalArgumentException(
+                        "Index entry cannot be null."
+                );
+            }
+
+            String key = entry.getKey();
+            Long recordId = entry.getValue();
+
+            if (key == null) {
+                throw new IllegalArgumentException(
+                        "Index key cannot be null."
+                );
+            }
+
+            if (recordId == null || recordId < 0) {
+                throw new IllegalArgumentException(
+                        "Record ID must be non-negative."
+                );
+            }
+
+            byte[] keyBytes =
+                    key.getBytes(StandardCharsets.UTF_8);
+
+            if (keyBytes.length > MAX_KEY_SIZE) {
+                throw new IllegalArgumentException(
+                        "Index key exceeds maximum supported size."
+                );
+            }
+
+            Set<Long> existing = index.search(key);
+
+            Set<Long> batchIds =
+                    pendingByKey.computeIfAbsent(
+                            key,
+                            ignored -> new LinkedHashSet<>()
+                    );
+
+            // Already indexed: preserve normal insert() behavior.
+            if (existing.contains(recordId)
+                    || batchIds.contains(recordId)) {
+                continue;
+            }
+
+            // Validate uniqueness against existing and pending entries.
+            if (index.isUnique()
+                    && (!existing.isEmpty() || !batchIds.isEmpty())) {
+
+                throw new IllegalArgumentException(
+                        "Duplicate key is not allowed: " + key
+                );
+            }
+
+            batchIds.add(recordId);
+
+            PendingInsert operation = new PendingInsert(
+                    key,
+                    keyBytes,
+                    recordId
+            );
+
+            pending.add(operation);
+
+            totalBytes = Math.addExact(
+                    totalBytes,
+                    (long) HEADER_SIZE
+                            + keyBytes.length
+                            + CHECKSUM_SIZE
+            );
+
+            if (totalBytes > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(
+                        "Index batch exceeds maximum supported size."
+                );
+            }
+        }
+
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        // Serialize every operation before touching the file.
+        ByteBuffer batchBuffer =
+                ByteBuffer.allocate((int) totalBytes);
+
+        for (PendingInsert operation : pending) {
+
+            batchBuffer.put(
+                    serializeOperation(
+                            OP_INSERT,
+                            operation.keyBytes,
+                            operation.recordId
+                    )
+            );
+        }
+
+        byte[] batchBytes = batchBuffer.array();
+
+        long originalFileSize =
+                fileManager.exists()
+                        ? fileManager.getFileSize()
+                        : 0L;
+
+        // Persist and force the complete batch using one FileChannel.
+        try {
+
+            fileManager.appendBytesAndForce(
+                    batchBytes,
+                    true
+            );
+
+        } catch (IOException exception) {
+
+            // Attempt to remove an incomplete or failed append.
+            try {
+
+                if (fileManager.exists()) {
+
+                    fileManager.truncate(originalFileSize);
+
+                    fileManager.force(true);
+                }
+
+            } catch (Exception rollbackException) {
+
+                exception.addSuppressed(rollbackException);
+            }
+
+            throw exception;
+        }
+
+        // Update memory only after persistence succeeds.
+        for (PendingInsert operation : pending) {
+
+            index.insert(
+                    operation.key,
+                    operation.recordId
+            );
+        }
+    }
 
     /*
      * Removes a key-record association and persists the operation.
@@ -186,6 +376,23 @@ public final class IndexFileManager {
             long recordId
     ) throws IOException {
 
+            byte[] operationBytes = serializeOperation(
+            operation,
+            keyBytes,
+            recordId
+    );
+
+    fileManager.appendBytes(operationBytes);
+
+    fileManager.force(true);
+    }
+
+    private byte[] serializeOperation(
+            byte operation,
+            byte[] keyBytes,
+            long recordId
+    ) {
+
         ByteBuffer buffer = ByteBuffer.allocate(
                 HEADER_SIZE + keyBytes.length + CHECKSUM_SIZE
         );
@@ -207,15 +414,9 @@ public final class IndexFileManager {
 
         buffer.putInt((int) checksum.getValue());
 
-        fileManager.appendBytes(buffer.array());
-
-        /*
-         * Request that the operating system flush the file data.
-         */
-        fileManager.force(true);
+        return buffer.array();
     }
-
-
+    
     /*
      * Reconstructs the index by replaying the binary log.
      */

@@ -44,7 +44,7 @@ public final class RecordManager {
 
 
     /*
-     * Appends a record to the end of the data file.
+     * Appends a single record.
      *
      * Returns the new record's zero-based record number.
      */
@@ -52,20 +52,185 @@ public final class RecordManager {
             DatabaseRecord record
     ) throws Exception {
 
-        validateRecord(record);
+        List<Long> recordIds = appendRecords(
+                java.util.Collections.singletonList(record)
+        );
 
-        // Check existing storage before modifying it.
-        long recordCount = getRecordCount();
+        return recordIds.get(0);
+    }
 
-        byte[] binaryRecord =
-                RecordSerializer.serialize(record, columns);
 
-        dataFile.appendBytes(binaryRecord);
+    /*
+     * Appends multiple records using one binary write
+     * and one durability flush.
+     *
+     * Returns the zero-based record IDs in insertion order.
+     *
+     * If the write or flush fails, attempts to restore
+     * the original data-file length.
+     */
+    public synchronized List<Long> appendRecords(
+            List<DatabaseRecord> records
+    ) throws Exception {
 
-        // Request that the operating system flush the file.
-        dataFile.force(true);
+        if (records == null) {
+            throw new IllegalArgumentException(
+                    "Record list cannot be null."
+            );
+        }
 
-        return recordCount;
+        if (records.isEmpty()) {
+            return List.of();
+        }
+
+        /*
+         * Snapshot the input list so its structure cannot
+         * change while this operation is executing.
+         */
+        List<DatabaseRecord> batch =
+                new ArrayList<>(records);
+
+        /*
+         * Calculate the required binary buffer size.
+         */
+        long totalBytes;
+
+        try {
+
+            totalBytes = Math.multiplyExact(
+                    (long) batch.size(),
+                    (long) recordSize
+            );
+
+        } catch (ArithmeticException exception) {
+
+            throw new IllegalArgumentException(
+                    "Record batch exceeds supported size.",
+                    exception
+            );
+        }
+
+        /*
+         * Java arrays use an integer index.
+         */
+        if (totalBytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Record batch exceeds maximum supported "
+                            + "binary buffer size."
+            );
+        }
+
+        /*
+         * Validate and serialize the entire batch before
+         * modifying the data file.
+         */
+        byte[] binaryBatch =
+                new byte[(int) totalBytes];
+
+        List<Long> recordIds =
+                new ArrayList<>(batch.size());
+
+        int offset = 0;
+
+        for (int i = 0; i < batch.size(); i++) {
+
+            DatabaseRecord record = batch.get(i);
+
+            validateRecord(record);
+
+            byte[] binaryRecord =
+                    RecordSerializer.serialize(
+                            record,
+                            columns
+                    );
+
+            if (binaryRecord == null
+                    || binaryRecord.length != recordSize) {
+
+                throw new java.io.IOException(
+                        "Serialized record has an invalid size."
+                );
+            }
+
+            System.arraycopy(
+                    binaryRecord,
+                    0,
+                    binaryBatch,
+                    offset,
+                    recordSize
+            );
+
+            offset += recordSize;
+        }
+
+        /*
+         * Read the original record count once.
+         */
+        long originalRecordCount =
+                getRecordCount();
+
+        long originalFileSize =
+                calculatePosition(originalRecordCount);
+
+        /*
+         * Prepare the IDs that will be assigned to this batch.
+         */
+        for (int i = 0; i < batch.size(); i++) {
+
+            try {
+
+                recordIds.add(
+                        Math.addExact(
+                                originalRecordCount,
+                                (long) i
+                        )
+                );
+
+            } catch (ArithmeticException exception) {
+
+                throw new IllegalStateException(
+                        "Record ID limit reached.",
+                        exception
+                );
+            }
+        }
+
+        /*
+         * Write the complete batch.
+         */
+        try {
+
+            dataFile.appendBytes(binaryBatch);
+
+            /*
+             * One durability flush for the entire batch.
+             */
+            dataFile.force(true);
+
+        } catch (Exception writeException) {
+
+            /*
+             * Attempt to restore the original file size.
+             *
+             * This also handles a partially completed append.
+             */
+            try {
+
+                dataFile.truncate(originalFileSize);
+
+                dataFile.force(true);
+
+            } catch (Exception rollbackException) {
+
+                writeException.addSuppressed(
+                        rollbackException
+                );
+            }
+
+            throw writeException;
+        }
+
+        return List.copyOf(recordIds);
     }
 
 
@@ -90,7 +255,8 @@ public final class RecordManager {
             );
         }
 
-        long position = calculatePosition(recordNumber);
+        long position =
+                calculatePosition(recordNumber);
 
         byte[] binaryRecord =
                 dataFile.readBytes(position, recordSize);
@@ -137,9 +303,21 @@ public final class RecordManager {
         }
 
         byte[] binaryRecord =
-                RecordSerializer.serialize(record, columns);
+                RecordSerializer.serialize(
+                        record,
+                        columns
+                );
 
-        long position = calculatePosition(recordNumber);
+        if (binaryRecord == null
+                || binaryRecord.length != recordSize) {
+
+            throw new java.io.IOException(
+                    "Serialized record has an invalid size."
+            );
+        }
+
+        long position =
+                calculatePosition(recordNumber);
 
         dataFile.writeAt(position, binaryRecord);
 
@@ -155,9 +333,11 @@ public final class RecordManager {
     public synchronized long getRecordCount()
             throws Exception {
 
-        long fileSize = dataFile.getFileSize();
+        long fileSize =
+                dataFile.getFileSize();
 
         if (fileSize % recordSize != 0) {
+
             throw new java.io.IOException(
                     "Data file contains incomplete record data. "
                             + "File size: " + fileSize
@@ -208,11 +388,11 @@ public final class RecordManager {
                     (long) recordSize
             );
 
-        } catch (ArithmeticException e) {
+        } catch (ArithmeticException exception) {
 
             throw new IllegalArgumentException(
                     "Record position exceeds supported limits.",
-                    e
+                    exception
             );
         }
     }
@@ -229,9 +409,11 @@ public final class RecordManager {
             );
         }
 
-        Set<String> expectedColumns = new HashSet<>();
+        Set<String> expectedColumns =
+                new HashSet<>();
 
         for (ColumnTemplates column : columns) {
+
             expectedColumns.add(
                     column.getColumnName().toLowerCase(
                             java.util.Locale.ROOT
@@ -243,6 +425,7 @@ public final class RecordManager {
                 new HashSet<>(record.getValues().keySet());
 
         if (!expectedColumns.equals(actualColumns)) {
+
             throw new IllegalArgumentException(
                     "Record columns do not match the table schema."
             );
