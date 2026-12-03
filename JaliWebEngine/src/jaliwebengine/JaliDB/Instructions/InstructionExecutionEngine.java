@@ -1,5 +1,7 @@
 package jaliwebengine.JaliDB.Instructions;
 
+import jaliwebengine.JaliDB.Transactions.MutationContext;
+
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
@@ -7,6 +9,10 @@ import java.util.Objects;
 /**
  * Routes compiled JaliDB instructions to their corresponding
  * execution handlers.
+ *
+ * Establishes a mutation context while a handler executes,
+ * allowing storage operations to identify their originating
+ * instruction.
  *
  * This class is designed to be used by InstructionWorker.
  */
@@ -83,10 +89,14 @@ public class InstructionExecutionEngine
 
     /**
      * Executes an instruction by routing it to its registered handler.
+     *
+     * The instruction ID remains available to storage operations
+     * for the complete duration of handler execution.
      */
     @Override
     public InstructionExecutionResult execute(
-            JaliInstruction instruction) throws Exception {
+            JaliInstruction instruction
+    ) throws Exception {
 
         Objects.requireNonNull(
                 instruction,
@@ -112,16 +122,29 @@ public class InstructionExecutionEngine
             );
         }
 
-        InstructionExecutionResult result = handler.execute(instruction);
+        /*
+         * Establish the instruction context for this execution.
+         *
+         * try-with-resources guarantees that the previous context
+         * is restored even if the handler throws an exception.
+         */
+        try (MutationContext.Scope ignored =
+                     MutationContext.begin(
+                             instruction.getInstructionId()
+                     )) {
 
-        if (result == null) {
-            throw new IllegalStateException(
-                    "Execution handler returned a null result for operation: "
-                            + operation
-            );
+            InstructionExecutionResult result =
+                    handler.execute(instruction);
+
+            if (result == null) {
+                throw new IllegalStateException(
+                        "Execution handler returned a null result for operation: "
+                                + operation
+                );
+            }
+
+            return result;
         }
-
-        return result;
     }
 
     /**

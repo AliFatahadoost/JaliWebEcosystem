@@ -3,6 +3,7 @@ package jaliwebengine.JaliDB.Storage;
 import jaliwebengine.JaliDB.Constraints.ConstraintManager;
 import jaliwebengine.JaliDB.Indexing.TableIndexManager;
 import jaliwebengine.JaliDB.Constraints.ConstraintFileManager;
+import jaliwebengine.JaliDB.Transactions.TableMutationCoordinator;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -25,7 +26,8 @@ public final class TableManager {
     private final TableIndexManager indexes;
     private final ConstraintFileManager constraintFileManager;
     private final String tableName;
-
+    private final TableMutationCoordinator mutationCoordinator;
+    
     /*
      * Normalized DataFile column name -> DataFileManager.
      */
@@ -45,6 +47,7 @@ public final class TableManager {
                 storage,
                 constraints,
                 indexes,
+                null,
                 null
         );
     }
@@ -55,6 +58,24 @@ public final class TableManager {
             ConstraintManager constraints,
             TableIndexManager indexes,
             ConstraintFileManager constraintFileManager
+    ) {
+        this(
+                tableName,
+                storage,
+                constraints,
+                indexes,
+                constraintFileManager,
+                null
+        );
+    }
+
+    public TableManager(
+            String tableName,
+            TableStorage storage,
+            ConstraintManager constraints,
+            TableIndexManager indexes,
+            ConstraintFileManager constraintFileManager,
+            TableMutationCoordinator mutationCoordinator
     ) {
 
         if (tableName == null || tableName.isBlank()) {
@@ -86,6 +107,7 @@ public final class TableManager {
         this.constraints = constraints;
         this.indexes = indexes;
         this.constraintFileManager = constraintFileManager;
+        this.mutationCoordinator = mutationCoordinator;
     }
 
     private void persistAutoIncrementState() throws Exception {
@@ -1133,7 +1155,23 @@ public final class TableManager {
      * Closes this manager without deleting table data.
      */
     public synchronized void close() {
+
+        if (closed) {
+            return;
+        }
+
         closed = true;
+
+        if (mutationCoordinator != null) {
+            try {
+                mutationCoordinator.close();
+            } catch (Exception exception) {
+                throw new IllegalStateException(
+                        "Could not close the table mutation coordinator.",
+                        exception
+                );
+            }
+        }
     }
 
     public boolean isClosed() {
@@ -1260,6 +1298,11 @@ public final class TableManager {
         }
 
         return normalized;
+    }
+    
+    public TableMutationCoordinator getMutationCoordinator() {
+        ensureOpen();
+        return mutationCoordinator;
     }
 
     private String getColumnValue(

@@ -10,7 +10,9 @@ import jaliwebengine.JaliDB.Templates.ConstraintsTemplates;
 import jaliwebengine.JaliDB.Templates.TableTemplates;
 import jaliwebengine.JaliUtils.DirectoryManager;
 import jaliwebengine.JaliUtils.FileManager;
-
+import jaliwebengine.JaliDB.Storage.TableWriteAheadLog;
+import jaliwebengine.JaliDB.Transactions.TableMutationJournal;
+import jaliwebengine.JaliDB.Transactions.TableMutationCoordinator;
 import java.io.IOException;
 
 import java.util.ArrayList;
@@ -32,7 +34,8 @@ public final class TableRuntimeFactory {
 
     private static final String CONSTRAINT_FILE =
             "constraints.bin";
-
+    private static final String MUTATION_LOG_FILE =
+        "table-mutations.wal";
 
     private TableRuntimeFactory() {
         // Utility class.
@@ -106,6 +109,14 @@ public final class TableRuntimeFactory {
                         tableDirectory,
                         columns
                 );
+        
+        TableMutationJournal mutationJournal =
+        new TableMutationJournal(
+                tableDirectory.getPath().resolve(MUTATION_LOG_FILE)
+        );
+
+        TableMutationCoordinator mutationCoordinator =
+                new TableMutationCoordinator(mutationJournal);
 
         TableManager manager =
                 new TableManager(
@@ -113,7 +124,8 @@ public final class TableRuntimeFactory {
                         storage,
                         constraints,
                         indexes,
-                        constraintFileManager
+                        constraintFileManager,
+                        mutationCoordinator
                 );
 
         try {

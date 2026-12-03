@@ -74,8 +74,7 @@ public class InstructionSubmissionManager {
                 "Parameters cannot be null."
         );
 
-        JaliInstruction instruction =
-                pipeline.compile(sql, parameters);
+        JaliInstruction instruction = pipeline.compile(sql, parameters);
 
         enqueueAndPersist(instruction);
 
@@ -135,12 +134,45 @@ public class InstructionSubmissionManager {
             );
         }
 
-        JaliInstruction instruction =
-                pipeline.compileInDatabase(
-                        sql,
-                        parameters,
-                        databaseName
-                );
+        JaliInstruction instruction = pipeline.compileInDatabase(
+                sql,
+                parameters,
+                databaseName
+        );
+
+        enqueueAndPersist(instruction);
+
+        return instruction;
+    }
+
+    // ---------------------------------------------------------
+    // SUBMISSION OF AN ALREADY-COMPILED INSTRUCTION
+    // ---------------------------------------------------------
+
+    /**
+     * Persists and queues an instruction that has already passed through
+     * SqlInstructionPipeline compilation and validation.
+     *
+     * This allows the runtime to compile a query once, execute SELECT
+     * instructions directly, and submit every other operation to the
+     * existing durable queue without compiling the SQL a second time.
+     *
+     * This method does not bypass durable queue persistence.
+     */
+    public JaliInstruction submitCompiled(
+            JaliInstruction instruction
+    ) throws Exception {
+
+        Objects.requireNonNull(
+                instruction,
+                "Compiled instruction cannot be null."
+        );
+
+        if (instruction.getOperation() == null) {
+            throw new IllegalArgumentException(
+                    "Compiled instruction must have an operation."
+            );
+        }
 
         enqueueAndPersist(instruction);
 

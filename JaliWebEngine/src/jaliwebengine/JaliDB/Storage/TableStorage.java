@@ -70,6 +70,29 @@ public final class TableStorage {
     }
 
     /*
+     * Inserts or replays a batch at predetermined record IDs.
+     *
+     * This method is intended for durable mutation recovery.
+     *
+     * Existing matching records are not inserted again.
+     * A partially written matching batch is completed.
+     * Conflicting records and unexpected record gaps
+     * are rejected by RecordManager.
+     *
+     * Returns the predetermined record IDs.
+     */
+    public synchronized List<Long> insertBatchAt(
+            long firstRecordNumber,
+            List<DatabaseRecord> records
+    ) throws Exception {
+
+        return recordManager.appendRecordsAt(
+                firstRecordNumber,
+                records
+        );
+    }
+
+    /*
      * Retrieves a record using its zero-based record number.
      */
     public synchronized DatabaseRecord getRecord(long recordNumber)

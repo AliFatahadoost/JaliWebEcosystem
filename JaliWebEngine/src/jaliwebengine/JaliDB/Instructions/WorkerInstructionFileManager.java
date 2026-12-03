@@ -27,11 +27,17 @@ import java.util.zip.CRC32;
  * Persists the pending instruction queue of one worker.
  *
  * Each worker has its own file, identified by a stable worker ID.
+ *
+ * Version 2 stores stable instruction IDs.
+ * Version 1 files remain readable for backward compatibility.
  */
 public final class WorkerInstructionFileManager {
 
     private static final int MAGIC = 0x4A495751; // JIWQ
-    private static final int VERSION = 1;
+
+    private static final int VERSION_1 = 1;
+    private static final int VERSION_2 = 2;
+    private static final int CURRENT_VERSION = VERSION_2;
 
     private static final int MAX_INSTRUCTIONS = 1_000_000;
     private static final int MAX_STRING_SIZE = 16 * 1024 * 1024;
@@ -39,7 +45,6 @@ public final class WorkerInstructionFileManager {
 
     private final FileManager fileManager;
     private final int workerId;
-
 
     public WorkerInstructionFileManager(
             FileManager fileManager,
@@ -62,12 +67,13 @@ public final class WorkerInstructionFileManager {
         this.workerId = workerId;
     }
 
-
     /**
      * Saves all pending instructions assigned to this worker.
      *
      * The new snapshot is written to a temporary file,
      * forced to storage, and then moved over the old file.
+     *
+     * Version 2 persists each instruction's stable ID.
      */
     public synchronized void save(InstructionQueue queue)
             throws IOException {
@@ -98,6 +104,11 @@ public final class WorkerInstructionFileManager {
             for (JaliInstruction instruction : instructions) {
 
                 validateInstruction(instruction);
+
+                // Version 2: persist the stable instruction ID.
+                output.writeUTF(
+                        instruction.getInstructionId()
+                );
 
                 output.writeUTF(
                         instruction.getOperation().name()
@@ -152,7 +163,7 @@ public final class WorkerInstructionFileManager {
                      new DataOutputStream(fileBytes)) {
 
             output.writeInt(MAGIC);
-            output.writeInt(VERSION);
+            output.writeInt(CURRENT_VERSION);
             output.writeInt(payload.length);
             output.write(payload);
 
@@ -172,7 +183,6 @@ public final class WorkerInstructionFileManager {
 
         writeAtomically(completeFile);
     }
-
 
     /**
      * Writes bytes to a temporary file and replaces the destination.
@@ -271,7 +281,6 @@ public final class WorkerInstructionFileManager {
         }
     }
 
-
     /**
      * Restores pending instructions assigned to this worker.
      */
@@ -326,7 +335,6 @@ public final class WorkerInstructionFileManager {
         return instructions.size();
     }
 
-
     /**
      * Validates the binary file and extracts its instructions.
      */
@@ -346,7 +354,9 @@ public final class WorkerInstructionFileManager {
 
             int version = input.readInt();
 
-            if (version != VERSION) {
+            if (version != VERSION_1
+                    && version != VERSION_2) {
+
                 throw new IOException(
                         "Unsupported worker instruction file version: "
                                 + version
@@ -384,16 +394,19 @@ public final class WorkerInstructionFileManager {
                 );
             }
 
-            return deserializePayload(payload);
+            return deserializePayload(payload, version);
         }
     }
 
-
     /**
      * Deserializes the worker instruction payload.
+     *
+     * Version 1 did not store instruction IDs.
+     * Version 2 restores the original instruction IDs.
      */
     private List<JaliInstruction> deserializePayload(
-            byte[] payload
+            byte[] payload,
+            int version
     ) throws IOException {
 
         List<JaliInstruction> instructions =
@@ -423,6 +436,21 @@ public final class WorkerInstructionFileManager {
             }
 
             for (int i = 0; i < instructionCount; i++) {
+
+                String instructionId = null;
+
+                if (version >= VERSION_2) {
+
+                    instructionId = input.readUTF();
+
+                    if (instructionId.isBlank()
+                            || instructionId.length() > 128) {
+
+                        throw new IOException(
+                                "Invalid instruction ID in worker file."
+                        );
+                    }
+                }
 
                 String operationName = input.readUTF();
 
@@ -494,14 +522,40 @@ public final class WorkerInstructionFileManager {
                     parameters.add(readNullableString(input));
                 }
 
-                JaliInstruction instruction =
-                        new JaliInstruction(
+                JaliInstruction instruction;
+
+                try {
+
+                    if (version >= VERSION_2) {
+
+                        instruction = new JaliInstruction(
+                                instructionId,
                                 operation,
                                 databaseName,
                                 tableName,
                                 arguments,
                                 parameters
                         );
+
+                    } else {
+
+                        // Version 1 had no persisted instruction ID.
+                        instruction = new JaliInstruction(
+                                operation,
+                                databaseName,
+                                tableName,
+                                arguments,
+                                parameters
+                        );
+                    }
+
+                } catch (IllegalArgumentException exception) {
+
+                    throw new IOException(
+                            "Invalid instruction in worker file.",
+                            exception
+                    );
+                }
 
                 instruction.assignWorker(workerId);
 
@@ -517,7 +571,6 @@ public final class WorkerInstructionFileManager {
 
         return instructions;
     }
-
 
     /**
      * Validates an instruction before persistence.
@@ -550,8 +603,18 @@ public final class WorkerInstructionFileManager {
                             + workerId
             );
         }
-    }
 
+        String instructionId = instruction.getInstructionId();
+
+        if (instructionId == null
+                || instructionId.isBlank()
+                || instructionId.length() > 128) {
+
+            throw new IOException(
+                    "Instruction has an invalid ID."
+            );
+        }
+    }
 
     /**
      * Writes a nullable UTF-8 string.
@@ -577,7 +640,6 @@ public final class WorkerInstructionFileManager {
         output.writeInt(bytes.length);
         output.write(bytes);
     }
-
 
     /**
      * Reads a nullable UTF-8 string.
@@ -607,7 +669,6 @@ public final class WorkerInstructionFileManager {
         );
     }
 
-
     /**
      * Clears the persisted worker queue.
      */
@@ -615,7 +676,6 @@ public final class WorkerInstructionFileManager {
 
         writeAtomically(new byte[0]);
     }
-
 
     /**
      * Checks whether this worker has persisted instructions.
@@ -627,11 +687,9 @@ public final class WorkerInstructionFileManager {
                 && fileManager.getFileSize() > 0;
     }
 
-
     public int getWorkerId() {
         return workerId;
     }
-
 
     public FileManager getFileManager() {
         return fileManager;

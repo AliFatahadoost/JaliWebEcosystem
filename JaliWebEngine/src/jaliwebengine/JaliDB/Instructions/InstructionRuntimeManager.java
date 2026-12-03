@@ -57,6 +57,8 @@ public final class InstructionRuntimeManager implements AutoCloseable {
 
     private final InstructionQueryExecutor queryExecutor;
 
+    private final DirectSelectExecutor directSelectExecutor;
+
 
     // ---------------------------------------------------------
     // LIFECYCLE STATE
@@ -104,6 +106,8 @@ public final class InstructionRuntimeManager implements AutoCloseable {
         InstructionSubmissionManager createdSubmissionManager = null;
 
         InstructionQueryExecutor createdQueryExecutor = null;
+
+        DirectSelectExecutor createdDirectSelectExecutor = null;
 
 
         try {
@@ -226,6 +230,12 @@ public final class InstructionRuntimeManager implements AutoCloseable {
                             createdSubmissionManager
                     );
 
+            createdDirectSelectExecutor =
+                    new DirectSelectExecutor(
+                            createdSubmissionManager.getPipeline(),
+                            createdExecutionEngine
+                    );
+
 
             // -------------------------------------------------
             // 8. START THE EXECUTION SYSTEM
@@ -309,6 +319,8 @@ public final class InstructionRuntimeManager implements AutoCloseable {
 
         this.queryExecutor = createdQueryExecutor;
 
+        this.directSelectExecutor = createdDirectSelectExecutor;
+
         this.started = true;
 
         this.acceptingQueries = true;
@@ -325,10 +337,15 @@ public final class InstructionRuntimeManager implements AutoCloseable {
     ) throws Exception {
 
         return executeWhileAccepting(
-                () -> queryExecutor.execute(
-                        sql,
-                        parameters
-                )
+                () -> {
+                    JaliInstruction instruction =
+                            submissionManager.getPipeline().compile(
+                                    sql,
+                                    parameters
+                            );
+
+                    return executeCompiledInstruction(instruction);
+                }
         );
     }
 
@@ -340,12 +357,38 @@ public final class InstructionRuntimeManager implements AutoCloseable {
     ) throws Exception {
 
         return executeWhileAccepting(
-                () -> queryExecutor.executeInDatabase(
-                        sql,
-                        databaseName,
-                        parameters
-                )
+                () -> {
+                    JaliInstruction instruction =
+                            submissionManager.getPipeline().compileInDatabase(
+                                    sql,
+                                    databaseName,
+                                    parameters
+                            );
+
+                    return executeCompiledInstruction(instruction);
+                }
         );
+    }
+
+
+    /**
+     * Routes a compiled instruction to the direct read path or the existing
+     * durable queue path. Only SELECT bypasses persistent queue submission.
+     */
+    private InstructionExecutionResult executeCompiledInstruction(
+            JaliInstruction instruction
+    ) throws Exception {
+
+        Objects.requireNonNull(
+                instruction,
+                "Compiled instruction cannot be null."
+        );
+
+        if (instruction.getOperation() == JaliInstruction.Operation.SELECT) {
+            return directSelectExecutor.executeCompiled(instruction);
+        }
+
+        return queryExecutor.executeCompiled(instruction);
     }
 
 

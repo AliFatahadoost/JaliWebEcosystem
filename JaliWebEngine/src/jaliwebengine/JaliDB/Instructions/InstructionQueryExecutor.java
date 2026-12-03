@@ -7,14 +7,10 @@ import java.util.concurrent.TimeoutException;
  * Provides synchronous query execution on top of the
  * asynchronous instruction submission and worker system.
  *
- * A query is submitted to the main instruction queue.
- * The caller then waits until the instruction either:
- *
+ * The caller waits until the instruction:
  * - Completes successfully.
  * - Fails permanently.
  * - Exceeds the requested timeout.
- *
- * The optimizer and workers must already be running.
  */
 public final class InstructionQueryExecutor {
 
@@ -23,31 +19,16 @@ public final class InstructionQueryExecutor {
     private final InstructionSubmissionManager submissionManager;
     private final long defaultTimeoutMillis;
 
-
-    /**
-     * Creates an executor using the default timeout.
-     */
     public InstructionQueryExecutor(
             InstructionSubmissionManager submissionManager
     ) {
-
-        this(
-                submissionManager,
-                DEFAULT_TIMEOUT_MILLIS
-        );
+        this(submissionManager, DEFAULT_TIMEOUT_MILLIS);
     }
 
-
-    /**
-     * Creates an executor with a configurable default timeout.
-     *
-     * A timeout of zero means wait indefinitely.
-     */
     public InstructionQueryExecutor(
             InstructionSubmissionManager submissionManager,
             long defaultTimeoutMillis
     ) {
-
         this.submissionManager = Objects.requireNonNull(
                 submissionManager,
                 "Instruction submission manager cannot be null."
@@ -62,36 +43,17 @@ public final class InstructionQueryExecutor {
         this.defaultTimeoutMillis = defaultTimeoutMillis;
     }
 
-
     // ---------------------------------------------------------
     // EXECUTION WITHOUT DATABASE CONTEXT
     // ---------------------------------------------------------
 
-    /**
-     * Executes a query synchronously using the default timeout.
-     */
     public InstructionExecutionResult execute(
             String sql,
             String... parameters
     ) throws Exception {
-
-        return execute(
-                sql,
-                defaultTimeoutMillis,
-                parameters
-        );
+        return execute(sql, defaultTimeoutMillis, parameters);
     }
 
-
-    /**
-     * Executes a query synchronously using an explicit timeout.
-     *
-     * A timeout of zero means wait indefinitely.
-     *
-     * @throws TimeoutException if execution does not finish
-     *         before the timeout.
-     * @throws IllegalStateException if execution permanently fails.
-     */
     public InstructionExecutionResult execute(
             String sql,
             long timeoutMillis,
@@ -100,43 +62,26 @@ public final class InstructionQueryExecutor {
 
         validateTimeout(timeoutMillis);
 
-        Objects.requireNonNull(
+        Objects.requireNonNull(sql, "SQL cannot be null.");
+        Objects.requireNonNull(parameters, "Parameters cannot be null.");
+
+        JaliInstruction instruction = submissionManager.submit(
                 sql,
-                "SQL cannot be null."
+                parameters
         );
 
-        Objects.requireNonNull(
-                parameters,
-                "Parameters cannot be null."
-        );
-
-        JaliInstruction instruction =
-                submissionManager.submit(
-                        sql,
-                        parameters
-                );
-
-        return awaitResult(
-                instruction,
-                timeoutMillis
-        );
+        return awaitResult(instruction, timeoutMillis);
     }
-
 
     // ---------------------------------------------------------
     // EXECUTION WITH DATABASE CONTEXT
     // ---------------------------------------------------------
 
-    /**
-     * Executes a query using the specified database and
-     * the default timeout.
-     */
     public InstructionExecutionResult executeInDatabase(
             String sql,
             String databaseName,
             String... parameters
     ) throws Exception {
-
         return executeInDatabase(
                 sql,
                 databaseName,
@@ -145,13 +90,6 @@ public final class InstructionQueryExecutor {
         );
     }
 
-
-    /**
-     * Executes a query using the specified database and
-     * an explicit timeout.
-     *
-     * A timeout of zero means wait indefinitely.
-     */
     public InstructionExecutionResult executeInDatabase(
             String sql,
             String databaseName,
@@ -161,20 +99,12 @@ public final class InstructionQueryExecutor {
 
         validateTimeout(timeoutMillis);
 
-        Objects.requireNonNull(
-                sql,
-                "SQL cannot be null."
-        );
-
+        Objects.requireNonNull(sql, "SQL cannot be null.");
         Objects.requireNonNull(
                 databaseName,
                 "Database name cannot be null."
         );
-
-        Objects.requireNonNull(
-                parameters,
-                "Parameters cannot be null."
-        );
+        Objects.requireNonNull(parameters, "Parameters cannot be null.");
 
         if (databaseName.isBlank()) {
             throw new IllegalArgumentException(
@@ -189,21 +119,52 @@ public final class InstructionQueryExecutor {
                         parameters
                 );
 
-        return awaitResult(
+        return awaitResult(instruction, timeoutMillis);
+    }
+
+    // ---------------------------------------------------------
+    // EXECUTION OF AN ALREADY-COMPILED INSTRUCTION
+    // ---------------------------------------------------------
+
+    /**
+     * Submits an already-compiled instruction through the existing
+     * durable queue and waits using the default timeout.
+     */
+    public InstructionExecutionResult executeCompiled(
+            JaliInstruction instruction
+    ) throws Exception {
+        return executeCompiled(instruction, defaultTimeoutMillis);
+    }
+
+    /**
+     * Submits an already-compiled instruction through the existing
+     * durable queue and waits using the supplied timeout.
+     */
+    public InstructionExecutionResult executeCompiled(
+            JaliInstruction instruction,
+            long timeoutMillis
+    ) throws Exception {
+
+        validateTimeout(timeoutMillis);
+
+        Objects.requireNonNull(
                 instruction,
+                "Instruction cannot be null."
+        );
+
+        JaliInstruction submittedInstruction =
+                submissionManager.submitCompiled(instruction);
+
+        return awaitResult(
+                submittedInstruction,
                 timeoutMillis
         );
     }
-
 
     // ---------------------------------------------------------
     // COMPLETION AND RESULT HANDLING
     // ---------------------------------------------------------
 
-    /**
-     * Waits for an instruction to reach a terminal state
-     * and returns its execution result.
-     */
     private InstructionExecutionResult awaitResult(
             JaliInstruction instruction,
             long timeoutMillis
@@ -214,12 +175,9 @@ public final class InstructionQueryExecutor {
                 "Instruction cannot be null."
         );
 
-        boolean completed = instruction.awaitCompletion(
-                timeoutMillis
-        );
+        boolean completed = instruction.awaitCompletion(timeoutMillis);
 
         if (!completed) {
-
             throw new TimeoutException(
                     "Instruction "
                             + instruction.getInstructionId()
@@ -234,8 +192,7 @@ public final class InstructionQueryExecutor {
 
         if (status == JaliInstruction.ExecutionStatus.FAILED) {
 
-            String failureMessage =
-                    instruction.getFailureMessage();
+            String failureMessage = instruction.getFailureMessage();
 
             throw new IllegalStateException(
                     "Instruction "
@@ -250,7 +207,6 @@ public final class InstructionQueryExecutor {
         }
 
         if (status != JaliInstruction.ExecutionStatus.COMPLETED) {
-
             throw new IllegalStateException(
                     "Instruction reached a terminal state "
                             + "with unexpected status: "
@@ -262,7 +218,6 @@ public final class InstructionQueryExecutor {
                 instruction.getExecutionResult();
 
         if (result == null) {
-
             throw new IllegalStateException(
                     "Instruction "
                             + instruction.getInstructionId()
@@ -271,7 +226,6 @@ public final class InstructionQueryExecutor {
         }
 
         if (!result.isSuccessful()) {
-
             throw new IllegalStateException(
                     "Instruction "
                             + instruction.getInstructionId()
@@ -283,20 +237,17 @@ public final class InstructionQueryExecutor {
         return result;
     }
 
-
     // ---------------------------------------------------------
     // VALIDATION
     // ---------------------------------------------------------
 
     private void validateTimeout(long timeoutMillis) {
-
         if (timeoutMillis < 0) {
             throw new IllegalArgumentException(
                     "Timeout cannot be negative."
             );
         }
     }
-
 
     // ---------------------------------------------------------
     // ACCESSORS
