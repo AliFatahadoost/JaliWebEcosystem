@@ -9,6 +9,8 @@ import java.util.List;
 
 public final class SelectRecordReader {
 
+    private static final int READ_BATCH_SIZE = 256;
+
     private final JaliDBMainEngine databaseEngine;
 
     public SelectRecordReader(
@@ -27,6 +29,9 @@ public final class SelectRecordReader {
     /**
      * Reads a consistent snapshot of the records currently
      * visible through the table runtime.
+     *
+     * Records are retrieved in bounded batches to reduce
+     * individual storage read operations.
      *
      * The table runtime lock is held only while the snapshot
      * is being constructed.
@@ -58,17 +63,34 @@ public final class SelectRecordReader {
                     List<DatabaseRecord> snapshot =
                             new ArrayList<>();
 
-                    for (long recordId = 0;
-                            recordId < recordCount;
-                            recordId++) {
+                    for (long startRecordId = 0;
+                            startRecordId < recordCount;
+                            startRecordId += READ_BATCH_SIZE) {
 
-                        DatabaseRecord record =
-                                manager.getRecord(recordId);
+                        int batchSize = (int) Math.min(
+                                READ_BATCH_SIZE,
+                                recordCount - startRecordId
+                        );
 
-                        if (record != null) {
-                            snapshot.add(
-                                    new DatabaseRecord(record.getValues())
-                            );
+                        List<DatabaseRecord> records =
+                                manager.getRecords(
+                                        startRecordId,
+                                        batchSize
+                                );
+
+                        if (records == null) {
+                            continue;
+                        }
+
+                        for (DatabaseRecord record : records) {
+
+                            if (record != null) {
+                                snapshot.add(
+                                        new DatabaseRecord(
+                                                record.getValues()
+                                        )
+                                );
+                            }
                         }
                     }
 

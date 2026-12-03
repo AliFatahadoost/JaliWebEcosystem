@@ -37,12 +37,56 @@ public final class SelectWhereEvaluator {
     }
 
     /**
+     * Prepares query parameters once for repeated record evaluation.
+     */
+    public List<String> prepareParameters(
+            List<String> parameters
+    ) {
+
+        if (parameters == null) {
+            throw new IllegalArgumentException(
+                    "WHERE parameters cannot be null."
+            );
+        }
+
+        return valueNormalizer.normalizeWhereParameters(
+                parameters
+        );
+    }
+
+    /**
      * Evaluates a parsed WHERE expression against a record.
+     *
+     * Parameters are normalized on this call for compatibility
+     * with existing callers.
      */
     public boolean evaluate(
             SqlExpressionParser.Expression expression,
             Map<String, String> recordValues,
             List<String> parameters
+    ) {
+
+        List<String> preparedParameters =
+                prepareParameters(parameters);
+
+        return evaluatePrepared(
+                expression,
+                recordValues,
+                preparedParameters
+        );
+    }
+
+    /**
+     * Evaluates a parsed WHERE expression using parameters
+     * that have already been normalized.
+     *
+     * Use this method when evaluating many records against
+     * the same query parameters.
+     */
+    public boolean evaluatePrepared(
+            SqlExpressionParser.Expression expression,
+            Map<String, String> recordValues,
+            List<String> preparedParameters
     ) {
 
         if (expression == null) {
@@ -57,22 +101,21 @@ public final class SelectWhereEvaluator {
             );
         }
 
-        if (parameters == null) {
+        if (preparedParameters == null) {
             throw new IllegalArgumentException(
                     "WHERE parameters cannot be null."
             );
         }
 
         Map<String, String> normalizedRecord =
-                valueNormalizer.normalizeWhereRecord(recordValues);
-
-        List<String> normalizedParameters =
-                valueNormalizer.normalizeWhereParameters(parameters);
+                valueNormalizer.normalizeWhereRecord(
+                        recordValues
+                );
 
         return expressionEvaluator.evaluate(
                 expression,
                 normalizedRecord,
-                normalizedParameters
+                preparedParameters
         );
     }
 

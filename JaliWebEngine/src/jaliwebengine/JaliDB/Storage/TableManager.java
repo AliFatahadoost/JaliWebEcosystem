@@ -18,10 +18,12 @@ import java.util.List;
  */
 public final class TableManager {
 
+    private static final int UPDATE_READ_BATCH_SIZE = 256;
+
     private final TableStorage storage;
     private final ConstraintManager constraints;
     private final TableIndexManager indexes;
-    private final ConstraintFileManager constraintFileManager;  
+    private final ConstraintFileManager constraintFileManager;
     private final String tableName;
 
     /*
@@ -32,10 +34,6 @@ public final class TableManager {
 
     private volatile boolean closed = false;
 
-
-    /**
-     * Creates a table manager using existing table components.
-     */
     public TableManager(
             String tableName,
             TableStorage storage,
@@ -90,7 +88,6 @@ public final class TableManager {
         this.constraintFileManager = constraintFileManager;
     }
 
-
     private void persistAutoIncrementState() throws Exception {
 
         if (constraintFileManager == null) {
@@ -101,39 +98,31 @@ public final class TableManager {
                 constraints
         );
     }
-    
+
     /*
-    * Restores the AUTO_INCREMENT sequence state captured
-    * before a batch insertion attempt.
-    */
-   private void restoreAutoIncrementState(
-           Map<String, Long> previousState,
-           boolean persist
-   ) throws Exception {
+     * Restores the AUTO_INCREMENT state captured before an operation.
+     */
+    private void restoreAutoIncrementState(
+            Map<String, Long> previousState,
+            boolean persist
+    ) throws Exception {
 
-       for (Map.Entry<String, Long> entry
-               : previousState.entrySet()) {
+        for (Map.Entry<String, Long> entry
+                : previousState.entrySet()) {
 
-           constraints.restoreAutoIncrementNextValue(
-                   entry.getKey(),
-                   entry.getValue()
-           );
-       }
+            constraints.restoreAutoIncrementNextValue(
+                    entry.getKey(),
+                    entry.getValue()
+            );
+        }
 
-       /*
-        * If persistence was attempted, persist the restored
-        * state as well.
-        */
-       if (persist) {
-           persistAutoIncrementState();
-       }
-   }
-    
+        if (persist) {
+            persistAutoIncrementState();
+        }
+    }
+
     /**
      * Registers the DataFileManager belonging to a DataFile column.
-     *
-     * The manager must point to the directory belonging to this table
-     * and column.
      */
     public synchronized void registerDataFileColumn(
             String columnName,
@@ -166,11 +155,8 @@ public final class TableManager {
         dataFileManagers.put(normalizedName, manager);
     }
 
-
     /**
      * Removes a registered DataFile column manager.
-     *
-     * This does not delete the column directory or its contents.
      */
     public synchronized void unregisterDataFileColumn(
             String columnName
@@ -189,15 +175,11 @@ public final class TableManager {
         );
     }
 
-
     /**
      * Inserts a normal record without supplying new DataFile contents.
-     *
-     * Registered DataFile columns must contain null values when using
-     * this method. Use insertWithDataFiles() to insert file contents.
      */
     public synchronized long insert(
-        Map<String, String> values
+            Map<String, String> values
     ) throws Exception {
 
         ensureOpen();
@@ -212,18 +194,12 @@ public final class TableManager {
 
         Map<String, String> preparedValues =
                 constraints.prepareInsert(values);
+
         persistAutoIncrementState();
+
         DatabaseRecord record =
                 new DatabaseRecord(preparedValues);
 
-        /*
-         * Reserve the expected physical ID and register its unique
-         * index entries BEFORE writing the record.
-         *
-         * Synchronizing on storage prevents another caller using the
-         * same TableStorage instance from changing the next record ID
-         * between the count and the insert.
-         */
         synchronized (storage) {
 
             long expectedRecordId = storage.getRecordCount();
@@ -238,11 +214,10 @@ public final class TableManager {
                 long actualRecordId = storage.insert(record);
 
                 if (actualRecordId != expectedRecordId) {
-
                     throw new IllegalStateException(
                             "Storage returned an unexpected record ID. "
-                            + "Expected: " + expectedRecordId
-                            + ", actual: " + actualRecordId
+                                    + "Expected: " + expectedRecordId
+                                    + ", actual: " + actualRecordId
                     );
                 }
 
@@ -250,10 +225,6 @@ public final class TableManager {
 
             } catch (Exception exception) {
 
-                /*
-                 * Storage insertion failed. Remove the index entries
-                 * registered before the attempted write.
-                 */
                 try {
 
                     constraints.removeRecord(
@@ -272,22 +243,8 @@ public final class TableManager {
     }
 
     /**
-    * Inserts multiple normal records as one storage batch.
-    *
-    * Registered DataFile columns must contain null values.
-    * Use the DataFile insertion methods for records containing
-    * external file contents.
-    *
-    * Auto-increment state is persisted once for the batch.
-    * Unique indexes are registered before the physical batch write.
-    *
-    * If validation, index registration, or storage insertion fails,
-    * previously registered indexes and auto-increment state
-    * are rolled back.
-    *
-    * @param records records to insert
-    * @return physical record IDs in input order
-    */
+     * Inserts multiple normal records as one storage batch.
+     */
     public synchronized List<Long> insertBatch(
             List<Map<String, String>> records
     ) throws Exception {
@@ -304,10 +261,6 @@ public final class TableManager {
             return List.of();
         }
 
-        /*
-         * Snapshot the input so the caller cannot change the
-         * collection structure while the batch is being prepared.
-         */
         List<Map<String, String>> inputSnapshot =
                 new ArrayList<>();
 
@@ -328,10 +281,6 @@ public final class TableManager {
             validateNoUnresolvedDataFiles(values);
         }
 
-        /*
-         * Preserve the AUTO_INCREMENT state so failed batches
-         * do not consume sequence values.
-         */
         Map<String, Long> autoIncrementSnapshot =
                 constraints.getAutoIncrementNextValues();
 
@@ -350,18 +299,10 @@ public final class TableManager {
 
         try {
 
-            /*
-             * The storage lock protects record ID allocation and
-             * prevents another writer from changing the next ID
-             * while this batch is being committed.
-             */
             synchronized (storage) {
 
                 long firstRecordId = storage.getRecordCount();
 
-                /*
-                 * Prepare and validate every record.
-                 */
                 for (Map<String, String> values : inputSnapshot) {
 
                     Map<String, String> prepared =
@@ -374,15 +315,9 @@ public final class TableManager {
                     );
                 }
 
-                /*
-                 * Persist sequence state once for the entire batch.
-                 */
                 sequencePersistenceAttempted = true;
                 persistAutoIncrementState();
 
-                /*
-                 * Calculate the expected physical record IDs.
-                 */
                 for (int i = 0; i < preparedRecords.size(); i++) {
 
                     expectedRecordIds.add(
@@ -390,10 +325,6 @@ public final class TableManager {
                     );
                 }
 
-                /*
-                 * Register all UNIQUE associations through the
-                 * new ConstraintManager batch operation.
-                 */
                 constraints.indexInsertedRecords(
                         preparedRecords,
                         expectedRecordIds
@@ -401,23 +332,16 @@ public final class TableManager {
 
                 indexesRegistered = true;
 
-                /*
-                 * Append all physical records using one storage batch.
-                 */
                 List<Long> actualRecordIds =
                         storage.insertBatch(databaseRecords);
 
                 storageWritten = true;
 
-                /*
-                 * Verify that storage assigned the IDs we reserved.
-                 */
                 if (!expectedRecordIds.equals(actualRecordIds)) {
-
                     throw new IllegalStateException(
                             "Batch storage returned unexpected record IDs. "
-                            + "Expected: " + expectedRecordIds
-                            + ", actual: " + actualRecordIds
+                                    + "Expected: " + expectedRecordIds
+                                    + ", actual: " + actualRecordIds
                     );
                 }
 
@@ -426,33 +350,21 @@ public final class TableManager {
 
         } catch (Exception exception) {
 
-            /*
-             * If physical storage has not committed, remove the
-             * index associations registered for this batch.
-             */
             if (indexesRegistered && !storageWritten) {
 
-                for (int i = 0; i < preparedRecords.size(); i++) {
+                try {
 
-                    try {
+                    constraints.removeRecordsBatch(
+                            preparedRecords,
+                            expectedRecordIds
+                    );
 
-                        constraints.removeRecord(
-                                preparedRecords.get(i),
-                                expectedRecordIds.get(i)
-                        );
+                } catch (Exception rollbackException) {
 
-                    } catch (Exception rollbackException) {
-
-                        exception.addSuppressed(
-                                rollbackException
-                        );
-                    }
+                    exception.addSuppressed(rollbackException);
                 }
             }
 
-            /*
-             * Restore AUTO_INCREMENT only if storage did not commit.
-             */
             if (!storageWritten) {
 
                 try {
@@ -464,23 +376,16 @@ public final class TableManager {
 
                 } catch (Exception rollbackException) {
 
-                    exception.addSuppressed(
-                            rollbackException
-                    );
+                    exception.addSuppressed(rollbackException);
                 }
             }
 
             throw exception;
         }
     }
+
     /**
      * Inserts a record containing normal values and DataFile contents.
-     *
-     * Normal values are supplied as String values.
-     * DataFile contents are supplied as byte arrays.
-     *
-     * DataFile contents are stored separately. Their generated
-     * references are placed inside the table record.
      */
     public synchronized long insertWithDataFiles(
             Map<String, String> values,
@@ -512,11 +417,6 @@ public final class TableManager {
                 normalizedFiles
         );
 
-        /*
-         * Store the external files first.
-         * Keep track of generated references so they can be removed
-         * if the table record itself cannot be inserted.
-         */
         Map<String, String> generatedReferences =
                 new LinkedHashMap<>();
 
@@ -556,18 +456,13 @@ public final class TableManager {
             throw exception;
         }
 
-        /*
-         * Prepare and validate the record after the references
-         * have been generated.
-         */
-        Map<String, String> finalValues;
-
         try {
 
-            finalValues = constraints.prepareInsert(
-                    preparedValues
-            );
+            Map<String, String> finalValues =
+                    constraints.prepareInsert(preparedValues);
+
             persistAutoIncrementState();
+
             DatabaseRecord record =
                     new DatabaseRecord(finalValues);
 
@@ -582,11 +477,6 @@ public final class TableManager {
 
             } catch (Exception exception) {
 
-                /*
-                 * The record exists in storage.
-                 * Do not delete its DataFiles because they are
-                 * still referenced by that stored record.
-                 */
                 throw new Exception(
                         "Record was stored, but constraint index "
                                 + "registration failed. Record ID: "
@@ -599,13 +489,6 @@ public final class TableManager {
 
         } catch (Exception exception) {
 
-            /*
-             * If storage insertion failed, the generated files
-             * are no longer needed.
-             *
-             * If storage succeeded and index registration failed,
-             * preserve the files because the record references them.
-             */
             if (!(exception.getMessage() != null
                     && exception.getMessage().contains(
                             "Record was stored"
@@ -621,38 +504,64 @@ public final class TableManager {
         }
     }
 
-
     /**
      * Retrieves a record by its physical record ID.
-     *
-     * DataFile columns contain their stored reference identifiers.
      */
     public synchronized DatabaseRecord getRecord(
             long recordId
     ) throws Exception {
 
         ensureOpen();
-
         validateRecordId(recordId);
 
         return storage.getRecord(recordId);
     }
 
+    /**
+     * Retrieves a contiguous range of records by physical record ID.
+     *
+     * Records are returned in ascending record-ID order.
+     * The method returns up to maximumRecords records.
+     *
+     * This method retrieves stored records only. It does not resolve
+     * DataFile references or filter soft-deleted records.
+     */
+    public synchronized List<DatabaseRecord> getRecords(
+            long startRecordId,
+            int maximumRecords
+    ) throws Exception {
+
+        ensureOpen();
+
+        if (startRecordId < 0) {
+            throw new IllegalArgumentException(
+                    "Starting record ID cannot be negative."
+            );
+        }
+
+        if (maximumRecords < 0) {
+            throw new IllegalArgumentException(
+                    "Maximum records cannot be negative."
+            );
+        }
+
+        return storage.getRecords(
+                startRecordId,
+                maximumRecords
+        );
+    }
 
     /**
-     * Retrieves a record and resolves all registered DataFile
-     * references into their actual byte contents.
+     * Retrieves a record and resolves its DataFile references.
      */
     public synchronized RecordWithDataFiles getRecordWithDataFiles(
             long recordId
     ) throws Exception {
 
         ensureOpen();
-
         validateRecordId(recordId);
 
-        DatabaseRecord record =
-                storage.getRecord(recordId);
+        DatabaseRecord record = storage.getRecord(recordId);
 
         if (record == null) {
             return null;
@@ -666,8 +575,7 @@ public final class TableManager {
 
             String columnName = entry.getKey();
 
-            String reference =
-                    record.getValue(columnName);
+            String reference = record.getValue(columnName);
 
             if (reference == null) {
                 continue;
@@ -687,12 +595,10 @@ public final class TableManager {
         );
     }
 
-
     /**
      * Updates an existing record.
      *
-     * The supplied map represents the complete replacement record,
-     * not a partial set of changed columns.
+     * The supplied map represents the complete replacement record.
      */
     public synchronized void update(
             long recordId,
@@ -700,7 +606,6 @@ public final class TableManager {
     ) throws Exception {
 
         ensureOpen();
-
         validateRecordId(recordId);
 
         if (newValues == null) {
@@ -722,27 +627,20 @@ public final class TableManager {
 
         Map<String, String> preparedValues =
                 constraints.prepareInsert(newValues);
+
         persistAutoIncrementState();
+
         DatabaseRecord replacement =
                 new DatabaseRecord(preparedValues);
 
         Map<String, String> oldValues =
                 oldRecord.getValues();
 
-        /*
-         * Remove the old index entries first. This allows an update
-         * to retain its own UNIQUE values without conflicting with
-         * its existing index entries.
-         */
         constraints.removeRecord(
                 oldValues,
                 recordId
         );
 
-        /*
-         * Register the replacement values before modifying storage.
-         * If a UNIQUE constraint fails, restore the old indexes.
-         */
         try {
 
             constraints.indexInsertedRecord(
@@ -767,9 +665,6 @@ public final class TableManager {
             throw exception;
         }
 
-        /*
-         * The new indexes are valid. Now update the physical record.
-         */
         try {
 
             storage.update(
@@ -779,9 +674,6 @@ public final class TableManager {
 
         } catch (Exception exception) {
 
-            /*
-             * Storage update failed. Restore the original index state.
-             */
             try {
 
                 constraints.removeRecord(
@@ -803,6 +695,309 @@ public final class TableManager {
         }
     }
 
+    /**
+     * Updates multiple existing records using batched index and storage I/O.
+     *
+     * The supplied maps must contain complete replacement records.
+     * Record IDs are preserved.
+     */
+    public synchronized void updateBatch(
+            Map<Long, Map<String, String>> updates
+    ) throws Exception {
+
+        ensureOpen();
+
+        if (updates == null) {
+            throw new IllegalArgumentException(
+                    "Updates cannot be null."
+            );
+        }
+
+        if (updates.isEmpty()) {
+            return;
+        }
+
+        /*
+         * Snapshot the input to prevent caller-side mutation
+         * during the update operation.
+         */
+        Map<Long, Map<String, String>> inputSnapshot =
+                new LinkedHashMap<>();
+
+        for (Map.Entry<Long, Map<String, String>> entry
+                : updates.entrySet()) {
+
+            Long recordId = entry.getKey();
+            Map<String, String> values = entry.getValue();
+
+            if (recordId == null || recordId < 0) {
+                throw new IllegalArgumentException(
+                        "Update contains an invalid record ID."
+                );
+            }
+
+            if (values == null) {
+                throw new IllegalArgumentException(
+                        "Replacement values cannot be null."
+                );
+            }
+
+            inputSnapshot.put(
+                    recordId,
+                    new LinkedHashMap<>(values)
+            );
+        }
+
+        for (Map<String, String> values : inputSnapshot.values()) {
+            validateNoUnresolvedDataFiles(values);
+        }
+
+        Map<String, Long> autoIncrementSnapshot =
+                constraints.getAutoIncrementNextValues();
+
+        boolean sequencePersistenceAttempted = false;
+        boolean oldIndexesRemoved = false;
+        boolean newIndexesRegistered = false;
+        boolean storageWritten = false;
+
+        List<Long> recordIds =
+                new ArrayList<>(inputSnapshot.keySet());
+
+        List<Map<String, String>> oldRecords =
+                new ArrayList<>();
+
+        List<Map<String, String>> preparedRecords =
+                new ArrayList<>();
+
+        Map<Long, DatabaseRecord> physicalUpdates =
+                new LinkedHashMap<>();
+
+        try {
+
+            synchronized (storage) {
+
+                /*
+                 * Sort record IDs so nearby IDs can be retrieved
+                 * together using contiguous storage reads.
+                 */
+                List<Long> sortedRecordIds =
+                        new ArrayList<>(recordIds);
+
+                Collections.sort(sortedRecordIds);
+
+                /*
+                 * Store original records by their physical record ID.
+                 */
+                Map<Long, Map<String, String>> oldRecordsById =
+                        new LinkedHashMap<>();
+
+                int windowStartIndex = 0;
+
+                while (windowStartIndex < sortedRecordIds.size()) {
+
+                    long windowStartRecordId =
+                            sortedRecordIds.get(windowStartIndex);
+
+                    int windowEndIndex =
+                            windowStartIndex + 1;
+
+                    /*
+                     * Group nearby IDs into a maximum 256-record
+                     * contiguous read window.
+                     */
+                    while (windowEndIndex < sortedRecordIds.size()) {
+
+                        long candidateRecordId =
+                                sortedRecordIds.get(windowEndIndex);
+
+                        long recordDistance =
+                                candidateRecordId - windowStartRecordId;
+
+                        if (recordDistance >= UPDATE_READ_BATCH_SIZE) {
+                            break;
+                        }
+
+                        windowEndIndex++;
+                    }
+
+                    long lastRecordId =
+                            sortedRecordIds.get(windowEndIndex - 1);
+
+                    int recordsToRead =
+                            Math.toIntExact(
+                                    lastRecordId
+                                            - windowStartRecordId
+                                            + 1
+                            );
+
+                    List<DatabaseRecord> recordBatch =
+                            storage.getRecords(
+                                    windowStartRecordId,
+                                    recordsToRead
+                            );
+
+                    if (recordBatch == null) {
+                        throw new IllegalStateException(
+                                "Storage returned a null record batch."
+                        );
+                    }
+
+                    if (recordBatch.size() > recordsToRead) {
+                        throw new IllegalStateException(
+                                "Storage returned more records than requested."
+                        );
+                    }
+
+                    /*
+                     * Associate every returned record with its
+                     * physical record ID.
+                     */
+                    for (int i = 0; i < recordBatch.size(); i++) {
+
+                        DatabaseRecord oldRecord =
+                                recordBatch.get(i);
+
+                        if (oldRecord == null) {
+                            continue;
+                        }
+
+                        long recordId =
+                                windowStartRecordId + i;
+
+                        oldRecordsById.put(
+                                recordId,
+                                new LinkedHashMap<>(
+                                        oldRecord.getValues()
+                                )
+                        );
+                    }
+
+                    windowStartIndex = windowEndIndex;
+                }
+
+                /*
+                 * Restore the original input order before preparing
+                 * replacement records. This keeps recordIds,
+                 * oldRecords and preparedRecords aligned.
+                 */
+                for (Map.Entry<Long, Map<String, String>> entry
+                        : inputSnapshot.entrySet()) {
+
+                    long recordId = entry.getKey();
+
+                    if (!oldRecordsById.containsKey(recordId)) {
+                        throw new IllegalArgumentException(
+                                "Record does not exist: " + recordId
+                        );
+                    }
+
+                    Map<String, String> oldValues =
+                            oldRecordsById.get(recordId);
+
+                    Map<String, String> preparedValues =
+                            new LinkedHashMap<>(
+                                    constraints.prepareInsert(
+                                            entry.getValue()
+                                    )
+                            );
+
+                    oldRecords.add(oldValues);
+                    preparedRecords.add(preparedValues);
+
+                    physicalUpdates.put(
+                            recordId,
+                            new DatabaseRecord(preparedValues)
+                    );
+                }
+
+                /*
+                 * Persist any auto-increment sequence changes once.
+                 */
+                sequencePersistenceAttempted = true;
+                persistAutoIncrementState();
+
+                /*
+                 * Remove all old UNIQUE associations in batches.
+                 * This permits swaps of unique values between rows.
+                 */
+                constraints.removeRecordsBatch(
+                        oldRecords,
+                        recordIds
+                );
+
+                oldIndexesRemoved = true;
+
+                /*
+                 * Register all replacement UNIQUE associations in batches.
+                 */
+                constraints.indexInsertedRecords(
+                        preparedRecords,
+                        recordIds
+                );
+
+                newIndexesRegistered = true;
+
+                /*
+                 * Persist all physical record replacements together.
+                 */
+                storage.updateBatch(physicalUpdates);
+
+                storageWritten = true;
+            }
+
+        } catch (Exception exception) {
+
+            /*
+             * If storage did not commit, restore the previous index state.
+             */
+            if (!storageWritten) {
+
+                if (newIndexesRegistered) {
+
+                    try {
+
+                        constraints.removeRecordsBatch(
+                                preparedRecords,
+                                recordIds
+                        );
+
+                    } catch (Exception rollbackException) {
+
+                        exception.addSuppressed(rollbackException);
+                    }
+                }
+
+                if (oldIndexesRemoved) {
+
+                    try {
+
+                        constraints.indexInsertedRecords(
+                                oldRecords,
+                                recordIds
+                        );
+
+                    } catch (Exception rollbackException) {
+
+                        exception.addSuppressed(rollbackException);
+                    }
+                }
+
+                try {
+
+                    restoreAutoIncrementState(
+                            autoIncrementSnapshot,
+                            sequencePersistenceAttempted
+                    );
+
+                } catch (Exception rollbackException) {
+
+                    exception.addSuppressed(rollbackException);
+                }
+            }
+
+            throw exception;
+        }
+    }
 
     /**
      * Returns the number of physical records in the table.
@@ -815,7 +1010,6 @@ public final class TableManager {
         return storage.getRecordCount();
     }
 
-
     /**
      * Returns the size of one serialized record in bytes.
      */
@@ -827,30 +1021,19 @@ public final class TableManager {
         return storage.getRecordSize();
     }
 
-
     /**
      * Removes all records from the table.
-     *
-     * This is a physical truncate operation.
-     * It is not a soft delete.
-     *
-     * DataFile contents are also deleted.
      */
     public synchronized void truncate()
             throws Exception {
 
         ensureOpen();
 
-        /*
-         * Read existing records and delete their external files
-         * before truncating the record storage.
-         */
         long recordCount = storage.getRecordCount();
 
         for (long recordId = 0; recordId < recordCount; recordId++) {
 
-            DatabaseRecord record =
-                    storage.getRecord(recordId);
+            DatabaseRecord record = storage.getRecord(recordId);
 
             if (record == null) {
                 continue;
@@ -859,8 +1042,7 @@ public final class TableManager {
             for (Map.Entry<String, DataFileManager> entry
                     : dataFileManagers.entrySet()) {
 
-                String reference =
-                        record.getValue(entry.getKey());
+                String reference = record.getValue(entry.getKey());
 
                 if (reference != null
                         && entry.getValue().exists(reference)) {
@@ -874,7 +1056,6 @@ public final class TableManager {
 
         indexes.getIndexManager().clearAll();
     }
-
 
     /**
      * Searches an index by key.
@@ -895,11 +1076,8 @@ public final class TableManager {
         return indexes.search(indexName, key);
     }
 
-
     /**
      * Performs a range search using an index.
-     *
-     * Hash indexes do not support range searches.
      */
     public synchronized Set<Long> rangeSearchIndex(
             String indexName,
@@ -920,7 +1098,6 @@ public final class TableManager {
         );
     }
 
-
     /**
      * Returns registered DataFile column names.
      */
@@ -933,62 +1110,35 @@ public final class TableManager {
         );
     }
 
-
-    /**
-     * Returns the table name.
-     */
     public String getTableName() {
         return tableName;
     }
 
-
-    /**
-     * Provides access to the underlying storage component.
-     */
     public TableStorage getStorage() {
         ensureOpen();
-
         return storage;
     }
 
-
-    /**
-     * Provides access to the constraint manager.
-     */
     public ConstraintManager getConstraintManager() {
         ensureOpen();
-
         return constraints;
     }
 
-
-    /**
-     * Provides access to the table index manager.
-     */
     public TableIndexManager getIndexManager() {
         ensureOpen();
-
         return indexes;
     }
 
-
     /**
-     * Closes this manager.
-     *
-     * Does not delete table data or close shared components.
+     * Closes this manager without deleting table data.
      */
     public synchronized void close() {
         closed = true;
     }
 
-
-    /**
-     * Checks whether this manager is closed.
-     */
     public boolean isClosed() {
         return closed;
     }
-
 
     private void validateRecordId(long recordId) {
 
@@ -999,12 +1149,9 @@ public final class TableManager {
         }
     }
 
-
     private String normalizeColumnName(String columnName) {
-
         return columnName.toLowerCase(Locale.ROOT);
     }
-
 
     private void validateNoUnresolvedDataFiles(
             Map<String, String> values
@@ -1026,7 +1173,6 @@ public final class TableManager {
             }
         }
     }
-
 
     private void validateRegisteredFileColumns(
             Map<String, String> values,
@@ -1070,7 +1216,6 @@ public final class TableManager {
             }
         }
     }
-
 
     private Map<String, byte[]> normalizeFileContents(
             Map<String, byte[]> fileContents
@@ -1117,7 +1262,6 @@ public final class TableManager {
         return normalized;
     }
 
-
     private String getColumnValue(
             Map<String, String> values,
             String normalizedColumnName
@@ -1136,7 +1280,6 @@ public final class TableManager {
 
         return null;
     }
-
 
     private void putColumnValue(
             Map<String, String> values,
@@ -1164,11 +1307,6 @@ public final class TableManager {
         }
     }
 
-
-    /**
-     * Attempts to delete generated DataFiles after a failed insert.
-     * Cleanup failures are attached to the original exception.
-     */
     private void cleanupDataFiles(
             Map<String, String> generatedReferences,
             Exception originalException
@@ -1195,7 +1333,6 @@ public final class TableManager {
         }
     }
 
-
     private void ensureOpen() {
 
         if (closed) {
@@ -1205,17 +1342,13 @@ public final class TableManager {
         }
     }
 
-
     /**
      * Contains a database record and its resolved DataFile contents.
-     *
-     * The DatabaseRecord retains its DataFile reference identifiers.
      */
     public static final class RecordWithDataFiles {
 
         private final DatabaseRecord record;
         private final Map<String, byte[]> fileContents;
-
 
         private RecordWithDataFiles(
                 DatabaseRecord record,
@@ -1240,15 +1373,10 @@ public final class TableManager {
                     Collections.unmodifiableMap(copy);
         }
 
-
         public DatabaseRecord getRecord() {
             return record;
         }
 
-
-        /**
-         * Returns a defensive copy of all resolved DataFile contents.
-         */
         public Map<String, byte[]> getFileContents() {
 
             Map<String, byte[]> copy =
@@ -1266,10 +1394,6 @@ public final class TableManager {
             return Collections.unmodifiableMap(copy);
         }
 
-
-        /**
-         * Returns the resolved contents of one DataFile column.
-         */
         public byte[] getFileContents(String columnName) {
 
             if (columnName == null) {

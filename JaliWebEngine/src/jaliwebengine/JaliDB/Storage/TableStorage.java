@@ -5,6 +5,7 @@ import jaliwebengine.JaliUtils.DirectoryManager;
 import jaliwebengine.JaliUtils.FileManager;
 
 import java.util.List;
+import java.util.Map;
 
 public final class TableStorage {
 
@@ -13,7 +14,6 @@ public final class TableStorage {
     private final DirectoryManager tableDirectory;
     private final FileManager dataFile;
     private final RecordManager recordManager;
-
 
     /*
      * Connects this storage manager to a table directory
@@ -47,7 +47,6 @@ public final class TableStorage {
                 new RecordManager(dataFile, columns);
     }
 
-
     /*
      * Inserts a single record and returns its record number.
      */
@@ -56,7 +55,6 @@ public final class TableStorage {
 
         return recordManager.appendRecord(record);
     }
-
 
     /*
      * Inserts multiple records in one batch.
@@ -71,7 +69,6 @@ public final class TableStorage {
         return recordManager.appendRecords(records);
     }
 
-
     /*
      * Retrieves a record using its zero-based record number.
      */
@@ -81,6 +78,24 @@ public final class TableStorage {
         return recordManager.readRecord(recordNumber);
     }
 
+    /*
+     * Retrieves a contiguous range of records in one batch.
+     *
+     * Opens one file channel through RecordManager,
+     * reads the binary range and deserializes the records.
+     *
+     * Returns records in ascending record-number order.
+     */
+    public synchronized List<DatabaseRecord> getRecords(
+            long startRecordNumber,
+            int maximumRecords
+    ) throws Exception {
+
+        return recordManager.readRecords(
+                startRecordNumber,
+                maximumRecords
+        );
+    }
 
     /*
      * Updates an existing record.
@@ -93,6 +108,19 @@ public final class TableStorage {
         recordManager.updateRecord(recordNumber, record);
     }
 
+    /*
+     * Updates multiple existing records in one batch.
+     *
+     * All replacements are passed to RecordManager,
+     * which validates, serializes, writes and forces
+     * the complete batch.
+     */
+    public synchronized void updateBatch(
+            Map<Long, DatabaseRecord> updates
+    ) throws Exception {
+
+        recordManager.updateRecordsBatch(updates);
+    }
 
     /*
      * Returns the total number of stored records.
@@ -103,7 +131,6 @@ public final class TableStorage {
         return recordManager.getRecordCount();
     }
 
-
     /*
      * Returns the fixed binary size of each record.
      */
@@ -112,7 +139,6 @@ public final class TableStorage {
         return recordManager.getRecordSize();
     }
 
-
     /*
      * Returns the table's directory manager.
      */
@@ -120,7 +146,6 @@ public final class TableStorage {
 
         return tableDirectory;
     }
-
 
     /*
      * Removes all records from the table.

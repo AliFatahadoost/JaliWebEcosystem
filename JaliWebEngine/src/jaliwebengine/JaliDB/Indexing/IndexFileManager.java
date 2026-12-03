@@ -5,18 +5,18 @@ import jaliwebengine.JaliUtils.FileManager;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.Set;
-import java.util.zip.CRC32;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.zip.CRC32;
 
 public final class IndexFileManager {
 
-    private static final int MAGIC = 0x4A494458; // JIDX
+    private static final int MAGIC = 0x4A494458;
     private static final byte VERSION = 1;
 
     private static final byte OP_INSERT = 1;
@@ -48,8 +48,24 @@ public final class IndexFileManager {
             this.recordId = recordId;
         }
     }
-    
-    
+
+    private static final class PendingRemove {
+
+        private final String key;
+        private final byte[] keyBytes;
+        private final long recordId;
+
+        private PendingRemove(
+                String key,
+                byte[] keyBytes,
+                long recordId
+        ) {
+            this.key = key;
+            this.keyBytes = keyBytes;
+            this.recordId = recordId;
+        }
+    }
+
     /*
      * Creates the manager and restores the index from disk.
      */
@@ -70,7 +86,6 @@ public final class IndexFileManager {
 
         recover();
     }
-
 
     /*
      * Inserts a key-record association and persists the operation.
@@ -106,11 +121,7 @@ public final class IndexFileManager {
 
         byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
 
-        if (keyBytes.length > MAX_KEY_SIZE) {
-            throw new IllegalArgumentException(
-                    "Index key exceeds maximum supported size."
-            );
-        }
+        validateKeySize(keyBytes);
 
         appendOperation(OP_INSERT, keyBytes, recordId);
 
@@ -118,10 +129,10 @@ public final class IndexFileManager {
     }
 
     /*
- * Inserts multiple key-record associations using one
- * persistent append and one durability force.
- */
-public synchronized void insertBatch(
+     * Inserts multiple key-record associations using one
+     * persistent append and one durability force.
+     */
+    public synchronized void insertBatch(
             List<Map.Entry<String, Long>> entries
     ) throws IOException {
 
@@ -154,26 +165,12 @@ public synchronized void insertBatch(
             String key = entry.getKey();
             Long recordId = entry.getValue();
 
-            if (key == null) {
-                throw new IllegalArgumentException(
-                        "Index key cannot be null."
-                );
-            }
-
-            if (recordId == null || recordId < 0) {
-                throw new IllegalArgumentException(
-                        "Record ID must be non-negative."
-                );
-            }
+            validateKeyAndRecordId(key, recordId);
 
             byte[] keyBytes =
                     key.getBytes(StandardCharsets.UTF_8);
 
-            if (keyBytes.length > MAX_KEY_SIZE) {
-                throw new IllegalArgumentException(
-                        "Index key exceeds maximum supported size."
-                );
-            }
+            validateKeySize(keyBytes);
 
             Set<Long> existing = index.search(key);
 
@@ -183,13 +180,11 @@ public synchronized void insertBatch(
                             ignored -> new LinkedHashSet<>()
                     );
 
-            // Already indexed: preserve normal insert() behavior.
             if (existing.contains(recordId)
                     || batchIds.contains(recordId)) {
                 continue;
             }
 
-            // Validate uniqueness against existing and pending entries.
             if (index.isUnique()
                     && (!existing.isEmpty() || !batchIds.isEmpty())) {
 
@@ -200,33 +195,24 @@ public synchronized void insertBatch(
 
             batchIds.add(recordId);
 
-            PendingInsert operation = new PendingInsert(
-                    key,
-                    keyBytes,
-                    recordId
+            pending.add(
+                    new PendingInsert(
+                            key,
+                            keyBytes,
+                            recordId
+                    )
             );
 
-            pending.add(operation);
-
-            totalBytes = Math.addExact(
+            totalBytes = addOperationSize(
                     totalBytes,
-                    (long) HEADER_SIZE
-                            + keyBytes.length
-                            + CHECKSUM_SIZE
+                    keyBytes.length
             );
-
-            if (totalBytes > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException(
-                        "Index batch exceeds maximum supported size."
-                );
-            }
         }
 
         if (pending.isEmpty()) {
             return;
         }
 
-        // Serialize every operation before touching the file.
         ByteBuffer batchBuffer =
                 ByteBuffer.allocate((int) totalBytes);
 
@@ -241,14 +227,226 @@ public synchronized void insertBatch(
             );
         }
 
-        byte[] batchBytes = batchBuffer.array();
+        persistBatch(batchBuffer.array());
+
+        /*
+         * Update memory only after the complete batch
+         * has been persisted successfully.
+         */
+        for (PendingInsert operation : pending) {
+
+            index.insert(
+                    operation.key,
+                    operation.recordId
+            );
+        }
+    }
+
+    /*
+     * Removes one key-record association and persists the operation.
+     */
+    public synchronized void remove(
+            String key,
+            long recordId
+    ) throws IOException {
+
+        validateKeyAndRecordId(key, recordId);
+
+        if (!index.search(key).contains(recordId)) {
+            return;
+        }
+
+        byte[] keyBytes =
+                key.getBytes(StandardCharsets.UTF_8);
+
+        validateKeySize(keyBytes);
+
+        appendOperation(
+                OP_REMOVE,
+                keyBytes,
+                recordId
+        );
+
+        index.remove(key, recordId);
+    }
+
+    /*
+     * Removes multiple key-record associations using one
+     * persistent append and one durability force.
+     *
+     * Duplicate requests and associations that do not exist
+     * are ignored.
+     *
+     * The index is changed in memory only after persistence
+     * succeeds.
+     */
+    public synchronized void removeBatch(
+            List<Map.Entry<String, Long>> entries
+    ) throws IOException {
+
+        if (entries == null) {
+            throw new IllegalArgumentException(
+                    "Index entries cannot be null."
+            );
+        }
+
+        if (entries.isEmpty()) {
+            return;
+        }
+
+        Map<String, Set<Long>> pendingByKey =
+                new LinkedHashMap<>();
+
+        List<PendingRemove> pending =
+                new ArrayList<>();
+
+        long totalBytes = 0;
+
+        for (Map.Entry<String, Long> entry : entries) {
+
+            if (entry == null) {
+                throw new IllegalArgumentException(
+                        "Index entry cannot be null."
+                );
+            }
+
+            String key = entry.getKey();
+            Long recordId = entry.getValue();
+
+            validateKeyAndRecordId(key, recordId);
+
+            byte[] keyBytes =
+                    key.getBytes(StandardCharsets.UTF_8);
+
+            validateKeySize(keyBytes);
+
+            Set<Long> pendingIds =
+                    pendingByKey.computeIfAbsent(
+                            key,
+                            ignored -> new LinkedHashSet<>()
+                    );
+
+            /*
+             * Avoid duplicate removal operations.
+             */
+            if (!pendingIds.add(recordId)) {
+                continue;
+            }
+
+            /*
+             * Only persist removals for associations
+             * that currently exist.
+             */
+            if (!index.search(key).contains(recordId)) {
+                continue;
+            }
+
+            pending.add(
+                    new PendingRemove(
+                            key,
+                            keyBytes,
+                            recordId
+                    )
+            );
+
+            totalBytes = addOperationSize(
+                    totalBytes,
+                    keyBytes.length
+            );
+        }
+
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        /*
+         * Serialize every removal before touching the file.
+         */
+        ByteBuffer batchBuffer =
+                ByteBuffer.allocate((int) totalBytes);
+
+        for (PendingRemove operation : pending) {
+
+            batchBuffer.put(
+                    serializeOperation(
+                            OP_REMOVE,
+                            operation.keyBytes,
+                            operation.recordId
+                    )
+            );
+        }
+
+        /*
+         * Persist the entire removal batch.
+         */
+        persistBatch(batchBuffer.array());
+
+        /*
+         * Update memory only after persistence succeeds.
+         */
+        for (PendingRemove operation : pending) {
+
+            index.remove(
+                    operation.key,
+                    operation.recordId
+            );
+        }
+    }
+
+    /*
+     * Clears the index and persists the operation.
+     */
+    public synchronized void clear() throws IOException {
+
+        appendOperation(
+                OP_CLEAR,
+                new byte[0],
+                -1
+        );
+
+        index.clear();
+    }
+
+    /*
+     * Returns the number of operations recovered from disk.
+     */
+    public synchronized long getRecoveredOperations() {
+        return recoveredOperations;
+    }
+
+    /*
+     * Returns the number of indexed record references.
+     */
+    public synchronized long size() {
+        return index.size();
+    }
+
+    /*
+     * Returns the underlying index.
+     */
+    public IndexManager.Index getIndex() {
+        return index;
+    }
+
+    /*
+     * Persists an already serialized batch.
+     *
+     * Attempts to restore the original log length if
+     * an append or force operation fails.
+     */
+    private void persistBatch(
+            byte[] batchBytes
+    ) throws IOException {
+
+        if (batchBytes == null || batchBytes.length == 0) {
+            return;
+        }
 
         long originalFileSize =
                 fileManager.exists()
                         ? fileManager.getFileSize()
                         : 0L;
 
-        // Persist and force the complete batch using one FileChannel.
         try {
 
             fileManager.appendBytesAndForce(
@@ -258,7 +456,6 @@ public synchronized void insertBatch(
 
         } catch (IOException exception) {
 
-            // Attempt to remove an incomplete or failed append.
             try {
 
                 if (fileManager.exists()) {
@@ -275,24 +472,54 @@ public synchronized void insertBatch(
 
             throw exception;
         }
-
-        // Update memory only after persistence succeeds.
-        for (PendingInsert operation : pending) {
-
-            index.insert(
-                    operation.key,
-                    operation.recordId
-            );
-        }
     }
 
     /*
-     * Removes a key-record association and persists the operation.
+     * Adds the serialized size of one operation safely.
      */
-    public synchronized void remove(
+    private long addOperationSize(
+            long currentTotal,
+            int keyLength
+    ) {
+
+        long operationSize =
+                (long) HEADER_SIZE
+                        + keyLength
+                        + CHECKSUM_SIZE;
+
+        long newTotal;
+
+        try {
+
+            newTotal = Math.addExact(
+                    currentTotal,
+                    operationSize
+            );
+
+        } catch (ArithmeticException exception) {
+
+            throw new IllegalArgumentException(
+                    "Index batch size exceeds supported limits.",
+                    exception
+            );
+        }
+
+        if (newTotal > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Index batch exceeds maximum supported size."
+            );
+        }
+
+        return newTotal;
+    }
+
+    /*
+     * Validates a key and record ID.
+     */
+    private void validateKeyAndRecordId(
             String key,
-            long recordId
-    ) throws IOException {
+            Long recordId
+    ) {
 
         if (key == null) {
             throw new IllegalArgumentException(
@@ -300,62 +527,24 @@ public synchronized void insertBatch(
             );
         }
 
-        if (recordId < 0) {
+        if (recordId == null || recordId < 0) {
             throw new IllegalArgumentException(
-                    "Record ID cannot be negative."
+                    "Record ID must be non-negative."
             );
         }
+    }
 
-        if (!index.search(key).contains(recordId)) {
-            return;
+    /*
+     * Validates the encoded key size.
+     */
+    private void validateKeySize(byte[] keyBytes) {
+
+        if (keyBytes.length > MAX_KEY_SIZE) {
+            throw new IllegalArgumentException(
+                    "Index key exceeds maximum supported size."
+            );
         }
-
-        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
-
-        appendOperation(OP_REMOVE, keyBytes, recordId);
-
-        index.remove(key, recordId);
     }
-
-
-    /*
-     * Clears the index and persists the operation.
-     */
-    public synchronized void clear() throws IOException {
-
-        appendOperation(
-                OP_CLEAR,
-                new byte[0],
-                -1
-        );
-
-        index.clear();
-    }
-
-
-    /*
-     * Returns the number of operations recovered from disk.
-     */
-    public synchronized long getRecoveredOperations() {
-        return recoveredOperations;
-    }
-
-
-    /*
-     * Returns the number of indexed record references.
-     */
-    public synchronized long size() {
-        return index.size();
-    }
-
-
-    /*
-     * Returns the underlying index.
-     */
-    public IndexManager.Index getIndex() {
-        return index;
-    }
-
 
     /*
      * Writes one operation to the binary log.
@@ -376,17 +565,21 @@ public synchronized void insertBatch(
             long recordId
     ) throws IOException {
 
-            byte[] operationBytes = serializeOperation(
-            operation,
-            keyBytes,
-            recordId
-    );
+        byte[] operationBytes = serializeOperation(
+                operation,
+                keyBytes,
+                recordId
+        );
 
-    fileManager.appendBytes(operationBytes);
-
-    fileManager.force(true);
+        fileManager.appendBytesAndForce(
+                operationBytes,
+                true
+        );
     }
 
+    /*
+     * Serializes one operation using the existing log format.
+     */
     private byte[] serializeOperation(
             byte operation,
             byte[] keyBytes,
@@ -394,7 +587,9 @@ public synchronized void insertBatch(
     ) {
 
         ByteBuffer buffer = ByteBuffer.allocate(
-                HEADER_SIZE + keyBytes.length + CHECKSUM_SIZE
+                HEADER_SIZE
+                        + keyBytes.length
+                        + CHECKSUM_SIZE
         );
 
         buffer.putInt(MAGIC);
@@ -416,7 +611,7 @@ public synchronized void insertBatch(
 
         return buffer.array();
     }
-    
+
     /*
      * Reconstructs the index by replaying the binary log.
      */
@@ -429,8 +624,11 @@ public synchronized void insertBatch(
         byte[] data;
 
         try {
+
             data = fileManager.readAllBytes();
+
         } catch (Exception exception) {
+
             throw new IOException(
                     "Unable to read index file.",
                     exception
@@ -442,10 +640,6 @@ public synchronized void insertBatch(
 
         while (position < data.length) {
 
-            /*
-             * An incomplete header means the final record
-             * was interrupted.
-             */
             if (data.length - position < HEADER_SIZE) {
                 break;
             }
@@ -489,8 +683,8 @@ public synchronized void insertBatch(
 
             long requiredLength =
                     (long) HEADER_SIZE
-                    + keyLength
-                    + CHECKSUM_SIZE;
+                            + keyLength
+                            + CHECKSUM_SIZE;
 
             if (requiredLength > data.length - position) {
                 break;
@@ -520,8 +714,8 @@ public synchronized void insertBatch(
             );
 
             /*
-             * Apply only after the entire record has passed
-             * its structural and checksum validation.
+             * Apply an operation only after the complete
+             * record passes structural and checksum validation.
              */
             try {
 
@@ -535,7 +729,7 @@ public synchronized void insertBatch(
 
                 throw new IOException(
                         "Index recovery failed at byte position "
-                        + position + ".",
+                                + position + ".",
                         exception
                 );
             }
@@ -548,12 +742,12 @@ public synchronized void insertBatch(
         }
 
         /*
-         * Remove an incomplete or corrupted trailing record.
-         * Previously validated operations remain intact.
+         * Remove an incomplete or corrupted trailing operation.
          */
         if (validLength < data.length) {
 
             try {
+
                 fileManager.truncate(validLength);
                 fileManager.force(true);
 
@@ -567,9 +761,8 @@ public synchronized void insertBatch(
         }
     }
 
-
     /*
-     * Replays a single operation.
+     * Replays one operation.
      */
     private void applyOperation(
             byte operation,
@@ -601,7 +794,6 @@ public synchronized void insertBatch(
                 );
         }
     }
-
 
     /*
      * Checks whether an operation code is supported.

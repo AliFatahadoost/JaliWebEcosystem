@@ -16,16 +16,14 @@ import java.security.NoSuchAlgorithmException;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-
 public final class TableIndexManager {
 
-    private static final int METADATA_MAGIC = 0x4A54494D; // JTIM
+    private static final int METADATA_MAGIC = 0x4A54494D;
     private static final int METADATA_VERSION = 1;
 
     private static final String INDEX_DIRECTORY = "indexes";
@@ -37,19 +35,16 @@ public final class TableIndexManager {
     private static final byte TYPE_BTREE = 1;
     private static final byte TYPE_HASH = 2;
 
-
     public enum IndexType {
         BTREE,
         HASH
     }
-
 
     private static final class ManagedIndex {
 
         private final String name;
         private final IndexType type;
         private final boolean unique;
-
         private final IndexManager.Index index;
         private final IndexFileManager fileManager;
 
@@ -68,23 +63,12 @@ public final class TableIndexManager {
         }
     }
 
-
     private final DirectoryManager tableDirectory;
     private final DirectoryManager indexDirectory;
-
     private final FileManager metadataFile;
-
     private final IndexManager indexManager;
-
     private final Map<String, ManagedIndex> indexes;
 
-
-    /*
-     * Creates the table index manager.
-     *
-     * Existing index definitions are loaded automatically.
-     * Each index is then recovered from its operation log.
-     */
     public TableIndexManager(
             DirectoryManager tableDirectory
     ) throws Exception {
@@ -111,16 +95,11 @@ public final class TableIndexManager {
                 indexDirectory.createInnerFile(METADATA_FILE);
 
         this.indexManager = new IndexManager();
-
-        this.indexes = new LinkedHashMap<>();
+        this.indexes = new java.util.LinkedHashMap<>();
 
         loadIndexes();
     }
 
-
-    /*
-     * Creates a B-tree index.
-     */
     public synchronized IndexManager.Index createBTreeIndex(
             String indexName,
             boolean unique
@@ -133,10 +112,6 @@ public final class TableIndexManager {
         );
     }
 
-
-    /*
-     * Creates a hash index.
-     */
     public synchronized IndexManager.Index createHashIndex(
             String indexName,
             boolean unique
@@ -149,10 +124,6 @@ public final class TableIndexManager {
         );
     }
 
-
-    /*
-     * Creates and registers an index.
-     */
     private synchronized IndexManager.Index createIndex(
             String indexName,
             IndexType type,
@@ -223,7 +194,6 @@ public final class TableIndexManager {
         } catch (Exception exception) {
 
             indexes.remove(normalizedName);
-
             indexManager.unregisterIndex(indexName);
 
             throw exception;
@@ -232,10 +202,6 @@ public final class TableIndexManager {
         return index;
     }
 
-
-    /*
-     * Returns an index by name.
-     */
     public synchronized IndexManager.Index getIndex(
             String indexName
     ) {
@@ -248,10 +214,6 @@ public final class TableIndexManager {
                 : managedIndex.index;
     }
 
-
-    /*
-     * Returns the persistent manager for an index.
-     */
     public synchronized IndexFileManager getIndexFileManager(
             String indexName
     ) {
@@ -264,10 +226,6 @@ public final class TableIndexManager {
                 : managedIndex.fileManager;
     }
 
-
-    /*
-     * Returns the type of an index.
-     */
     public synchronized IndexType getIndexType(
             String indexName
     ) {
@@ -280,10 +238,6 @@ public final class TableIndexManager {
                 : managedIndex.type;
     }
 
-
-    /*
-     * Checks whether an index exists.
-     */
     public synchronized boolean hasIndex(
             String indexName
     ) {
@@ -293,10 +247,6 @@ public final class TableIndexManager {
         );
     }
 
-
-    /*
-     * Inserts a key-record association into an index.
-     */
     public synchronized void insert(
             String indexName,
             String key,
@@ -312,25 +262,20 @@ public final class TableIndexManager {
         );
     }
 
-
     /*
-    * Inserts multiple key-record associations into an index
-    * using one persistent batch operation.
-    */
-   public synchronized void insertBatch(
-           String indexName,
-           List<Map.Entry<String, Long>> entries
-   ) throws IOException {
-
-       ManagedIndex managedIndex =
-               requireIndex(indexName);
-
-       managedIndex.fileManager.insertBatch(entries);
-   }
-    
-    /*
-     * Removes a key-record association from an index.
+     * Inserts multiple associations with one persistent batch.
      */
+    public synchronized void insertBatch(
+            String indexName,
+            List<Map.Entry<String, Long>> entries
+    ) throws IOException {
+
+        ManagedIndex managedIndex =
+                requireIndex(indexName);
+
+        managedIndex.fileManager.insertBatch(entries);
+    }
+
     public synchronized void remove(
             String indexName,
             String key,
@@ -346,10 +291,20 @@ public final class TableIndexManager {
         );
     }
 
-
     /*
-     * Searches an index for an exact key.
+     * Removes multiple associations with one persistent batch.
      */
+    public synchronized void removeBatch(
+            String indexName,
+            List<Map.Entry<String, Long>> entries
+    ) throws IOException {
+
+        ManagedIndex managedIndex =
+                requireIndex(indexName);
+
+        managedIndex.fileManager.removeBatch(entries);
+    }
+
     public synchronized Set<Long> search(
             String indexName,
             String key
@@ -361,12 +316,6 @@ public final class TableIndexManager {
         return managedIndex.index.search(key);
     }
 
-
-    /*
-     * Performs a range search.
-     *
-     * Hash indexes do not support range searches.
-     */
     public synchronized Set<Long> rangeSearch(
             String indexName,
             String lowerBound,
@@ -386,10 +335,6 @@ public final class TableIndexManager {
         );
     }
 
-
-    /*
-     * Clears an index.
-     */
     public synchronized void clearIndex(
             String indexName
     ) throws IOException {
@@ -400,10 +345,6 @@ public final class TableIndexManager {
         managedIndex.fileManager.clear();
     }
 
-
-    /*
-     * Removes an index and its persistent files.
-     */
     public synchronized void dropIndex(
             String indexName
     ) throws Exception {
@@ -437,18 +378,10 @@ public final class TableIndexManager {
         saveMetadata();
     }
 
-
-    /*
-     * Returns the number of registered indexes.
-     */
     public synchronized int getIndexCount() {
         return indexes.size();
     }
 
-
-    /*
-     * Returns all registered index names.
-     */
     public synchronized List<String> getIndexNames() {
 
         List<String> names = new ArrayList<>();
@@ -460,10 +393,6 @@ public final class TableIndexManager {
         return Collections.unmodifiableList(names);
     }
 
-
-    /*
-     * Returns the number of indexed record references.
-     */
     public synchronized long getIndexSize(
             String indexName
     ) {
@@ -471,10 +400,6 @@ public final class TableIndexManager {
         return requireIndex(indexName).index.size();
     }
 
-
-    /*
-     * Returns whether an index enforces uniqueness.
-     */
     public synchronized boolean isUnique(
             String indexName
     ) {
@@ -482,37 +407,18 @@ public final class TableIndexManager {
         return requireIndex(indexName).unique;
     }
 
-
-    /*
-     * Returns the underlying IndexManager.
-     */
     public IndexManager getIndexManager() {
         return indexManager;
     }
 
-
-    /*
-     * Returns the table directory.
-     */
     public DirectoryManager getTableDirectory() {
         return tableDirectory;
     }
 
-
-    /*
-     * Returns the index directory.
-     */
     public DirectoryManager getIndexDirectory() {
         return indexDirectory;
     }
 
-
-    /*
-     * Restores index definitions from metadata.
-     *
-     * IndexFileManager automatically replays each index's
-     * operation log when it is constructed.
-     */
     private synchronized void loadIndexes() throws Exception {
 
         byte[] metadata = metadataFile.readAllBytes();
@@ -539,7 +445,7 @@ public final class TableIndexManager {
             if (version != METADATA_VERSION) {
                 throw new IOException(
                         "Unsupported index metadata version: "
-                        + version
+                                + version
                 );
             }
 
@@ -575,7 +481,6 @@ public final class TableIndexManager {
                 validateIndexName(name);
 
                 byte typeByte = input.readByte();
-
                 boolean unique = input.readBoolean();
 
                 IndexType type;
@@ -648,10 +553,6 @@ public final class TableIndexManager {
         }
     }
 
-
-    /*
-     * Saves all index definitions to the metadata file.
-     */
     private synchronized void saveMetadata() throws IOException {
 
         ByteArrayOutputStream byteOutput =
@@ -691,13 +592,6 @@ public final class TableIndexManager {
         metadataFile.force(true);
     }
 
-
-    /*
-     * Generates a safe, deterministic filename.
-     *
-     * SHA-256 avoids problems with path separators,
-     * special characters, and case-insensitive filenames.
-     */
     private String generateIndexFileName(
             String indexName
     ) {
@@ -737,10 +631,6 @@ public final class TableIndexManager {
         }
     }
 
-
-    /*
-     * Finds an index or throws an exception.
-     */
     private ManagedIndex requireIndex(
             String indexName
     ) {
@@ -763,10 +653,6 @@ public final class TableIndexManager {
         return managedIndex;
     }
 
-
-    /*
-     * Validates index names.
-     */
     private void validateIndexName(
             String indexName
     ) {
@@ -786,10 +672,6 @@ public final class TableIndexManager {
         }
     }
 
-
-    /*
-     * Normalizes index names for case-insensitive lookup.
-     */
     private String normalizeName(
             String indexName
     ) {

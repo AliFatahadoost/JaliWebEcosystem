@@ -135,6 +135,14 @@ public final class SelectQueryExecutor {
 
             whereExpression =
                     whereEvaluator.parse(whereCondition);
+
+            /*
+             * Normalize parameters once per query.
+             */
+            whereParameters =
+                    whereEvaluator.prepareParameters(
+                            whereParameters
+                    );
         }
 
         /*
@@ -178,11 +186,11 @@ public final class SelectQueryExecutor {
             }
 
             /*
-             * Evaluate WHERE.
+             * Evaluate WHERE using prepared parameters.
              */
             if (hasWhere) {
 
-                boolean matches = whereEvaluator.evaluate(
+                boolean matches = whereEvaluator.evaluatePrepared(
                         whereExpression,
                         values,
                         whereParameters
@@ -199,36 +207,14 @@ public final class SelectQueryExecutor {
         /*
          * Apply ORDER BY before projection.
          *
-         * This allows ORDER BY to reference columns that
-         * are not included in the SELECT projection.
+         * Sort keys are calculated once per record,
+         * rather than repeatedly inside the comparator.
          */
         if (!orderByColumns.isEmpty()) {
 
-            matchingRecords.sort(
-                    (left, right) -> {
-
-                        for (Map.Entry<String, Boolean> order
-                                : orderByColumns.entrySet()) {
-
-                            String columnName = order.getKey();
-
-                            boolean ascending = order.getValue();
-
-                            int comparison = compareOrderValues(
-                                    left.getValue(columnName),
-                                    right.getValue(columnName)
-                            );
-
-                            if (comparison != 0) {
-
-                                return ascending
-                                        ? comparison
-                                        : -comparison;
-                            }
-                        }
-
-                        return 0;
-                    }
+            matchingRecords = sortRecords(
+                    matchingRecords,
+                    orderByColumns
             );
         }
 
@@ -252,6 +238,157 @@ public final class SelectQueryExecutor {
     }
 
     /**
+     * Sorts records using precomputed ORDER BY keys.
+     */
+    private List<DatabaseRecord> sortRecords(
+            List<DatabaseRecord> records,
+            Map<String, Boolean> orderByColumns
+    ) {
+
+        List<Map.Entry<String, Boolean>> orderings =
+                new ArrayList<>(orderByColumns.entrySet());
+
+        List<SortableRecord> sortableRecords =
+                new ArrayList<>(records.size());
+
+        /*
+         * Calculate every sort key once per record.
+         */
+        for (DatabaseRecord record : records) {
+
+            List<OrderValue> keys =
+                    new ArrayList<>(orderings.size());
+
+            for (Map.Entry<String, Boolean> ordering : orderings) {
+
+                String value = record.getValue(
+                        ordering.getKey()
+                );
+
+                keys.add(createOrderValue(value));
+            }
+
+            sortableRecords.add(
+                    new SortableRecord(record, keys)
+            );
+        }
+
+        /*
+         * Sort using the cached keys.
+         *
+         * List.sort is stable, preserving the original
+         * relative order of records with equal sort keys.
+         */
+        sortableRecords.sort(
+                (left, right) -> {
+
+                    for (int i = 0; i < orderings.size(); i++) {
+
+                        boolean ascending =
+                                orderings.get(i).getValue();
+
+                        int comparison = compareOrderValues(
+                                left.keys.get(i),
+                                right.keys.get(i)
+                        );
+
+                        if (comparison != 0) {
+
+                            return ascending
+                                    ? comparison
+                                    : -comparison;
+                        }
+                    }
+
+                    return 0;
+                }
+        );
+
+        /*
+         * Restore the original DatabaseRecord list.
+         */
+        List<DatabaseRecord> sortedRecords =
+                new ArrayList<>(sortableRecords.size());
+
+        for (SortableRecord sortableRecord : sortableRecords) {
+            sortedRecords.add(sortableRecord.record);
+        }
+
+        return sortedRecords;
+    }
+
+    /**
+     * Converts a stored value into a reusable sort key.
+     */
+    private OrderValue createOrderValue(String value) {
+
+        if (value == null) {
+            return new OrderValue(null, null);
+        }
+
+        String normalized = normalizeSqlStringValue(value);
+
+        BigDecimal numericValue = null;
+
+        try {
+
+            numericValue = new BigDecimal(
+                    normalized.strip()
+            );
+
+        } catch (NumberFormatException ignored) {
+            /*
+             * Non-numeric values retain their normalized
+             * string representation for comparison.
+             */
+        }
+
+        return new OrderValue(
+                normalized,
+                numericValue
+        );
+    }
+
+    /**
+     * Compares two precomputed ORDER BY values.
+     *
+     * Numeric values use BigDecimal when both sides
+     * are numeric.
+     *
+     * Otherwise, values use case-insensitive comparison.
+     * NULL values sort first in ascending order.
+     */
+    private int compareOrderValues(
+            OrderValue left,
+            OrderValue right
+    ) {
+
+        if (left.value == null && right.value == null) {
+            return 0;
+        }
+
+        if (left.value == null) {
+            return -1;
+        }
+
+        if (right.value == null) {
+            return 1;
+        }
+
+        if (left.numericValue != null
+                && right.numericValue != null) {
+
+            return left.numericValue.compareTo(
+                    right.numericValue
+            );
+        }
+
+        return left.value.compareToIgnoreCase(
+                right.value
+        );
+    }
+
+    /**
      * Checks the soft-delete system column.
      */
     private boolean isDeletedRecord(
@@ -269,51 +406,6 @@ public final class SelectQueryExecutor {
 
         return normalized.equals("1")
                 || normalized.equalsIgnoreCase("true");
-    }
-
-    /**
-     * Compares stored values for ORDER BY.
-     *
-     * Numeric values use BigDecimal.
-     * Other values use case-insensitive comparison.
-     * NULL values sort first in ascending order.
-     */
-    private int compareOrderValues(
-            String left,
-            String right
-    ) {
-
-        if (left == null && right == null) {
-            return 0;
-        }
-
-        if (left == null) {
-            return -1;
-        }
-
-        if (right == null) {
-            return 1;
-        }
-
-        String normalizedLeft = normalizeSqlStringValue(left);
-        String normalizedRight = normalizeSqlStringValue(right);
-
-        try {
-
-            BigDecimal leftNumber =
-                    new BigDecimal(normalizedLeft.strip());
-
-            BigDecimal rightNumber =
-                    new BigDecimal(normalizedRight.strip());
-
-            return leftNumber.compareTo(rightNumber);
-
-        } catch (NumberFormatException ignored) {
-
-            return normalizedLeft.compareToIgnoreCase(
-                    normalizedRight
-            );
-        }
     }
 
     private String normalizeSqlStringValue(String value) {
@@ -335,5 +427,41 @@ public final class SelectQueryExecutor {
         }
 
         return value;
+    }
+
+    /**
+     * Holds a record and its precomputed ORDER BY keys.
+     */
+    private static final class SortableRecord {
+
+        private final DatabaseRecord record;
+        private final List<OrderValue> keys;
+
+        private SortableRecord(
+                DatabaseRecord record,
+                List<OrderValue> keys
+        ) {
+
+            this.record = record;
+            this.keys = keys;
+        }
+    }
+
+    /**
+     * Holds a normalized value and its optional numeric form.
+     */
+    private static final class OrderValue {
+
+        private final String value;
+        private final BigDecimal numericValue;
+
+        private OrderValue(
+                String value,
+                BigDecimal numericValue
+        ) {
+
+            this.value = value;
+            this.numericValue = numericValue;
+        }
     }
 }

@@ -10,6 +10,7 @@ import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinR
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Evaluation.SelectWhereEvaluator;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +55,9 @@ public final class SelectJoinExecutor {
     /**
      * Executes an INNER JOIN using the complete ON expression.
      *
+     * Simple equality JOINs use a hash index.
+     * Complex ON expressions retain the expression evaluator.
+     *
      * The supplied schemas map lowercase column names
      * to their actual schema names.
      */
@@ -93,6 +97,47 @@ public final class SelectJoinExecutor {
         ResolvedColumn rightColumn =
                 definition.getRightColumn();
 
+        /*
+         * Optimize simple equality JOINs when one column
+         * belongs to the base table and the other belongs
+         * to the joined table.
+         *
+         * Expression-based JOINs retain the original path.
+         */
+        if (!definition.hasOnExpression()
+                && leftColumn != null
+                && rightColumn != null
+                && leftColumn.getSide() != rightColumn.getSide()) {
+
+            ResolvedColumn baseColumn =
+                    leftColumn.getSide() == TableSide.BASE
+                            ? leftColumn
+                            : rightColumn;
+
+            ResolvedColumn joinedColumn =
+                    leftColumn.getSide() == TableSide.JOINED
+                            ? leftColumn
+                            : rightColumn;
+
+            return executeHashJoin(
+                    baseRecords,
+                    joinedRecords,
+                    definition,
+                    baseTable,
+                    joinedTable,
+                    baseSchema,
+                    joinedSchema,
+                    baseColumn,
+                    joinedColumn
+            );
+        }
+
+        /*
+         * Original nested-loop implementation.
+         *
+         * Retained for complex ON expressions and any
+         * unsupported column-side combination.
+         */
         List<Map<String, String>> results =
                 new ArrayList<>();
 
@@ -110,10 +155,6 @@ public final class SelectJoinExecutor {
                     continue;
                 }
 
-                /*
-                 * Combine both records before evaluating
-                 * the ON expression.
-                 */
                 Map<String, String> combinedRecord =
                         combineRecords(
                                 baseRecord,
@@ -130,13 +171,6 @@ public final class SelectJoinExecutor {
 
                 if (definition.hasOnExpression()) {
 
-                    /*
-                     * Expression-based JOIN.
-                     *
-                     * Supports comparisons, AND, OR,
-                     * parentheses and parameters through
-                     * the existing SQL expression engine.
-                     */
                     matches = whereEvaluator.evaluate(
                             definition.getOnExpression(),
                             combinedRecord,
@@ -145,9 +179,6 @@ public final class SelectJoinExecutor {
 
                 } else {
 
-                    /*
-                     * Backward-compatible simple equality JOIN.
-                     */
                     if (leftColumn == null || rightColumn == null) {
 
                         throw new IllegalArgumentException(
@@ -177,6 +208,114 @@ public final class SelectJoinExecutor {
                 if (!matches) {
                     continue;
                 }
+
+                results.add(combinedRecord);
+            }
+        }
+
+        return results;
+    }
+
+    // ---------------------------------------------------------
+    // HASH JOIN
+    // ---------------------------------------------------------
+
+    private List<Map<String, String>> executeHashJoin(
+            List<DatabaseRecord> baseRecords,
+            List<DatabaseRecord> joinedRecords,
+            JoinDefinition definition,
+            String baseTable,
+            String joinedTable,
+            Map<String, String> baseSchema,
+            Map<String, String> joinedSchema,
+            ResolvedColumn baseColumn,
+            ResolvedColumn joinedColumn
+    ) {
+
+        /*
+         * Build a hash index over the joined table.
+         *
+         * Each key maps to a list rather than a single record,
+         * preserving duplicate JOIN values.
+         */
+        Map<String, List<DatabaseRecord>> joinedIndex =
+                new HashMap<>();
+
+        for (DatabaseRecord joinedRecord : joinedRecords) {
+
+            if (joinedRecord == null
+                    || isDeletedRecord(joinedRecord.getValues())) {
+                continue;
+            }
+
+            String joinValue =
+                    getJoinValue(
+                            joinedColumn,
+                            null,
+                            joinedRecord
+                    );
+
+            /*
+             * SQL equality does not match NULL with NULL.
+             */
+            if (joinValue == null) {
+                continue;
+            }
+
+            joinedIndex.computeIfAbsent(
+                    joinValue,
+                    ignored -> new ArrayList<>()
+            ).add(joinedRecord);
+        }
+
+        /*
+         * Probe the hash index for every base record.
+         *
+         * Iterating base records first and preserving each
+         * index list's insertion order maintains the original
+         * nested-loop result ordering.
+         */
+        List<Map<String, String>> results =
+                new ArrayList<>();
+
+        for (DatabaseRecord baseRecord : baseRecords) {
+
+            if (baseRecord == null
+                    || isDeletedRecord(baseRecord.getValues())) {
+                continue;
+            }
+
+            String baseValue =
+                    getJoinValue(
+                            baseColumn,
+                            baseRecord,
+                            null
+                    );
+
+            if (baseValue == null) {
+                continue;
+            }
+
+            List<DatabaseRecord> matchingRecords =
+                    joinedIndex.get(baseValue);
+
+            if (matchingRecords == null) {
+                continue;
+            }
+
+            for (DatabaseRecord joinedRecord : matchingRecords) {
+
+                Map<String, String> combinedRecord =
+                        combineRecords(
+                                baseRecord,
+                                joinedRecord,
+                                baseTable,
+                                joinedTable,
+                                definition.getBaseAlias(),
+                                definition.getJoinAlias(),
+                                baseSchema,
+                                joinedSchema
+                        );
 
                 results.add(combinedRecord);
             }

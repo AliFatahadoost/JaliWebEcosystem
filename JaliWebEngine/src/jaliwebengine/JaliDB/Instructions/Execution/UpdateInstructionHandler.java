@@ -16,11 +16,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class UpdateInstructionHandler
         implements InstructionExecutionEngine.OperationHandler {
+
+    /*
+     * Maximum number of records retrieved in one storage read.
+     *
+     * Keeps memory usage bounded when updating large tables.
+     */
+    private static final int READ_BATCH_SIZE = 256;
 
     private static final Pattern PARAMETER_VALUE_PATTERN =
             Pattern.compile("^enc\\(#([0-9]+)\\)$");
@@ -39,7 +47,7 @@ public final class UpdateInstructionHandler
 
         this.databaseEngine = databaseEngine;
     }
-    
+
     // ---------------------------------------------------------
     // REGISTRATION
     // ---------------------------------------------------------
@@ -125,15 +133,26 @@ public final class UpdateInstructionHandler
                 database.getTable(tableName).getColumns();
 
         Map<String, String> actualColumnNames =
-                new java.util.HashMap<>();
+                new HashMap<>();
+
+        Map<String, ColumnTemplates> actualColumnTemplates =
+                new HashMap<>();
 
         for (ColumnTemplates column : tableColumns) {
 
             String columnName = column.getColumnName();
 
+            String normalizedName =
+                    columnName.toLowerCase(Locale.ROOT);
+
             actualColumnNames.put(
-                    columnName.toLowerCase(Locale.ROOT),
+                    normalizedName,
                     columnName
+            );
+
+            actualColumnTemplates.put(
+                    normalizedName,
+                    column
             );
         }
 
@@ -168,9 +187,11 @@ public final class UpdateInstructionHandler
                 );
             }
 
-            String actualColumn = actualColumnNames.get(
-                    requestedColumn.toLowerCase(Locale.ROOT)
-            );
+            String normalizedColumn =
+                    requestedColumn.toLowerCase(Locale.ROOT);
+
+            String actualColumn =
+                    actualColumnNames.get(normalizedColumn);
 
             if (actualColumn == null) {
                 throw new IllegalArgumentException(
@@ -193,9 +214,13 @@ public final class UpdateInstructionHandler
                 );
             }
 
-            String resolvedValue = resolveInsertValue(
+            ColumnTemplates column =
+                    actualColumnTemplates.get(normalizedColumn);
+
+            String resolvedValue = resolveUpdateValue(
                     encodedValue,
-                    parameters
+                    parameters,
+                    column
             );
 
             assignments.put(
@@ -250,25 +275,59 @@ public final class UpdateInstructionHandler
 
                     long recordCount = manager.getRecordCount();
 
-                    /*
-                     * Stores original values for successfully updated
-                     * records so that earlier updates can be rolled
-                     * back if a later update fails.
-                     */
-                    Map<Long, Map<String, String>> originalRecords =
+                    Map<Long, Map<String, String>> updates =
                             new LinkedHashMap<>();
 
                     SqlExpressionEvaluator evaluator =
                             new SqlExpressionEvaluator();
 
-                    try {
+                    /*
+                     * Read and process the table in bounded batches.
+                     *
+                     * Previously this loop opened a separate storage
+                     * read for every record through getRecord().
+                     *
+                     * Now each iteration retrieves up to
+                     * READ_BATCH_SIZE records through getRecords().
+                     */
+                    long nextRecordId = 0;
 
-                        for (long recordId = 0;
-                                recordId < recordCount;
-                                recordId++) {
+                    while (nextRecordId < recordCount) {
+
+                        int requestedRecords = (int) Math.min(
+                                (long) READ_BATCH_SIZE,
+                                recordCount - nextRecordId
+                        );
+
+                        List<DatabaseRecord> recordBatch =
+                                manager.getRecords(
+                                        nextRecordId,
+                                        requestedRecords
+                                );
+
+                        /*
+                         * The table may have changed since the
+                         * initial record count was obtained.
+                         *
+                         * Stop safely if no records remain.
+                         */
+                        if (recordBatch.isEmpty()) {
+                            break;
+                        }
+
+                        /*
+                         * Process records in their physical
+                         * record-ID order.
+                         */
+                        for (int i = 0;
+                                i < recordBatch.size();
+                                i++) {
+
+                            long recordId =
+                                    nextRecordId + i;
 
                             DatabaseRecord record =
-                                    manager.getRecord(recordId);
+                                    recordBatch.get(i);
 
                             if (record == null) {
                                 continue;
@@ -277,14 +336,12 @@ public final class UpdateInstructionHandler
                             Map<String, String> oldValues =
                                     record.getValues();
 
-                            // Ignore soft-deleted records.
                             if (isDeletedRecord(oldValues)) {
                                 continue;
                             }
 
                             /*
-                             * Evaluate WHERE against the original
-                             * record values.
+                             * Evaluate WHERE conditions.
                              */
                             if (finalHasWhere) {
 
@@ -303,37 +360,34 @@ public final class UpdateInstructionHandler
                             }
 
                             /*
-                             * TableManager.update expects a complete
-                             * replacement record, not a partial map.
+                             * Build the complete replacement record.
                              */
                             Map<String, String> newValues =
                                     new LinkedHashMap<>(oldValues);
 
-                            /*
-                             * Apply assignments using the exact column-name casing
-                             * already present in the stored record.
-                             *
-                             * This prevents SCORE and score from becoming duplicate
-                             * keys when ConstraintManager normalizes column names.
-                             */
                             for (Map.Entry<String, String> assignment
                                     : assignments.entrySet()) {
 
                                 String existingColumnName = null;
 
-                                for (String storedColumnName : newValues.keySet()) {
+                                for (String storedColumnName
+                                        : newValues.keySet()) {
 
                                     if (storedColumnName.equalsIgnoreCase(
                                             assignment.getKey()
                                     )) {
-                                        existingColumnName = storedColumnName;
+
+                                        existingColumnName =
+                                                storedColumnName;
+
                                         break;
                                     }
                                 }
 
                                 if (existingColumnName == null) {
                                     throw new IllegalStateException(
-                                            "UPDATE column is missing from the stored record: "
+                                            "UPDATE column is missing from "
+                                                    + "the stored record: "
                                                     + assignment.getKey()
                                     );
                                 }
@@ -344,52 +398,27 @@ public final class UpdateInstructionHandler
                                 );
                             }
 
-                            /*
-                             * Preserve the original record before
-                             * attempting the update.
-                             */
-                            originalRecords.put(
-                                    recordId,
-                                    new LinkedHashMap<>(oldValues)
-                            );
-
-                            manager.update(
+                            updates.put(
                                     recordId,
                                     newValues
                             );
                         }
 
-                    } catch (Exception failure) {
-
                         /*
-                         * Roll back attempted updates in reverse order.
+                         * Advance by the actual number of records
+                         * returned, not the requested batch size.
                          */
-                        List<Long> updatedRecordIds =
-                                new ArrayList<>(originalRecords.keySet());
-
-                        for (int i = updatedRecordIds.size() - 1;
-                                i >= 0;
-                                i--) {
-
-                            long recordId = updatedRecordIds.get(i);
-
-                            try {
-
-                                manager.update(
-                                        recordId,
-                                        originalRecords.get(recordId)
-                                );
-
-                            } catch (Exception rollbackFailure) {
-
-                                failure.addSuppressed(rollbackFailure);
-                            }
-                        }
-
-                        throw failure;
+                        nextRecordId += recordBatch.size();
                     }
 
-                    long affectedRows = originalRecords.size();
+                    /*
+                     * Persist all matching replacements together.
+                     */
+                    if (!updates.isEmpty()) {
+                        manager.updateBatch(updates);
+                    }
+
+                    long affectedRows = updates.size();
 
                     return InstructionExecutionResult.success(
                             "UPDATE completed successfully on table '"
@@ -444,9 +473,10 @@ public final class UpdateInstructionHandler
     // PARAMETER RESOLUTION
     // ---------------------------------------------------------
 
-    private String resolveInsertValue(
+    private String resolveUpdateValue(
             String encodedValue,
-            List<String> parameters
+            List<String> parameters,
+            ColumnTemplates column
     ) {
 
         String value = encodedValue.strip();
@@ -481,7 +511,40 @@ public final class UpdateInstructionHandler
                 );
             }
 
-            return parameters.get(parameterIndex - 1);
+            String parameter =
+                    parameters.get(parameterIndex - 1);
+
+            if (parameter == null) {
+                return null;
+            }
+
+            /*
+             * JaliDB stores Text values with backtick delimiters.
+             *
+             * Prepared parameters arrive as ordinary Java strings,
+             * so encode them according to the target column type.
+             */
+            if (column.getDataType()
+                    .getName()
+                    .equalsIgnoreCase("Text")) {
+
+                String normalized = parameter.strip();
+
+                if (normalized.length() >= 2
+                        && normalized.charAt(0) == '`'
+                        && normalized.charAt(
+                                normalized.length() - 1
+                        ) == '`') {
+
+                    return normalized;
+                }
+
+                return "`"
+                        + parameter.replace("`", "``")
+                        + "`";
+            }
+
+            return parameter;
         }
 
         if (value.equalsIgnoreCase("NULL")) {

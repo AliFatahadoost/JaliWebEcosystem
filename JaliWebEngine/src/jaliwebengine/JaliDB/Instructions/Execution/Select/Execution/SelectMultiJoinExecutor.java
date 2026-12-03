@@ -7,10 +7,12 @@ import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinR
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.JoinType;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.ResolvedColumn;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.TableSchema;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.TableSide;
 
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Evaluation.SelectWhereEvaluator;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,10 +31,8 @@ public final class SelectMultiJoinExecutor {
     /**
      * Executes one JOIN stage against an accumulated result set.
      *
-     * existingRows contains the result of the base table and
-     * all previously executed JOIN stages.
-     *
-     * joinedRecords contains the snapshot of the next table.
+     * Simple equality JOINs use a hash-based lookup.
+     * Complex ON expressions retain the nested-loop path.
      */
     public List<Map<String, String>> execute(
             List<Map<String, String>> existingRows,
@@ -54,7 +54,276 @@ public final class SelectMultiJoinExecutor {
 
         JoinType joinType = definition.getJoinType();
 
-        Set<Integer> matchedJoinedRecords = new HashSet<>();
+        /*
+         * Use a hash JOIN for simple equality conditions.
+         */
+        if (!definition.hasOnExpression()) {
+
+            ResolvedColumn left =
+                    definition.getLeftColumn();
+
+            ResolvedColumn right =
+                    definition.getRightColumn();
+
+            boolean leftIsJoined =
+                    belongsToJoinedTable(left, joinedTable);
+
+            boolean rightIsJoined =
+                    belongsToJoinedTable(right, joinedTable);
+
+            if (leftIsJoined != rightIsJoined) {
+
+                ResolvedColumn joinedColumn =
+                        leftIsJoined ? left : right;
+
+                ResolvedColumn existingColumn =
+                        leftIsJoined ? right : left;
+
+                return executeHashJoin(
+                        existingRows,
+                        joinedRecords,
+                        definition,
+                        existingTables,
+                        joinedTable,
+                        parameters,
+                        existingColumn,
+                        joinedColumn
+                );
+            }
+        }
+
+        /*
+         * Complex ON expressions and unsupported legacy
+         * column metadata retain the original nested-loop path.
+         */
+        return executeNestedLoopJoin(
+                existingRows,
+                joinedRecords,
+                definition,
+                existingTables,
+                joinedTable,
+                parameters
+        );
+    }
+
+    // ---------------------------------------------------------
+    // HASH JOIN
+    // ---------------------------------------------------------
+
+    private List<Map<String, String>> executeHashJoin(
+            List<Map<String, String>> existingRows,
+            List<DatabaseRecord> joinedRecords,
+            JoinDefinition definition,
+            List<TableSchema> existingTables,
+            TableSchema joinedTable,
+            List<String> parameters,
+            ResolvedColumn existingColumn,
+            ResolvedColumn joinedColumn
+    ) {
+
+        JoinType joinType = definition.getJoinType();
+
+        /*
+         * Index the new table by its JOIN column.
+         *
+         * Each key maps to every matching record index.
+         * This preserves duplicate JOIN values.
+         */
+        Map<String, List<Integer>> joinedIndex =
+                new HashMap<>();
+
+        for (int joinedIndexPosition = 0;
+                joinedIndexPosition < joinedRecords.size();
+                joinedIndexPosition++) {
+
+            DatabaseRecord joinedRecord =
+                    joinedRecords.get(joinedIndexPosition);
+
+            if (isInvalidRecord(joinedRecord)) {
+                continue;
+            }
+
+            String joinValue =
+                    joinedRecord.getValue(
+                            joinedColumn.getColumnName()
+                    );
+
+            /*
+             * SQL equality does not match NULL with NULL.
+             */
+            if (joinValue == null) {
+                continue;
+            }
+
+            joinedIndex.computeIfAbsent(
+                    joinValue,
+                    ignored -> new ArrayList<>()
+            ).add(joinedIndexPosition);
+        }
+
+        Set<Integer> matchedJoinedRecords =
+                new HashSet<>();
+
+        List<Map<String, String>> results =
+                new ArrayList<>();
+
+        /*
+         * Probe the hash index for every accumulated row.
+         */
+        for (Map<String, String> existingRow : existingRows) {
+
+            if (existingRow == null) {
+                continue;
+            }
+
+            String existingValue =
+                    getResolvedValue(
+                            existingRow,
+                            null,
+                            existingColumn
+                    );
+
+            List<Integer> matchingIndexes =
+                    existingValue == null
+                            ? null
+                            : joinedIndex.get(existingValue);
+
+            boolean matched = false;
+
+            if (matchingIndexes != null) {
+
+                for (Integer joinedRecordIndex : matchingIndexes) {
+
+                    DatabaseRecord joinedRecord =
+                            joinedRecords.get(joinedRecordIndex);
+
+                    Map<String, String> combined =
+                            combineRows(
+                                    existingRow,
+                                    joinedRecord,
+                                    existingTables,
+                                    joinedTable
+                            );
+
+                    matched = true;
+
+                    matchedJoinedRecords.add(
+                            joinedRecordIndex
+                    );
+
+                    results.add(combined);
+                }
+            }
+
+            /*
+             * LEFT and FULL preserve unmatched accumulated rows.
+             */
+            if ((joinType == JoinType.LEFT
+                    || joinType == JoinType.FULL)
+                    && !matched) {
+
+                results.add(
+                        combineRows(
+                                existingRow,
+                                null,
+                                existingTables,
+                                joinedTable
+                        )
+                );
+            }
+        }
+
+        /*
+         * RIGHT and FULL preserve unmatched new-table records.
+         */
+        if (joinType == JoinType.RIGHT
+                || joinType == JoinType.FULL) {
+
+            for (int joinedIndexPosition = 0;
+                    joinedIndexPosition < joinedRecords.size();
+                    joinedIndexPosition++) {
+
+                if (matchedJoinedRecords.contains(
+                        joinedIndexPosition
+                )) {
+                    continue;
+                }
+
+                DatabaseRecord joinedRecord =
+                        joinedRecords.get(joinedIndexPosition);
+
+                if (isInvalidRecord(joinedRecord)) {
+                    continue;
+                }
+
+                results.add(
+                        combineRows(
+                                null,
+                                joinedRecord,
+                                existingTables,
+                                joinedTable
+                        )
+                );
+            }
+        }
+
+        return results;
+    }
+
+    /**
+     * Determines whether a resolved column belongs to the
+     * table currently being introduced by this JOIN stage.
+     */
+    private boolean belongsToJoinedTable(
+            ResolvedColumn column,
+            TableSchema joinedTable
+    ) {
+
+        if (column == null) {
+            return false;
+        }
+
+        String tableName = column.getTableName();
+        String tableAlias = column.getTableAlias();
+
+        if (tableName != null
+                && !tableName.equalsIgnoreCase(
+                        joinedTable.getTableName()
+                )) {
+            return false;
+        }
+
+        if (tableAlias != null
+                && !tableAlias.equalsIgnoreCase(
+                        joinedTable.getAlias()
+                )) {
+            return false;
+        }
+
+        if (tableName != null || tableAlias != null) {
+            return true;
+        }
+
+        return column.getSide() == TableSide.JOINED;
+    }
+
+    // ---------------------------------------------------------
+    // NESTED-LOOP JOIN
+    // ---------------------------------------------------------
+
+    private List<Map<String, String>> executeNestedLoopJoin(
+            List<Map<String, String>> existingRows,
+            List<DatabaseRecord> joinedRecords,
+            JoinDefinition definition,
+            List<TableSchema> existingTables,
+            TableSchema joinedTable,
+            List<String> parameters
+    ) {
+
+        JoinType joinType = definition.getJoinType();
+
+        Set<Integer> matchedJoinedRecords =
+                new HashSet<>();
 
         List<Map<String, String>> results =
                 new ArrayList<>();
@@ -99,6 +368,7 @@ public final class SelectMultiJoinExecutor {
                 }
 
                 matched = true;
+
                 matchedJoinedRecords.add(joinedIndex);
 
                 results.add(combined);
@@ -250,13 +520,6 @@ public final class SelectMultiJoinExecutor {
         );
     }
 
-    private String getNewTableName(
-            Map<String, String> combined,
-            ResolvedColumn column
-    ) {
-        return column.getTableName();
-    }
-
     // ---------------------------------------------------------
     // ROW COMBINATION
     // ---------------------------------------------------------
@@ -272,41 +535,40 @@ public final class SelectMultiJoinExecutor {
                 existingRow == null
                         ? new LinkedHashMap<>()
                         : new LinkedHashMap<>(existingRow);
-        
+
         /*
-        * When the accumulated side is unmatched during a
-        * RIGHT or FULL JOIN, preserve every earlier table's
-        * qualified columns with NULL values.
-        */
-       if (existingRow == null) {
+         * When the accumulated side is unmatched during a
+         * RIGHT or FULL JOIN, preserve every earlier table's
+         * qualified columns with NULL values.
+         */
+        if (existingRow == null) {
 
-           for (TableSchema table : existingTables) {
+            for (TableSchema table : existingTables) {
 
-               for (String actualName : table.getColumns().values()) {
+                for (String actualName : table.getColumns().values()) {
 
-                   String normalized =
-                           actualName.toLowerCase(Locale.ROOT);
+                    String normalized =
+                            actualName.toLowerCase(Locale.ROOT);
 
-                   combined.put(
-                           table.getTableName().toLowerCase(Locale.ROOT)
-                                   + "." + normalized,
-                           null
-                   );
+                    combined.put(
+                            table.getTableName().toLowerCase(Locale.ROOT)
+                                    + "." + normalized,
+                            null
+                    );
 
-                   if (!table.getAlias().equalsIgnoreCase(
-                           table.getTableName()
-                   )) {
+                    if (!table.getAlias().equalsIgnoreCase(
+                            table.getTableName()
+                    )) {
 
-                       combined.put(
-                               table.getAlias().toLowerCase(Locale.ROOT)
-                                       + "." + normalized,
-                               null
-                       );
-                   }
-               }
-           }
-       }
-        
+                        combined.put(
+                                table.getAlias().toLowerCase(Locale.ROOT)
+                                        + "." + normalized,
+                                null
+                        );
+                    }
+                }
+            }
+        }
 
         Map<String, String> joinedValues =
                 joinedRecord == null

@@ -38,6 +38,9 @@ public final class SelectValueNormalizer {
 
     /**
      * Normalizes all values in a record for WHERE evaluation.
+     *
+     * Returns the original map when no value requires
+     * normalization, avoiding unnecessary map allocation.
      */
     public Map<String, String> normalizeWhereRecord(
             Map<String, String> values
@@ -47,6 +50,20 @@ public final class SelectValueNormalizer {
             throw new IllegalArgumentException(
                     "Record values cannot be null."
             );
+        }
+
+        boolean requiresNormalization = false;
+
+        for (String value : values.values()) {
+
+            if (requiresNormalization(value)) {
+                requiresNormalization = true;
+                break;
+            }
+        }
+
+        if (!requiresNormalization) {
+            return values;
         }
 
         Map<String, String> normalized =
@@ -65,6 +82,9 @@ public final class SelectValueNormalizer {
 
     /**
      * Normalizes query parameters for WHERE evaluation.
+     *
+     * Returns the original list when no parameter requires
+     * normalization, avoiding unnecessary list allocation.
      */
     public List<String> normalizeWhereParameters(
             List<String> parameters
@@ -76,7 +96,23 @@ public final class SelectValueNormalizer {
             );
         }
 
-        List<String> normalized = new ArrayList<>();
+        boolean requiresNormalization = false;
+
+        for (String parameter : parameters) {
+
+            if (requiresNormalization(parameter)) {
+                requiresNormalization = true;
+                break;
+            }
+        }
+
+        if (!requiresNormalization) {
+            return parameters;
+        }
+
+        List<String> normalized = new ArrayList<>(
+                parameters.size()
+        );
 
         for (String parameter : parameters) {
 
@@ -86,5 +122,22 @@ public final class SelectValueNormalizer {
         }
 
         return normalized;
+    }
+
+    /**
+     * Determines whether a value contains SQL backtick
+     * delimiters that must be removed.
+     */
+    private boolean requiresNormalization(String value) {
+
+        if (value == null) {
+            return false;
+        }
+
+        String stripped = value.strip();
+
+        return stripped.length() >= 2
+                && stripped.charAt(0) == '`'
+                && stripped.charAt(stripped.length() - 1) == '`';
     }
 }

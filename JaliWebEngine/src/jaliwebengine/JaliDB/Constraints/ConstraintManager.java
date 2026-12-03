@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -16,18 +17,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-
 public final class ConstraintManager {
 
-    /*
-     * Allows callers to provide their own CHECK expression evaluator.
-     */
     @FunctionalInterface
     public interface CheckEvaluator {
-
         boolean evaluate(Map<String, String> record);
     }
-
 
     private static final class UniqueRule {
 
@@ -41,11 +36,9 @@ public final class ConstraintManager {
             this.columns = Collections.unmodifiableList(
                     new ArrayList<>(columns)
             );
-
             this.indexName = indexName;
         }
     }
-
 
     private static final class AutoIncrementRule {
 
@@ -57,7 +50,6 @@ public final class ConstraintManager {
                 long startingValue,
                 long increment
         ) {
-
             if (increment <= 0) {
                 throw new IllegalArgumentException(
                         "Auto-increment step must be greater than zero."
@@ -70,25 +62,15 @@ public final class ConstraintManager {
         }
     }
 
-
     private final TableIndexManager indexManager;
-
     private final Set<String> notNullColumns;
-
     private final List<UniqueRule> uniqueRules;
-
     private final Map<String, AutoIncrementRule> autoIncrementRules;
-
     private final Map<String, List<CheckEvaluator>> checkRules;
 
-
-    /*
-     * Creates a constraint manager for one table.
-     */
     public ConstraintManager(
             TableIndexManager indexManager
     ) {
-
         if (indexManager == null) {
             throw new IllegalArgumentException(
                     "TableIndexManager cannot be null."
@@ -96,35 +78,21 @@ public final class ConstraintManager {
         }
 
         this.indexManager = indexManager;
-
         this.notNullColumns = new LinkedHashSet<>();
-
         this.uniqueRules = new ArrayList<>();
-
         this.autoIncrementRules = new LinkedHashMap<>();
-
         this.checkRules = new LinkedHashMap<>();
     }
 
-
-    /*
-     * Registers a NOT NULL constraint.
-     */
     public synchronized void addNotNullConstraint(
             String columnName
     ) {
-
         notNullColumns.add(normalizeColumn(columnName));
     }
 
-
-    /*
-     * Registers a UNIQUE constraint on one column.
-     */
     public synchronized void addUniqueConstraint(
             String columnName
     ) throws Exception {
-
         addUniqueRule(
                 Collections.singletonList(
                         normalizeColumn(columnName)
@@ -132,10 +100,6 @@ public final class ConstraintManager {
         );
     }
 
-
-    /*
-     * Registers a composite UNIQUE constraint.
-     */
     public synchronized void addCompositeUniqueConstraint(
             List<String> columnNames
     ) throws Exception {
@@ -147,7 +111,6 @@ public final class ConstraintManager {
         }
 
         List<String> normalizedColumns = new ArrayList<>();
-
         Set<String> seen = new LinkedHashSet<>();
 
         for (String column : columnNames) {
@@ -157,7 +120,7 @@ public final class ConstraintManager {
             if (!seen.add(normalized)) {
                 throw new IllegalArgumentException(
                         "Duplicate column in composite constraint: "
-                        + column
+                                + column
                 );
             }
 
@@ -167,28 +130,12 @@ public final class ConstraintManager {
         addUniqueRule(normalizedColumns);
     }
 
-
-    /*
-     * Registers a PRIMARY KEY constraint.
-     *
-     * A primary key is NOT NULL and UNIQUE.
-     * This overload also enables auto-increment starting at 1.
-     */
     public synchronized void addPrimaryKeyConstraint(
             String columnName
     ) throws Exception {
-
-        addPrimaryKeyConstraint(
-                columnName,
-                1,
-                1
-        );
+        addPrimaryKeyConstraint(columnName, 1, 1);
     }
 
-
-    /*
-     * Registers a PRIMARY KEY with configurable auto-increment.
-     */
     public synchronized void addPrimaryKeyConstraint(
             String columnName,
             long startingValue,
@@ -210,10 +157,6 @@ public final class ConstraintManager {
         );
     }
 
-
-    /*
-     * Registers an AUTO_INCREMENT constraint.
-     */
     public synchronized void addAutoIncrementConstraint(
             String columnName,
             long startingValue,
@@ -225,7 +168,7 @@ public final class ConstraintManager {
         if (autoIncrementRules.containsKey(column)) {
             throw new IllegalArgumentException(
                     "Auto-increment already exists for column: "
-                    + column
+                            + column
             );
         }
 
@@ -238,12 +181,6 @@ public final class ConstraintManager {
         );
     }
 
-
-    /*
-     * Registers a CHECK constraint.
-     *
-     * The evaluator is responsible for evaluating the expression.
-     */
     public synchronized void addCheckConstraint(
             String columnName,
             CheckEvaluator evaluator
@@ -263,10 +200,6 @@ public final class ConstraintManager {
         ).add(evaluator);
     }
 
-
-    /*
-     * Registers a CHECK constraint involving multiple columns.
-     */
     public synchronized void addTableCheckConstraint(
             CheckEvaluator evaluator
     ) {
@@ -283,14 +216,8 @@ public final class ConstraintManager {
         ).add(evaluator);
     }
 
-
     /*
-     * Prepares an inserted record.
-     *
-     * Missing auto-increment values are generated automatically.
-     * Explicit auto-increment values advance the sequence when needed.
-     *
-     * Returns a new map and does not modify the caller's map.
+     * Prepares a record and generates missing auto-increment values.
      */
     public synchronized Map<String, String> prepareInsert(
             Map<String, String> values
@@ -308,7 +235,6 @@ public final class ConstraintManager {
                 : autoIncrementRules.entrySet()) {
 
             String column = entry.getKey();
-
             AutoIncrementRule rule = entry.getValue();
 
             String suppliedValue = prepared.get(column);
@@ -334,13 +260,12 @@ public final class ConstraintManager {
                 } catch (NumberFormatException exception) {
                     throw new IllegalArgumentException(
                             "Auto-increment column must contain an integer: "
-                            + column,
+                                    + column,
                             exception
                     );
                 }
 
                 if (suppliedNumber >= rule.nextValue) {
-
                     rule.nextValue = Math.addExact(
                             suppliedNumber,
                             rule.increment
@@ -354,11 +279,8 @@ public final class ConstraintManager {
         return Collections.unmodifiableMap(prepared);
     }
 
-
     /*
-     * Validates and indexes a new record.
-     *
-     * The record should already have been written to table storage.
+     * Validates and indexes one inserted record.
      */
     public synchronized void indexInsertedRecord(
             Map<String, String> values,
@@ -372,7 +294,6 @@ public final class ConstraintManager {
         }
 
         Map<String, String> normalized = normalizeRecord(values);
-
         validateRecord(normalized);
 
         List<UniqueRule> insertedRules = new ArrayList<>();
@@ -386,11 +307,6 @@ public final class ConstraintManager {
                         rule.columns
                 );
 
-                /*
-                 * SQL-style behavior:
-                 * if any component is NULL, this row is not
-                 * added to the unique index.
-                 */
                 if (key == null) {
                     continue;
                 }
@@ -405,7 +321,7 @@ public final class ConstraintManager {
 
                     throw new IllegalArgumentException(
                             "Unique constraint violation on columns: "
-                            + rule.columns
+                                    + rule.columns
                     );
                 }
 
@@ -420,9 +336,6 @@ public final class ConstraintManager {
 
         } catch (Exception exception) {
 
-            /*
-             * Roll back index entries added during this operation.
-             */
             for (UniqueRule rule : insertedRules) {
 
                 String key = buildUniqueKey(
@@ -431,11 +344,15 @@ public final class ConstraintManager {
                 );
 
                 if (key != null) {
-                    indexManager.remove(
-                            rule.indexName,
-                            key,
-                            recordId
-                    );
+                    try {
+                        indexManager.remove(
+                                rule.indexName,
+                                key,
+                                recordId
+                        );
+                    } catch (Exception rollbackException) {
+                        exception.addSuppressed(rollbackException);
+                    }
                 }
             }
 
@@ -444,172 +361,106 @@ public final class ConstraintManager {
     }
 
     /*
-    * Validates and indexes multiple inserted records.
-    *
-    * All records are validated before any index is modified.
-    * Each UNIQUE index receives one persistent batch operation.
-    *
-    * Record IDs must be unique within the supplied batch.
-    */
-   public synchronized void indexInsertedRecords(
-           List<Map<String, String>> records,
-           List<Long> recordIds
-   ) throws Exception {
+     * Validates and indexes multiple inserted records.
+     * Each UNIQUE index receives one persistent batch.
+     */
+    public synchronized void indexInsertedRecords(
+            List<Map<String, String>> records,
+            List<Long> recordIds
+    ) throws Exception {
 
-       if (records == null) {
-           throw new IllegalArgumentException(
-                   "Records cannot be null."
-           );
-       }
+        validateBatchArguments(records, recordIds);
 
-       if (recordIds == null) {
-           throw new IllegalArgumentException(
-                   "Record IDs cannot be null."
-           );
-       }
+        if (records.isEmpty()) {
+            return;
+        }
 
-       if (records.size() != recordIds.size()) {
-           throw new IllegalArgumentException(
-                   "Records and record IDs must have the same size."
-           );
-       }
+        List<Map<String, String>> normalizedRecords =
+                new ArrayList<>();
 
-       if (records.isEmpty()) {
-           return;
-       }
+        Set<Long> seenRecordIds = new LinkedHashSet<>();
 
-       /*
-        * Normalize and validate the complete batch before
-        * performing any persistent index operation.
-        */
-       List<Map<String, String>> normalizedRecords =
-               new ArrayList<>();
+        for (int i = 0; i < records.size(); i++) {
 
-       Set<Long> seenRecordIds =
-               new LinkedHashSet<>();
+            Long recordId = recordIds.get(i);
 
-       for (int i = 0; i < records.size(); i++) {
+            if (recordId == null || recordId < 0) {
+                throw new IllegalArgumentException(
+                        "Invalid record ID at batch position: " + i
+                );
+            }
 
-           Long recordId = recordIds.get(i);
+            if (!seenRecordIds.add(recordId)) {
+                throw new IllegalArgumentException(
+                        "Duplicate record ID in batch: " + recordId
+                );
+            }
 
-           if (recordId == null || recordId < 0) {
-               throw new IllegalArgumentException(
-                       "Invalid record ID at batch position: " + i
-               );
-           }
+            Map<String, String> normalized =
+                    normalizeRecord(records.get(i));
 
-           if (!seenRecordIds.add(recordId)) {
-               throw new IllegalArgumentException(
-                       "Duplicate record ID in batch: " + recordId
-               );
-           }
+            validateRecord(normalized);
+            normalizedRecords.add(normalized);
+        }
 
-           Map<String, String> normalized =
-                   normalizeRecord(records.get(i));
+        List<UniqueRule> insertedRules = new ArrayList<>();
 
-           validateRecord(normalized);
+        try {
 
-           normalizedRecords.add(normalized);
-       }
+            for (UniqueRule rule : uniqueRules) {
 
-       /*
-        * Track completed index batches so they can be rolled back
-        * if a later UNIQUE index operation fails.
-        */
-       List<UniqueRule> insertedRules =
-               new ArrayList<>();
+                List<Map.Entry<String, Long>> entries =
+                        buildIndexEntries(
+                                normalizedRecords,
+                                recordIds,
+                                rule
+                        );
 
-       try {
+                if (entries.isEmpty()) {
+                    continue;
+                }
 
-           for (UniqueRule rule : uniqueRules) {
+                indexManager.insertBatch(
+                        rule.indexName,
+                        entries
+                );
 
-               List<Map.Entry<String, Long>> entries =
-                       new ArrayList<>();
+                insertedRules.add(rule);
+            }
 
-               /*
-                * Build all associations for this UNIQUE constraint.
-                */
-               for (int i = 0; i < normalizedRecords.size(); i++) {
+        } catch (Exception exception) {
 
-                   String key = buildUniqueKey(
-                           normalizedRecords.get(i),
-                           rule.columns
-                   );
+            /*
+             * Roll back completed index batches using one removal
+             * batch per UNIQUE index.
+             */
+            for (UniqueRule rule : insertedRules) {
 
-                   /*
-                    * SQL-style NULL behavior:
-                    * records containing NULL in any component
-                    * are excluded from the UNIQUE index.
-                    */
-                   if (key == null) {
-                       continue;
-                   }
+                try {
 
-                   entries.add(
-                           new java.util.AbstractMap.SimpleImmutableEntry<>(
-                                   key,
-                                   recordIds.get(i)
-                           )
-                   );
-               }
+                    List<Map.Entry<String, Long>> entries =
+                            buildIndexEntries(
+                                    normalizedRecords,
+                                    recordIds,
+                                    rule
+                            );
 
-               if (entries.isEmpty()) {
-                   continue;
-               }
+                    indexManager.removeBatch(
+                            rule.indexName,
+                            entries
+                    );
 
-               /*
-                * Persist all associations for this constraint
-                * through one batch operation.
-                */
-               indexManager.insertBatch(
-                       rule.indexName,
-                       entries
-               );
+                } catch (Exception rollbackException) {
+                    exception.addSuppressed(rollbackException);
+                }
+            }
 
-               insertedRules.add(rule);
-           }
+            throw exception;
+        }
+    }
 
-       } catch (Exception exception) {
-
-           /*
-            * Roll back previously completed index batches.
-            */
-           for (UniqueRule rule : insertedRules) {
-
-               for (int i = 0; i < normalizedRecords.size(); i++) {
-
-                   String key = buildUniqueKey(
-                           normalizedRecords.get(i),
-                           rule.columns
-                   );
-
-                   if (key == null) {
-                       continue;
-                   }
-
-                   try {
-
-                       indexManager.remove(
-                               rule.indexName,
-                               key,
-                               recordIds.get(i)
-                       );
-
-                   } catch (Exception rollbackException) {
-
-                       exception.addSuppressed(
-                               rollbackException
-                       );
-                   }
-               }
-           }
-
-           throw exception;
-       }
-   }
-    
     /*
-     * Removes a record's unique-index associations.
+     * Removes UNIQUE-index associations for one record.
      */
     public synchronized void removeRecord(
             Map<String, String> values,
@@ -632,7 +483,6 @@ public final class ConstraintManager {
             );
 
             if (key != null) {
-
                 indexManager.remove(
                         rule.indexName,
                         key,
@@ -642,6 +492,105 @@ public final class ConstraintManager {
         }
     }
 
+    /*
+     * Removes UNIQUE-index associations for multiple records.
+     *
+     * Each UNIQUE index receives one persistent removal batch.
+     * If a later index operation fails, completed removals are
+     * restored using batch insert operations.
+     */
+    public synchronized void removeRecordsBatch(
+            List<Map<String, String>> records,
+            List<Long> recordIds
+    ) throws Exception {
+
+        validateBatchArguments(records, recordIds);
+
+        if (records.isEmpty()) {
+            return;
+        }
+
+        List<Map<String, String>> normalizedRecords =
+                new ArrayList<>();
+
+        Set<Long> seenRecordIds = new LinkedHashSet<>();
+
+        for (int i = 0; i < records.size(); i++) {
+
+            Long recordId = recordIds.get(i);
+
+            if (recordId == null || recordId < 0) {
+                throw new IllegalArgumentException(
+                        "Invalid record ID at batch position: " + i
+                );
+            }
+
+            if (!seenRecordIds.add(recordId)) {
+                throw new IllegalArgumentException(
+                        "Duplicate record ID in batch: " + recordId
+                );
+            }
+
+            normalizedRecords.add(
+                    normalizeRecord(records.get(i))
+            );
+        }
+
+        List<UniqueRule> removedRules = new ArrayList<>();
+
+        try {
+
+            for (UniqueRule rule : uniqueRules) {
+
+                List<Map.Entry<String, Long>> entries =
+                        buildIndexEntries(
+                                normalizedRecords,
+                                recordIds,
+                                rule
+                        );
+
+                if (entries.isEmpty()) {
+                    continue;
+                }
+
+                indexManager.removeBatch(
+                        rule.indexName,
+                        entries
+                );
+
+                removedRules.add(rule);
+            }
+
+        } catch (Exception exception) {
+
+            /*
+             * Restore index associations removed by completed
+             * index batches.
+             */
+            for (UniqueRule rule : removedRules) {
+
+                try {
+
+                    List<Map.Entry<String, Long>> entries =
+                            buildIndexEntries(
+                                    normalizedRecords,
+                                    recordIds,
+                                    rule
+                            );
+
+                    indexManager.insertBatch(
+                            rule.indexName,
+                            entries
+                    );
+
+                } catch (Exception rollbackException) {
+                    exception.addSuppressed(rollbackException);
+                }
+            }
+
+            throw exception;
+        }
+    }
 
     /*
      * Validates a record without modifying indexes.
@@ -658,18 +607,15 @@ public final class ConstraintManager {
 
         Map<String, String> normalized = normalizeRecord(values);
 
-        /*
-         * NOT NULL validation.
-         */
         for (String column : notNullColumns) {
 
             String value = normalized.get(column);
 
             boolean emptyText =
                     value != null
-                    && value.length() == 2
-                    && value.charAt(0) == '`'
-                    && value.charAt(1) == '`';
+                            && value.length() == 2
+                            && value.charAt(0) == '`'
+                            && value.charAt(1) == '`';
 
             if (value == null || value.isEmpty() || emptyText) {
                 throw new IllegalArgumentException(
@@ -678,9 +624,6 @@ public final class ConstraintManager {
             }
         }
 
-        /*
-         * CHECK validation.
-         */
         for (Map.Entry<String, List<CheckEvaluator>> entry
                 : checkRules.entrySet()) {
 
@@ -689,19 +632,75 @@ public final class ConstraintManager {
                 if (!evaluator.evaluate(
                         Collections.unmodifiableMap(normalized)
                 )) {
-
                     throw new IllegalArgumentException(
                             "CHECK constraint failed: "
-                            + entry.getKey()
+                                    + entry.getKey()
                     );
                 }
             }
         }
     }
 
+    /*
+     * Builds entries for one UNIQUE rule.
+     */
+    private List<Map.Entry<String, Long>> buildIndexEntries(
+            List<Map<String, String>> records,
+            List<Long> recordIds,
+            UniqueRule rule
+    ) {
+
+        List<Map.Entry<String, Long>> entries =
+                new ArrayList<>();
+
+        for (int i = 0; i < records.size(); i++) {
+
+            String key = buildUniqueKey(
+                    records.get(i),
+                    rule.columns
+            );
+
+            if (key == null) {
+                continue;
+            }
+
+            entries.add(
+                    new AbstractMap.SimpleImmutableEntry<>(
+                            key,
+                            recordIds.get(i)
+                    )
+            );
+        }
+
+        return entries;
+    }
+
+    private void validateBatchArguments(
+            List<Map<String, String>> records,
+            List<Long> recordIds
+    ) {
+
+        if (records == null) {
+            throw new IllegalArgumentException(
+                    "Records cannot be null."
+            );
+        }
+
+        if (recordIds == null) {
+            throw new IllegalArgumentException(
+                    "Record IDs cannot be null."
+            );
+        }
+
+        if (records.size() != recordIds.size()) {
+            throw new IllegalArgumentException(
+                    "Records and record IDs must have the same size."
+            );
+        }
+    }
 
     /*
-     * Creates the internal UNIQUE index.
+     * Creates an internal UNIQUE index.
      */
     private void addUniqueRule(
             List<String> columns
@@ -742,20 +741,13 @@ public final class ConstraintManager {
         );
     }
 
-
-    /*
-     * Generates a collision-resistant index name.
-     */
     private String generateIndexName(
             List<String> columns
     ) {
 
-        StringBuilder source = new StringBuilder();
-
-        source.append("unique:");
+        StringBuilder source = new StringBuilder("unique:");
 
         for (String column : columns) {
-
             source.append(column.length())
                     .append(':')
                     .append(column);
@@ -773,7 +765,6 @@ public final class ConstraintManager {
             StringBuilder result = new StringBuilder("constraint_");
 
             for (int i = 0; i < 16; i++) {
-
                 result.append(
                         String.format(
                                 Locale.ROOT,
@@ -794,9 +785,8 @@ public final class ConstraintManager {
         }
     }
 
-
     /*
-     * Builds a collision-safe composite index key.
+     * Builds a collision-safe composite UNIQUE key.
      */
     private String buildUniqueKey(
             Map<String, String> record,
@@ -821,10 +811,6 @@ public final class ConstraintManager {
         return key.toString();
     }
 
-
-    /*
-     * Normalizes record column names.
-     */
     private Map<String, String> normalizeRecord(
             Map<String, String> values
     ) {
@@ -856,10 +842,6 @@ public final class ConstraintManager {
         return normalized;
     }
 
-
-    /*
-     * Normalizes a column name.
-     */
     private String normalizeColumn(
             String columnName
     ) {
@@ -873,37 +855,20 @@ public final class ConstraintManager {
         return columnName.toLowerCase(Locale.ROOT);
     }
 
-
-    /*
-     * Returns registered NOT NULL columns.
-     */
     public synchronized Set<String> getNotNullColumns() {
-
         return Collections.unmodifiableSet(
                 new LinkedHashSet<>(notNullColumns)
         );
     }
 
-
-    /*
-     * Returns the number of UNIQUE rules.
-     */
     public synchronized int getUniqueConstraintCount() {
         return uniqueRules.size();
     }
 
-
-    /*
-     * Returns the number of AUTO_INCREMENT rules.
-     */
     public synchronized int getAutoIncrementCount() {
         return autoIncrementRules.size();
     }
 
-
-    /*
-     * Returns the number of CHECK rules.
-     */
     public synchronized int getCheckConstraintCount() {
 
         int count = 0;
@@ -914,53 +879,46 @@ public final class ConstraintManager {
 
         return count;
     }
-    
-    /*
-    * Returns the next value for every AUTO_INCREMENT column.
-    */
+
     public synchronized Map<String, Long> getAutoIncrementNextValues() {
 
-       Map<String, Long> result = new LinkedHashMap<>();
+        Map<String, Long> result = new LinkedHashMap<>();
 
-       for (Map.Entry<String, AutoIncrementRule> entry
-               : autoIncrementRules.entrySet()) {
+        for (Map.Entry<String, AutoIncrementRule> entry
+                : autoIncrementRules.entrySet()) {
 
-           result.put(
-                   entry.getKey(),
-                   entry.getValue().nextValue
-           );
-       }
+            result.put(
+                    entry.getKey(),
+                    entry.getValue().nextValue
+            );
+        }
 
-       return Collections.unmodifiableMap(result);
+        return Collections.unmodifiableMap(result);
     }
- 
 
-   /*
-    * Restores the next value of an existing AUTO_INCREMENT column.
-    */
     public synchronized void restoreAutoIncrementNextValue(
-           String columnName,
-           long nextValue
+            String columnName,
+            long nextValue
     ) {
 
-       String column = normalizeColumn(columnName);
+        String column = normalizeColumn(columnName);
 
-       AutoIncrementRule rule = autoIncrementRules.get(column);
+        AutoIncrementRule rule = autoIncrementRules.get(column);
 
-       if (rule == null) {
-           throw new IllegalArgumentException(
-                   "AUTO_INCREMENT constraint does not exist for column: "
-                           + columnName
-           );
-       }
+        if (rule == null) {
+            throw new IllegalArgumentException(
+                    "AUTO_INCREMENT constraint does not exist for column: "
+                            + columnName
+            );
+        }
 
-       if (nextValue < rule.startingValue) {
-           throw new IllegalArgumentException(
-                   "Restored next value cannot be smaller than "
-                           + "the starting value."
-           );
-       }
+        if (nextValue < rule.startingValue) {
+            throw new IllegalArgumentException(
+                    "Restored next value cannot be smaller than "
+                            + "the starting value."
+            );
+        }
 
-       rule.nextValue = nextValue;
+        rule.nextValue = nextValue;
     }
 }
