@@ -16,6 +16,9 @@ import jaliwebengine.JaliDB.Instructions.Execution.Select.Support.SelectMetadata
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Support.SelectRecordReader;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Support.SelectResultProjector;
 
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Planning.SelectIndexAccessPlanner;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Planning.SelectIndexLookupExecutor.LookupResult;
+
 import java.math.BigDecimal;
 
 import java.util.ArrayList;
@@ -35,6 +38,8 @@ public final class SelectQueryExecutor {
     private final SelectWhereEvaluator whereEvaluator;
     private final SelectResultProjector resultProjector;
 
+    private final SelectIndexAccessPlanner indexAccessPlanner;
+
     public SelectQueryExecutor(
             JaliDBMainEngine databaseEngine
     ) {
@@ -53,6 +58,11 @@ public final class SelectQueryExecutor {
         this.orderByResolver = new SelectOrderByResolver();
         this.whereEvaluator = new SelectWhereEvaluator();
         this.resultProjector = new SelectResultProjector();
+
+        this.indexAccessPlanner =
+                new SelectIndexAccessPlanner(
+                        recordReader
+                );
     }
 
     /**
@@ -103,8 +113,13 @@ public final class SelectQueryExecutor {
         /*
          * Build a case-insensitive schema lookup.
          */
+        int schemaCapacity = Math.max(
+                1,
+                (int) (tableColumns.size() / 0.75f) + 1
+        );
+
         Map<String, String> actualColumnNames =
-                new LinkedHashMap<>();
+                new LinkedHashMap<>(schemaCapacity);
 
         for (ColumnTemplates column : tableColumns) {
 
@@ -155,40 +170,84 @@ public final class SelectQueryExecutor {
                 );
 
         /*
-         * Take a consistent snapshot of the table records.
+         * Retrieve candidate records.
+         *
+         * When a safe unique-index lookup is available,
+         * only matching index candidates are loaded.
+         *
+         * When no usable index exists, the normal
+         * full-table snapshot is used.
          */
-        List<DatabaseRecord> records =
-                recordReader.snapshotTableRecords(
-                        database,
-                        tableName
-                );
+        List<DatabaseRecord> records;
+
+        if (hasWhere) {
+
+            LookupResult indexResult =
+                    indexAccessPlanner.execute(
+                            database,
+                            tableName,
+                            database.getTable(tableName).getConstraints(),
+                            whereExpression,
+                            whereParameters
+                    );
+
+            if (indexResult != null) {
+
+                records = indexResult.getRecords();
+
+            } else {
+
+                records =
+                        recordReader.snapshotTableRecords(
+                                database,
+                                tableName
+                        );
+            }
+
+        } else {
+
+            records =
+                    recordReader.snapshotTableRecords(
+                            database,
+                            tableName
+                    );
+        }
 
         /*
-         * Filter records.
+         * Pre-size the result collection.
          */
         List<DatabaseRecord> matchingRecords =
-                new ArrayList<>();
+                new ArrayList<>(records.size());
 
+        /*
+         * Filter candidate records.
+         *
+         * Even when an index is used, the complete
+         * WHERE expression is evaluated. Index lookup
+         * only narrows the candidate set.
+         */
         for (DatabaseRecord record : records) {
 
             if (record == null) {
                 continue;
             }
 
-            Map<String, String> values =
-                    record.getValues();
-
             /*
-             * Ignore soft-deleted records.
+             * Ignore soft-deleted records without creating
+             * a copied values map.
              */
-            if (isDeletedRecord(values)) {
+            if (isDeletedRecord(record)) {
                 continue;
             }
 
             /*
-             * Evaluate WHERE using prepared parameters.
+             * Only obtain the values map when WHERE
+             * evaluation actually requires it.
              */
             if (hasWhere) {
+
+                Map<String, String> values =
+                        record.getValues();
 
                 boolean matches = whereEvaluator.evaluatePrepared(
                         whereExpression,
@@ -389,14 +448,20 @@ public final class SelectQueryExecutor {
     }
 
     /**
-     * Checks the soft-delete system column.
+     * Checks the soft-delete system column directly
+     * without copying the complete record values map.
      */
     private boolean isDeletedRecord(
-            Map<String, String> values
+            DatabaseRecord record
     ) {
 
-        String deleted =
-                values.get("system_made_is_deleted");
+        String columnName = "system_made_is_deleted";
+
+        if (!record.containsColumn(columnName)) {
+            return false;
+        }
+
+        String deleted = record.getValue(columnName);
 
         if (deleted == null) {
             return false;

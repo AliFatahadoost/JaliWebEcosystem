@@ -2,6 +2,8 @@ package jaliwebengine.JaliDB.Instructions.Execution.Select.Execution;
 
 import jaliwebengine.JaliDB.Storage.DatabaseRecord;
 
+import jaliwebengine.JaliDB.Instructions.SqlExpressionParser;
+
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.JoinDefinition;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.JoinType;
@@ -94,7 +96,7 @@ public final class SelectMultiJoinExecutor {
 
         /*
          * Complex ON expressions and unsupported legacy
-         * column metadata retain the original nested-loop path.
+         * column metadata retain the nested-loop path.
          */
         return executeNestedLoopJoin(
                 existingRows,
@@ -130,7 +132,7 @@ public final class SelectMultiJoinExecutor {
          * This preserves duplicate JOIN values.
          */
         Map<String, List<Integer>> joinedIndex =
-                new HashMap<>();
+                new HashMap<>(calculateMapCapacity(joinedRecords.size()));
 
         for (int joinedIndexPosition = 0;
                 joinedIndexPosition < joinedRecords.size();
@@ -161,11 +163,17 @@ public final class SelectMultiJoinExecutor {
             ).add(joinedIndexPosition);
         }
 
+        boolean tracksRightSideMatches =
+                joinType == JoinType.RIGHT
+                        || joinType == JoinType.FULL;
+
         Set<Integer> matchedJoinedRecords =
-                new HashSet<>();
+                tracksRightSideMatches
+                        ? new HashSet<>()
+                        : null;
 
         List<Map<String, String>> results =
-                new ArrayList<>();
+                new ArrayList<>(existingRows.size());
 
         /*
          * Probe the hash index for every accumulated row.
@@ -207,9 +215,11 @@ public final class SelectMultiJoinExecutor {
 
                     matched = true;
 
-                    matchedJoinedRecords.add(
-                            joinedRecordIndex
-                    );
+                    if (tracksRightSideMatches) {
+                        matchedJoinedRecords.add(
+                                joinedRecordIndex
+                        );
+                    }
 
                     results.add(combined);
                 }
@@ -236,8 +246,7 @@ public final class SelectMultiJoinExecutor {
         /*
          * RIGHT and FULL preserve unmatched new-table records.
          */
-        if (joinType == JoinType.RIGHT
-                || joinType == JoinType.FULL) {
+        if (tracksRightSideMatches) {
 
             for (int joinedIndexPosition = 0;
                     joinedIndexPosition < joinedRecords.size();
@@ -318,15 +327,37 @@ public final class SelectMultiJoinExecutor {
             List<TableSchema> existingTables,
             TableSchema joinedTable,
             List<String> parameters
-    ) {
+    ) throws RuntimeException {
 
         JoinType joinType = definition.getJoinType();
 
+        /*
+         * Parse the ON expression and normalize its parameters
+         * once for this entire JOIN stage.
+         */
+        SqlExpressionParser.Expression onExpression = null;
+
+        List<String> preparedParameters = parameters;
+
+        if (definition.hasOnExpression()) {
+
+            onExpression = definition.getOnExpression();
+
+            preparedParameters =
+                    whereEvaluator.prepareParameters(parameters);
+        }
+
+        boolean tracksRightSideMatches =
+                joinType == JoinType.RIGHT
+                        || joinType == JoinType.FULL;
+
         Set<Integer> matchedJoinedRecords =
-                new HashSet<>();
+                tracksRightSideMatches
+                        ? new HashSet<>()
+                        : null;
 
         List<Map<String, String>> results =
-                new ArrayList<>();
+                new ArrayList<>(existingRows.size());
 
         /*
          * Process every accumulated row.
@@ -362,14 +393,17 @@ public final class SelectMultiJoinExecutor {
                         combined,
                         joinedRecord,
                         definition,
-                        parameters
+                        onExpression,
+                        preparedParameters
                 )) {
                     continue;
                 }
 
                 matched = true;
 
-                matchedJoinedRecords.add(joinedIndex);
+                if (tracksRightSideMatches) {
+                    matchedJoinedRecords.add(joinedIndex);
+                }
 
                 results.add(combined);
             }
@@ -395,8 +429,7 @@ public final class SelectMultiJoinExecutor {
         /*
          * RIGHT and FULL preserve unmatched new-table records.
          */
-        if (joinType == JoinType.RIGHT
-                || joinType == JoinType.FULL) {
+        if (tracksRightSideMatches) {
 
             for (int joinedIndex = 0;
                     joinedIndex < joinedRecords.size();
@@ -435,15 +468,16 @@ public final class SelectMultiJoinExecutor {
             Map<String, String> combined,
             DatabaseRecord joinedRecord,
             JoinDefinition definition,
-            List<String> parameters
+            SqlExpressionParser.Expression onExpression,
+            List<String> preparedParameters
     ) {
 
         if (definition.hasOnExpression()) {
 
-            return whereEvaluator.evaluate(
-                    definition.getOnExpression(),
+            return whereEvaluator.evaluatePrepared(
+                    onExpression,
                     combined,
-                    parameters
+                    preparedParameters
             );
         }
 
@@ -570,11 +604,6 @@ public final class SelectMultiJoinExecutor {
             }
         }
 
-        Map<String, String> joinedValues =
-                joinedRecord == null
-                        ? null
-                        : joinedRecord.getValues();
-
         String tableName =
                 joinedTable.getTableName();
 
@@ -583,6 +612,9 @@ public final class SelectMultiJoinExecutor {
 
         /*
          * Add the new table's qualified columns.
+         *
+         * Read values directly from DatabaseRecord rather
+         * than creating a copied values map for every match.
          */
         for (Map.Entry<String, String> column
                 : joinedTable.getColumns().entrySet()) {
@@ -592,9 +624,9 @@ public final class SelectMultiJoinExecutor {
             String normalized =
                     actualName.toLowerCase(Locale.ROOT);
 
-            String value = joinedValues == null
+            String value = joinedRecord == null
                     ? null
-                    : joinedValues.get(actualName);
+                    : joinedRecord.getValue(actualName);
 
             combined.put(
                     tableName.toLowerCase(Locale.ROOT)
@@ -696,9 +728,9 @@ public final class SelectMultiJoinExecutor {
                 continue;
             }
 
-            String value = joinedValues == null
+            String value = joinedRecord == null
                     ? null
-                    : joinedValues.get(column.getValue());
+                    : joinedRecord.getValue(column.getValue());
 
             combined.put(normalized, value);
         }
@@ -760,15 +792,18 @@ public final class SelectMultiJoinExecutor {
             return true;
         }
 
-        Map<String, String> values =
-                record.getValues();
+        /*
+         * Check the soft-delete marker directly.
+         * Avoid copying the complete record values map.
+         */
+        String deletedColumn = "system_made_is_deleted";
 
-        if (values == null) {
-            return true;
+        if (!record.containsColumn(deletedColumn)) {
+            return false;
         }
 
         String deleted =
-                values.get("system_made_is_deleted");
+                record.getValue(deletedColumn);
 
         if (deleted == null) {
             return false;
@@ -778,6 +813,23 @@ public final class SelectMultiJoinExecutor {
 
         return normalized.equals("1")
                 || normalized.equalsIgnoreCase("true");
+    }
+
+    // ---------------------------------------------------------
+    // CAPACITY HELPERS
+    // ---------------------------------------------------------
+
+    private int calculateMapCapacity(int expectedSize) {
+
+        if (expectedSize < 3) {
+            return expectedSize + 1;
+        }
+
+        if (expectedSize >= 1_000_000_000) {
+            return Integer.MAX_VALUE;
+        }
+
+        return (int) (expectedSize / 0.75f) + 1;
     }
 
     // ---------------------------------------------------------

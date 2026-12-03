@@ -300,6 +300,7 @@ public final class JaliDBUpdateBatchIntegrationTest {
                 executeSuccessfully(
                         "SELECT id FROM " + TABLE
                                 + " WHERE email = `b@example.com`"
+                                
                 );
 
         assertEquals(
@@ -442,12 +443,14 @@ public final class JaliDBUpdateBatchIntegrationTest {
                 executeSuccessfully(
                         "SELECT id FROM " + SWAP_TABLE
                                 + " WHERE email = `second@example.com`"
+                                
                 );
 
         InstructionExecutionResult secondLookup =
                 executeSuccessfully(
                         "SELECT id FROM " + SWAP_TABLE
                                 + " WHERE email = `first@example.com`"
+                                
                 );
 
         assertEquals(
@@ -579,6 +582,7 @@ public final class JaliDBUpdateBatchIntegrationTest {
                 executeSuccessfully(
                         "SELECT id FROM " + TABLE
                                 + " WHERE email = `a@example.com`"
+                                
                 );
 
         assertEquals(

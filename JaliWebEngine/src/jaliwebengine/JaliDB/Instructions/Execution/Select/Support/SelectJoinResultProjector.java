@@ -18,6 +18,8 @@ public final class SelectJoinResultProjector {
      *
      * Original JOIN rows are never modified.
      * NULL values from outer joins are preserved.
+     *
+     * Projection validation is performed once per operation.
      */
     public List<DatabaseRecord> project(
             List<Map<String, String>> rows,
@@ -36,8 +38,29 @@ public final class SelectJoinResultProjector {
             );
         }
 
+        /*
+         * Validate all projections once.
+         */
+        for (SelectJoinProjectionResolver.Projection projection
+                : projections) {
+
+            if (projection == null) {
+                throw new IllegalArgumentException(
+                        "JOIN projection cannot be null."
+                );
+            }
+        }
+
+        /*
+         * Pre-size result collection.
+         */
         List<DatabaseRecord> results =
-                new ArrayList<>();
+                new ArrayList<>(rows.size());
+
+        int mapCapacity = Math.max(
+                1,
+                (int) (projections.size() / 0.75f) + 1
+        );
 
         for (Map<String, String> row : rows) {
 
@@ -46,16 +69,10 @@ public final class SelectJoinResultProjector {
             }
 
             Map<String, String> projectedValues =
-                    new LinkedHashMap<>();
+                    new LinkedHashMap<>(mapCapacity);
 
             for (SelectJoinProjectionResolver.Projection projection
                     : projections) {
-
-                if (projection == null) {
-                    throw new IllegalArgumentException(
-                            "JOIN projection cannot be null."
-                    );
-                }
 
                 String outputName =
                         projection.getOutputName();

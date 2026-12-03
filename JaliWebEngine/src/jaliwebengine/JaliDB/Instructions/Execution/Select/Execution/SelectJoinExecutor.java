@@ -2,6 +2,8 @@ package jaliwebengine.JaliDB.Instructions.Execution.Select.Execution;
 
 import jaliwebengine.JaliDB.Storage.DatabaseRecord;
 
+import jaliwebengine.JaliDB.Instructions.SqlExpressionParser;
+
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.JoinDefinition;
 import jaliwebengine.JaliDB.Instructions.Execution.Select.Resolution.SelectJoinResolver.ResolvedColumn;
@@ -102,7 +104,7 @@ public final class SelectJoinExecutor {
          * belongs to the base table and the other belongs
          * to the joined table.
          *
-         * Expression-based JOINs retain the original path.
+         * Expression-based JOINs retain the nested-loop path.
          */
         if (!definition.hasOnExpression()
                 && leftColumn != null
@@ -133,25 +135,32 @@ public final class SelectJoinExecutor {
         }
 
         /*
+         * Prepare expression parameters once for the complete
+         * JOIN rather than normalizing them for every row pair.
+         */
+        List<String> preparedParameters =
+                definition.hasOnExpression()
+                        ? whereEvaluator.prepareParameters(parameters)
+                        : parameters;
+
+        /*
          * Original nested-loop implementation.
          *
-         * Retained for complex ON expressions and any
-         * unsupported column-side combination.
+         * Retained for complex ON expressions and unsupported
+         * column-side combinations.
          */
         List<Map<String, String>> results =
-                new ArrayList<>();
+                new ArrayList<>(baseRecords.size());
 
         for (DatabaseRecord baseRecord : baseRecords) {
 
-            if (baseRecord == null
-                    || isDeletedRecord(baseRecord.getValues())) {
+            if (isDeletedRecord(baseRecord)) {
                 continue;
             }
 
             for (DatabaseRecord joinedRecord : joinedRecords) {
 
-                if (joinedRecord == null
-                        || isDeletedRecord(joinedRecord.getValues())) {
+                if (isDeletedRecord(joinedRecord)) {
                     continue;
                 }
 
@@ -171,10 +180,10 @@ public final class SelectJoinExecutor {
 
                 if (definition.hasOnExpression()) {
 
-                    matches = whereEvaluator.evaluate(
+                    matches = whereEvaluator.evaluatePrepared(
                             definition.getOnExpression(),
                             combinedRecord,
-                            parameters
+                            preparedParameters
                     );
 
                 } else {
@@ -239,12 +248,13 @@ public final class SelectJoinExecutor {
          * preserving duplicate JOIN values.
          */
         Map<String, List<DatabaseRecord>> joinedIndex =
-                new HashMap<>();
+                new HashMap<>(
+                        calculateMapCapacity(joinedRecords.size())
+                );
 
         for (DatabaseRecord joinedRecord : joinedRecords) {
 
-            if (joinedRecord == null
-                    || isDeletedRecord(joinedRecord.getValues())) {
+            if (isDeletedRecord(joinedRecord)) {
                 continue;
             }
 
@@ -276,12 +286,11 @@ public final class SelectJoinExecutor {
          * nested-loop result ordering.
          */
         List<Map<String, String>> results =
-                new ArrayList<>();
+                new ArrayList<>(baseRecords.size());
 
         for (DatabaseRecord baseRecord : baseRecords) {
 
-            if (baseRecord == null
-                    || isDeletedRecord(baseRecord.getValues())) {
+            if (isDeletedRecord(baseRecord)) {
                 continue;
             }
 
@@ -441,12 +450,11 @@ public final class SelectJoinExecutor {
         Map<String, String> combined =
                 new LinkedHashMap<>();
 
-        Map<String, String> baseValues =
-                baseRecord.getValues();
-
-        Map<String, String> joinedValues =
-                joinedRecord.getValues();
-
+        /*
+         * Read values directly from DatabaseRecord.
+         * getValues() returns a copied map, which is unnecessary
+         * when only individual column values are required.
+         */
         /*
          * Add base-table qualified columns.
          */
@@ -458,7 +466,8 @@ public final class SelectJoinExecutor {
             String normalized =
                     actualName.toLowerCase(Locale.ROOT);
 
-            String value = baseValues.get(actualName);
+            String value =
+                    baseRecord.getValue(actualName);
 
             combined.put(
                     baseTable.toLowerCase(Locale.ROOT)
@@ -487,7 +496,8 @@ public final class SelectJoinExecutor {
             String normalized =
                     actualName.toLowerCase(Locale.ROOT);
 
-            String value = joinedValues.get(actualName);
+            String value =
+                    joinedRecord.getValue(actualName);
 
             combined.put(
                     joinedTable.toLowerCase(Locale.ROOT)
@@ -517,7 +527,7 @@ public final class SelectJoinExecutor {
 
                 combined.put(
                         normalized,
-                        baseValues.get(column.getValue())
+                        baseRecord.getValue(column.getValue())
                 );
             }
         }
@@ -534,7 +544,7 @@ public final class SelectJoinExecutor {
 
                 combined.put(
                         normalized,
-                        joinedValues.get(column.getValue())
+                        joinedRecord.getValue(column.getValue())
                 );
             }
         }
@@ -547,11 +557,22 @@ public final class SelectJoinExecutor {
     // ---------------------------------------------------------
 
     private boolean isDeletedRecord(
-            Map<String, String> values
+            DatabaseRecord record
     ) {
 
+        if (record == null) {
+            return true;
+        }
+
+        String deletedColumn =
+                "system_made_is_deleted";
+
+        if (!record.containsColumn(deletedColumn)) {
+            return false;
+        }
+
         String deleted =
-                values.get("system_made_is_deleted");
+                record.getValue(deletedColumn);
 
         if (deleted == null) {
             return false;
@@ -561,5 +582,22 @@ public final class SelectJoinExecutor {
 
         return normalized.equals("1")
                 || normalized.equalsIgnoreCase("true");
+    }
+
+    // ---------------------------------------------------------
+    // CAPACITY HELPERS
+    // ---------------------------------------------------------
+
+    private int calculateMapCapacity(int expectedSize) {
+
+        if (expectedSize < 3) {
+            return expectedSize + 1;
+        }
+
+        if (expectedSize >= 1_000_000_000) {
+            return Integer.MAX_VALUE;
+        }
+
+        return (int) (expectedSize / 0.75f) + 1;
     }
 }

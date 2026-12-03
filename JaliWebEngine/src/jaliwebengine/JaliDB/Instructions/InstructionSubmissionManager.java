@@ -10,6 +10,7 @@ public class InstructionSubmissionManager {
     private final SqlInstructionPipeline pipeline;
     private final InstructionQueue mainQueue;
     private final InstructionFileManager persistenceManager;
+    private final InstructionSubmissionBatcher batcher;
 
     public InstructionSubmissionManager(
             SqlInstructionPipeline pipeline,
@@ -30,19 +31,24 @@ public class InstructionSubmissionManager {
                 persistenceManager,
                 "Instruction persistence manager cannot be null."
         );
+
+        this.batcher = new InstructionSubmissionBatcher(
+                this.mainQueue,
+                this.persistenceManager
+        );
     }
 
     // ---------------------------------------------------------
     // SUBMISSION WITHOUT DATABASE CONTEXT
     // ---------------------------------------------------------
 
-    public synchronized JaliInstruction submit(String sql)
+    public JaliInstruction submit(String sql)
             throws Exception {
 
         return submit(sql, Collections.emptyList());
     }
 
-    public synchronized JaliInstruction submit(
+    public JaliInstruction submit(
             String sql,
             String... parameters) throws Exception {
 
@@ -54,11 +60,14 @@ public class InstructionSubmissionManager {
         return submit(sql, Arrays.asList(parameters));
     }
 
-    public synchronized JaliInstruction submit(
+    public JaliInstruction submit(
             String sql,
             List<String> parameters) throws Exception {
 
-        Objects.requireNonNull(sql, "SQL cannot be null.");
+        Objects.requireNonNull(
+                sql,
+                "SQL cannot be null."
+        );
 
         Objects.requireNonNull(
                 parameters,
@@ -68,14 +77,16 @@ public class InstructionSubmissionManager {
         JaliInstruction instruction =
                 pipeline.compile(sql, parameters);
 
-        return enqueueAndPersist(instruction);
+        enqueueAndPersist(instruction);
+
+        return instruction;
     }
 
     // ---------------------------------------------------------
     // SUBMISSION WITH EXPLICIT DATABASE CONTEXT
     // ---------------------------------------------------------
 
-    public synchronized JaliInstruction submitInDatabase(
+    public JaliInstruction submitInDatabase(
             String sql,
             String databaseName) throws Exception {
 
@@ -86,7 +97,7 @@ public class InstructionSubmissionManager {
         );
     }
 
-    public synchronized JaliInstruction submitInDatabase(
+    public JaliInstruction submitInDatabase(
             String sql,
             String databaseName,
             String... parameters) throws Exception {
@@ -103,12 +114,15 @@ public class InstructionSubmissionManager {
         );
     }
 
-    public synchronized JaliInstruction submitInDatabase(
+    public JaliInstruction submitInDatabase(
             String sql,
             List<String> parameters,
             String databaseName) throws Exception {
 
-        Objects.requireNonNull(sql, "SQL cannot be null.");
+        Objects.requireNonNull(
+                sql,
+                "SQL cannot be null."
+        );
 
         Objects.requireNonNull(
                 parameters,
@@ -121,7 +135,6 @@ public class InstructionSubmissionManager {
             );
         }
 
-        // Compile with the explicitly supplied database context.
         JaliInstruction instruction =
                 pipeline.compileInDatabase(
                         sql,
@@ -129,14 +142,16 @@ public class InstructionSubmissionManager {
                         databaseName
                 );
 
-        return enqueueAndPersist(instruction);
+        enqueueAndPersist(instruction);
+
+        return instruction;
     }
 
     // ---------------------------------------------------------
-    // QUEUE SUBMISSION AND PERSISTENCE
+    // QUEUE SUBMISSION
     // ---------------------------------------------------------
 
-    private JaliInstruction enqueueAndPersist(
+    private void enqueueAndPersist(
             JaliInstruction instruction
     ) throws Exception {
 
@@ -146,54 +161,12 @@ public class InstructionSubmissionManager {
         );
 
         /*
-         * Coordinate submission with the optimizer.
+         * The batcher coordinates concurrent submissions.
          *
-         * The optimizer uses the same mainQueue monitor while
-         * transferring and persisting instructions.
+         * The caller returns only after its instruction's queue
+         * state has been persisted successfully.
          */
-        synchronized (mainQueue) {
-
-            // Step 1: Add the instruction to the main queue.
-            boolean enqueued = mainQueue.enqueue(instruction);
-
-            if (!enqueued) {
-                throw new IllegalStateException(
-                        "Instruction submission rejected: "
-                                + "the main instruction queue is full."
-                );
-            }
-
-            // Step 2: Persist the updated queue.
-            try {
-
-                persistenceManager.save(mainQueue);
-
-            } catch (Exception persistenceException) {
-
-                // Remove the newly submitted instruction.
-                mainQueue.remove(instruction);
-
-                // Persist the restored queue state.
-                try {
-
-                    persistenceManager.save(mainQueue);
-
-                } catch (Exception rollbackException) {
-
-                    persistenceException.addSuppressed(
-                            rollbackException
-                    );
-                }
-
-                throw new IllegalStateException(
-                        "Instruction submission failed because "
-                                + "the main queue could not be persisted.",
-                        persistenceException
-                );
-            }
-
-            return instruction;
-        }
+        batcher.submit(instruction);
     }
 
     // ---------------------------------------------------------
@@ -212,11 +185,11 @@ public class InstructionSubmissionManager {
         return persistenceManager;
     }
 
-    public synchronized int getPendingInstructionCount() {
+    public int getPendingInstructionCount() {
         return mainQueue.size();
     }
 
-    public synchronized boolean hasPendingInstructions() {
+    public boolean hasPendingInstructions() {
         return !mainQueue.isEmpty();
     }
 }

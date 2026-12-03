@@ -16,6 +16,9 @@ public final class SelectResultProjector {
      * Projects the requested columns from a collection of records.
      *
      * Original records are never modified.
+     *
+     * Projection columns are validated once per operation,
+     * rather than once for every record.
      */
     public List<DatabaseRecord> project(
             List<DatabaseRecord> records,
@@ -34,8 +37,32 @@ public final class SelectResultProjector {
             );
         }
 
+        /*
+         * Validate projection columns once.
+         */
+        for (String columnName : selectedColumns) {
+
+            if (columnName == null || columnName.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Selected column name cannot be empty."
+                );
+            }
+        }
+
+        /*
+         * Pre-size the result collection.
+         */
         List<DatabaseRecord> result =
-                new ArrayList<>();
+                new ArrayList<>(records.size());
+
+        /*
+         * Calculate a suitable initial map capacity
+         * to reduce resizing during projection.
+         */
+        int mapCapacity = Math.max(
+                1,
+                (int) (selectedColumns.size() / 0.75f) + 1
+        );
 
         for (DatabaseRecord record : records) {
 
@@ -44,15 +71,9 @@ public final class SelectResultProjector {
             }
 
             Map<String, String> projectedValues =
-                    new LinkedHashMap<>();
+                    new LinkedHashMap<>(mapCapacity);
 
             for (String columnName : selectedColumns) {
-
-                if (columnName == null || columnName.isBlank()) {
-                    throw new IllegalArgumentException(
-                            "Selected column name cannot be empty."
-                    );
-                }
 
                 projectedValues.put(
                         columnName,

@@ -4,6 +4,9 @@ import jaliwebengine.JaliDB.JaliDBMainEngine;
 import jaliwebengine.JaliDB.Templates.DataBaseTemplates;
 import jaliwebengine.JaliDB.Storage.DatabaseRecord;
 
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Planning.SelectIndexLookupExecutor;
+import jaliwebengine.JaliDB.Instructions.Execution.Select.Planning.SelectIndexLookupPlanner.IndexLookupPlan;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,6 +15,8 @@ public final class SelectRecordReader {
     private static final int READ_BATCH_SIZE = 256;
 
     private final JaliDBMainEngine databaseEngine;
+
+    private final SelectIndexLookupExecutor indexLookupExecutor;
 
     public SelectRecordReader(
             JaliDBMainEngine databaseEngine
@@ -24,6 +29,9 @@ public final class SelectRecordReader {
         }
 
         this.databaseEngine = databaseEngine;
+
+        this.indexLookupExecutor =
+                new SelectIndexLookupExecutor();
     }
 
     /**
@@ -85,17 +93,61 @@ public final class SelectRecordReader {
                         for (DatabaseRecord record : records) {
 
                             if (record != null) {
-                                snapshot.add(
-                                        new DatabaseRecord(
-                                                record.getValues()
-                                        )
-                                );
+                                snapshot.add(record);
                             }
                         }
                     }
 
                     return snapshot;
                 }
+        );
+    }
+
+    /**
+     * Retrieves records through one or more planned index lookups.
+     *
+     * The lookup and record retrieval are executed under the
+     * same table runtime lock, preventing concurrent operations
+     * against this table from interleaving with the lookup.
+     *
+     * The returned result indicates whether an index was used.
+     * An empty result with isIndexUsed() == true means the index
+     * was successfully searched but no records matched.
+     *
+     * This method does not evaluate the complete WHERE expression.
+     * The SELECT executor must still apply the normal WHERE filter.
+     */
+    public SelectIndexLookupExecutor.LookupResult snapshotTableRecordsByIndex(
+            DataBaseTemplates database,
+            String tableName,
+            List<IndexLookupPlan> lookupPlans
+    ) throws Exception {
+
+        if (database == null) {
+            throw new IllegalArgumentException(
+                    "Database cannot be null."
+            );
+        }
+
+        if (tableName == null || tableName.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Table name cannot be empty."
+            );
+        }
+
+        if (lookupPlans == null) {
+            throw new IllegalArgumentException(
+                    "Index lookup plans cannot be null."
+            );
+        }
+
+        return databaseEngine.getTableRuntimeRegistry().execute(
+                database,
+                tableName,
+                manager -> indexLookupExecutor.execute(
+                        manager,
+                        lookupPlans
+                )
         );
     }
 

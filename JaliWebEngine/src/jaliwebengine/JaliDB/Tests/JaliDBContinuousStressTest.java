@@ -12,7 +12,6 @@ import java.util.Map;
 import java.util.Scanner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -34,7 +33,20 @@ public final class JaliDBContinuousStressTest {
     private static final int TABLE_GROWTH_AMOUNT = 5;
     private static final int TABLE_GROWTH_INTERVAL_SECONDS = 10;
 
+    private static final int REPORT_INTERVAL_SECONDS = 5;
     private static final int DEFAULT_WORKERS = 4;
+
+    private static final List<String> OPERATIONS = List.of(
+            "INSERT", "SELECT", "UPDATE", "JOIN"
+    );
+
+    private static final List<String> STAGES = List.of(
+            "TABLE_SELECTION",
+            "TABLE_SELECTION_LOCK_WAIT",
+            "SQL_BUILD",
+            "ENGINE_RUN_QUERY",
+            "TOTAL_OPERATION"
+    );
 
     private static final AtomicLong totalAttempted = new AtomicLong();
     private static final AtomicLong totalCompleted = new AtomicLong();
@@ -44,33 +56,61 @@ public final class JaliDBContinuousStressTest {
     private static final LongAdder intervalCompleted = new LongAdder();
     private static final LongAdder intervalFailed = new LongAdder();
 
-    private static final ThreadLocal<String> currentSql =
-            new ThreadLocal<>();
-    
-    
-
     private static final AtomicInteger inFlight = new AtomicInteger();
+    private static final AtomicInteger peakInFlight = new AtomicInteger();
+
     private static final AtomicInteger targetWorkers =
             new AtomicInteger(DEFAULT_WORKERS);
+
     private static final AtomicInteger launchedWorkers =
             new AtomicInteger();
 
     private static final AtomicLong peakOpsPerSecond =
             new AtomicLong();
 
+    private static final ThreadLocal<String> currentSql =
+            new ThreadLocal<>();
+
     private static final Map<String, ConcurrentLinkedQueue<Long>>
-        intervalLatenciesByOperation = new ConcurrentHashMap<>();
+            intervalLatenciesByOperation = new ConcurrentHashMap<>();
 
     private static final Map<String, LongAdder> totalByOperation =
             new ConcurrentHashMap<>();
 
-    private static final Map<String, LongAdder> intervalByOperation =
+    private static final Map<String, LongAdder> intervalCompletedByOperation =
             new ConcurrentHashMap<>();
 
-    private static final List<String> tables =
-            new ArrayList<>();
+    private static final Map<String, LongAdder> intervalFailedByOperation =
+            new ConcurrentHashMap<>();
 
-    private static final Object tableLock = new Object();
+    private static final Map<String, StageMetrics> stageMetrics =
+            new ConcurrentHashMap<>();
+
+    private static final Map<String, LongAdder> tableSelectionCounts =
+            new ConcurrentHashMap<>();
+
+    /*
+     * Only the table-creation thread modifies this list.
+     *
+     * Workers never access this mutable list directly.
+     * They read the immutable volatile snapshot below.
+     */
+    private static final List<String> tables = new ArrayList<>();
+
+    /*
+     * Serializes table creation requests without blocking workers.
+     *
+     * In particular, engine.runQuery(CREATE TABLE ...) is never
+     * executed while holding a lock required by table selection.
+     */
+    private static final Object tableCreationLock = new Object();
+
+    /*
+     * Workers read this snapshot without acquiring a monitor.
+     *
+     * Every published snapshot is immutable.
+     */
+    private static volatile List<String> tableSnapshot = List.of();
 
     private static volatile boolean running = true;
 
@@ -83,11 +123,9 @@ public final class JaliDBContinuousStressTest {
 
     private static long startTimeMillis;
     private static long stopTimeMillis;
+
     private static volatile long startTimeNanos;
     private static volatile long lastReportNanos;
-
-    private static final AtomicLong lastGrowthTime =
-            new AtomicLong(System.currentTimeMillis());
 
     private JaliDBContinuousStressTest() {
     }
@@ -95,6 +133,7 @@ public final class JaliDBContinuousStressTest {
     public static void main(String[] args) throws Exception {
 
         try {
+
             initializeBenchmark();
 
             workerExecutor = new ThreadPoolExecutor(
@@ -106,7 +145,6 @@ public final class JaliDBContinuousStressTest {
             );
 
             scheduler = Executors.newSingleThreadScheduledExecutor();
-
             growthScheduler = Executors.newSingleThreadScheduledExecutor();
 
             startTimeMillis = System.currentTimeMillis();
@@ -123,7 +161,14 @@ public final class JaliDBContinuousStressTest {
             System.out.println("Initial tables: " + INITIAL_TABLES);
             System.out.println("Maximum tables: " + MAX_TABLES);
             System.out.println("Initial workers: " + DEFAULT_WORKERS);
+            System.out.println(
+                    "Reporting interval: "
+                            + REPORT_INTERVAL_SECONDS + " seconds"
+            );
             System.out.println("Automatic growth: +5 tables every 10 seconds");
+            System.out.println(
+                    "Table selection: lock-free immutable snapshots"
+            );
             System.out.println();
             printHelp();
             System.out.println();
@@ -133,9 +178,14 @@ public final class JaliDBContinuousStressTest {
             runConsole();
 
         } finally {
+
             shutdownBenchmark();
         }
     }
+
+    // ---------------------------------------------------------
+    // INITIALIZATION
+    // ---------------------------------------------------------
 
     private static void initializeBenchmark() throws Exception {
 
@@ -148,26 +198,33 @@ public final class JaliDBContinuousStressTest {
         engine = new JaliDBMainEngine(temporaryDirectory);
         engine.initialize();
 
-        intervalLatenciesByOperation.put(
-                "INSERT",
-                new ConcurrentLinkedQueue<>()
-        );
+        for (String operation : OPERATIONS) {
 
-        intervalLatenciesByOperation.put(
-                "SELECT",
-                new ConcurrentLinkedQueue<>()
-        );
+            intervalLatenciesByOperation.put(
+                    operation,
+                    new ConcurrentLinkedQueue<>()
+            );
 
-        intervalLatenciesByOperation.put(
-                "UPDATE",
-                new ConcurrentLinkedQueue<>()
-        );
+            totalByOperation.put(
+                    operation,
+                    new LongAdder()
+            );
 
-        intervalLatenciesByOperation.put(
-                "JOIN",
-                new ConcurrentLinkedQueue<>()
-        );
-        
+            intervalCompletedByOperation.put(
+                    operation,
+                    new LongAdder()
+            );
+
+            intervalFailedByOperation.put(
+                    operation,
+                    new LongAdder()
+            );
+        }
+
+        for (String stage : STAGES) {
+            stageMetrics.put(stage, new StageMetrics());
+        }
+
         requireSuccess(engine.runQuery(
                 "CREATE DATABASE " + DATABASE
         ));
@@ -186,7 +243,13 @@ public final class JaliDBContinuousStressTest {
             );
         }
 
-        synchronized (tableLock) {
+        /*
+         * Only table creators wait on this lock.
+         *
+         * Workers do not acquire it, so table creation cannot
+         * stall table selection.
+         */
+        synchronized (tableCreationLock) {
 
             while (tables.size() < requestedCount) {
 
@@ -195,7 +258,6 @@ public final class JaliDBContinuousStressTest {
                 }
 
                 int tableNumber = tables.size() + 1;
-
                 String tableName = tableName(tableNumber);
 
                 String sql =
@@ -207,13 +269,26 @@ public final class JaliDBContinuousStressTest {
                         + "SCORE NUMERIC"
                         + ")";
 
+                /*
+                 * Important:
+                 * No worker-selection lock is held during this
+                 * potentially expensive database operation.
+                 */
                 requireSuccess(engine.runQuery(DATABASE, sql));
 
                 tables.add(tableName);
 
+                /*
+                 * Publish a new immutable snapshot.
+                 * Workers immediately see the new table without
+                 * needing to acquire tableCreationLock.
+                 */
+                tableSnapshot = List.copyOf(tables);
+
                 System.out.println(
                         "[TABLES] Created " + tableName
-                                + " (" + tables.size() + "/" + MAX_TABLES + ")"
+                                + " (" + tableSnapshot.size()
+                                + "/" + MAX_TABLES + ")"
                 );
             }
         }
@@ -222,6 +297,10 @@ public final class JaliDBContinuousStressTest {
     private static String tableName(int number) {
         return String.format("BENCH_TABLE_%03d", number);
     }
+
+    // ---------------------------------------------------------
+    // WORKER MANAGEMENT
+    // ---------------------------------------------------------
 
     private static void startWorkers(int count) {
 
@@ -270,6 +349,10 @@ public final class JaliDBContinuousStressTest {
         }
     }
 
+    // ---------------------------------------------------------
+    // OPERATION EXECUTION
+    // ---------------------------------------------------------
+
     private static void performOneOperation() {
 
         String operation = chooseOperation();
@@ -281,7 +364,12 @@ public final class JaliDBContinuousStressTest {
         totalAttempted.incrementAndGet();
         intervalAttempted.increment();
 
-        inFlight.incrementAndGet();
+        int currentInFlight = inFlight.incrementAndGet();
+
+        peakInFlight.accumulateAndGet(
+                currentInFlight,
+                Math::max
+        );
 
         try {
 
@@ -312,10 +400,18 @@ public final class JaliDBContinuousStressTest {
             totalCompleted.incrementAndGet();
             intervalCompleted.increment();
 
+            intervalCompletedByOperation
+                    .get(operation)
+                    .increment();
+
         } catch (Exception exception) {
 
             totalFailed.incrementAndGet();
             intervalFailed.increment();
+
+            intervalFailedByOperation
+                    .get(operation)
+                    .increment();
 
             if (totalFailed.get() <= 20) {
 
@@ -323,28 +419,22 @@ public final class JaliDBContinuousStressTest {
                 System.err.println("[QUERY FAILURE] " + operation);
                 System.err.println("SQL: " + currentSql.get());
                 System.err.println("Error: " + exception.getMessage());
-                System.err.println();
-
                 exception.printStackTrace(System.err);
+                System.err.println();
             }
 
         } finally {
 
             long elapsed = System.nanoTime() - started;
 
-            ConcurrentLinkedQueue<Long> operationLatencies =
-                    intervalLatenciesByOperation.get(operation);
+            recordStage("TOTAL_OPERATION", elapsed);
 
-            if (operationLatencies != null) {
-                operationLatencies.add(elapsed);
-            }
+            intervalLatenciesByOperation
+                    .get(operation)
+                    .add(elapsed);
 
             totalByOperation
-                    .computeIfAbsent(operation, key -> new LongAdder())
-                    .increment();
-
-            intervalByOperation
-                    .computeIfAbsent(operation, key -> new LongAdder())
+                    .get(operation)
                     .increment();
 
             currentSql.remove();
@@ -372,9 +462,38 @@ public final class JaliDBContinuousStressTest {
         return "JOIN";
     }
 
+    // ---------------------------------------------------------
+    // TABLE-SELECTION METRICS
+    // ---------------------------------------------------------
+
+    private static void recordTableSelection(long started) {
+
+        recordStage(
+                "TABLE_SELECTION",
+                System.nanoTime() - started
+        );
+
+        /*
+         * Table selection no longer acquires a shared lock.
+         * This zero sample makes that explicit in the reports.
+         */
+        recordStage(
+                "TABLE_SELECTION_LOCK_WAIT",
+                0L
+        );
+    }
+
+    // ---------------------------------------------------------
+    // INSERT
+    // ---------------------------------------------------------
+
     private static void performInsert() throws Exception {
 
+        long stageStarted = System.nanoTime();
+
         String table = chooseTable();
+
+        recordTableSelection(stageStarted);
 
         ThreadLocalRandom random = ThreadLocalRandom.current();
 
@@ -383,6 +502,8 @@ public final class JaliDBContinuousStressTest {
 
         String category = randomCategory();
         String payload = randomPayload();
+
+        stageStarted = System.nanoTime();
 
         String sql =
                 "INSERT INTO " + table
@@ -394,44 +515,32 @@ public final class JaliDBContinuousStressTest {
                 + score
                 + ")";
 
+        recordStage(
+                "SQL_BUILD",
+                System.nanoTime() - stageStarted
+        );
+
         executeSql("INSERT", sql);
     }
 
-    private static void executeSql(
-            String operation,
-            String sql
-    ) throws Exception {
+    // ---------------------------------------------------------
+    // SELECT
+    // ---------------------------------------------------------
 
-        currentSql.set(sql);
-
-        InstructionExecutionResult result =
-                engine.runQuery(DATABASE, sql);
-
-        if (result == null) {
-            throw new IllegalStateException(
-                    operation + " returned a null execution result."
-            );
-        }
-
-        if (!result.isSuccessful()) {
-
-            throw new IllegalStateException(
-                    operation + " failed: "
-                            + (result.getMessage() == null
-                            ? "Unknown execution error."
-                            : result.getMessage())
-            );
-        }
-    }
-    
     private static void performSelect() throws Exception {
 
+        long stageStarted = System.nanoTime();
+
         String table = chooseTable();
+
+        recordTableSelection(stageStarted);
 
         ThreadLocalRandom random = ThreadLocalRandom.current();
 
         int minimumValue = random.nextInt(1, 80);
         int minimumScore = random.nextInt(1, 800);
+
+        stageStarted = System.nanoTime();
 
         String sql =
                 "SELECT ID, VALUE_NUM, CATEGORY, SCORE FROM "
@@ -440,35 +549,65 @@ public final class JaliDBContinuousStressTest {
                 + " AND SCORE >= " + minimumScore
                 + " ORDER BY SCORE DESC";
 
+        recordStage(
+                "SQL_BUILD",
+                System.nanoTime() - stageStarted
+        );
+
         executeSql("SELECT", sql);
     }
 
+    // ---------------------------------------------------------
+    // UPDATE
+    // ---------------------------------------------------------
+
     private static void performUpdate() throws Exception {
 
+        long stageStarted = System.nanoTime();
+
         String table = chooseTable();
+
+        recordTableSelection(stageStarted);
 
         ThreadLocalRandom random = ThreadLocalRandom.current();
 
         int value = random.nextInt(1, 101);
         int newScore = random.nextInt(1, 1001);
 
+        stageStarted = System.nanoTime();
+
         String sql =
                 "UPDATE " + table
                 + " SET SCORE = " + newScore
                 + " WHERE VALUE_NUM = " + value;
 
+        recordStage(
+                "SQL_BUILD",
+                System.nanoTime() - stageStarted
+        );
+
         executeSql("UPDATE", sql);
     }
 
+    // ---------------------------------------------------------
+    // JOIN
+    // ---------------------------------------------------------
+
     private static void performJoin() throws Exception {
 
+        long stageStarted = System.nanoTime();
+
         List<String> selectedTables = chooseDistinctTables(3);
+
+        recordTableSelection(stageStarted);
 
         String first = selectedTables.get(0);
         String second = selectedTables.get(1);
         String third = selectedTables.get(2);
 
         int value = ThreadLocalRandom.current().nextInt(1, 101);
+
+        stageStarted = System.nanoTime();
 
         String sql =
                 "SELECT A.ID, B.ID, C.ID "
@@ -480,65 +619,145 @@ public final class JaliDBContinuousStressTest {
                 + "WHERE A.VALUE_NUM = " + value
                 + " ORDER BY A.ID";
 
+        recordStage(
+                "SQL_BUILD",
+                System.nanoTime() - stageStarted
+        );
+
         executeSql("JOIN", sql);
     }
 
-    private static String chooseTable() {
+    // ---------------------------------------------------------
+    // SQL EXECUTION
+    // ---------------------------------------------------------
 
-        synchronized (tableLock) {
+    private static void executeSql(
+            String operation,
+            String sql
+    ) throws Exception {
 
-            if (tables.isEmpty()) {
+        currentSql.set(sql);
+
+        long started = System.nanoTime();
+
+        try {
+
+            InstructionExecutionResult result =
+                    engine.runQuery(DATABASE, sql);
+
+            if (result == null) {
                 throw new IllegalStateException(
-                        "No benchmark tables are available."
+                        operation + " returned a null execution result."
                 );
             }
 
-            int count = tables.size();
+            if (!result.isSuccessful()) {
 
-            int hotTableCount = Math.max(
-                    1,
-                    (int) Math.ceil(count * 0.10)
-            );
-
-            int selectedIndex;
-
-            // 70% of operations target the hottest 10% of tables.
-            if (ThreadLocalRandom.current().nextInt(100) < 70) {
-                selectedIndex =
-                        ThreadLocalRandom.current().nextInt(hotTableCount);
-            } else {
-                selectedIndex =
-                        ThreadLocalRandom.current().nextInt(count);
+                throw new IllegalStateException(
+                        operation + " failed: "
+                                + (result.getMessage() == null
+                                ? "Unknown execution error."
+                                : result.getMessage())
+                );
             }
 
-            return tables.get(selectedIndex);
+        } finally {
+
+            recordStage(
+                    "ENGINE_RUN_QUERY",
+                    System.nanoTime() - started
+            );
         }
+    }
+
+    // ---------------------------------------------------------
+    // TABLE SELECTION
+    // ---------------------------------------------------------
+
+    private static String chooseTable() {
+
+        /*
+         * One volatile read obtains a consistent immutable snapshot.
+         * No synchronization is required here.
+         */
+        List<String> availableTables = tableSnapshot;
+
+        return chooseTable(availableTables);
+    }
+
+    private static String chooseTable(List<String> availableTables) {
+
+        if (availableTables.isEmpty()) {
+            throw new IllegalStateException(
+                    "No benchmark tables are available."
+            );
+        }
+
+        int count = availableTables.size();
+
+        int hotTableCount = Math.max(
+                1,
+                (int) Math.ceil(count * 0.10)
+        );
+
+        int selectedIndex;
+
+        // 70% of operations target the hottest 10% of tables.
+        if (ThreadLocalRandom.current().nextInt(100) < 70) {
+
+            selectedIndex =
+                    ThreadLocalRandom.current().nextInt(hotTableCount);
+
+        } else {
+
+            selectedIndex =
+                    ThreadLocalRandom.current().nextInt(count);
+        }
+
+        String selectedTable = availableTables.get(selectedIndex);
+
+        tableSelectionCounts
+                .computeIfAbsent(
+                        selectedTable,
+                        key -> new LongAdder()
+                )
+                .increment();
+
+        return selectedTable;
     }
 
     private static List<String> chooseDistinctTables(int required) {
 
-        synchronized (tableLock) {
+        /*
+         * Capture one snapshot for the entire JOIN selection.
+         * This ensures all three tables are selected from the
+         * same published table set.
+         */
+        List<String> availableTables = tableSnapshot;
 
-            if (tables.size() < required) {
-                throw new IllegalStateException(
-                        "Not enough tables for JOIN workload."
-                );
-            }
-
-            List<String> result = new ArrayList<>(required);
-
-            while (result.size() < required) {
-
-                String candidate = chooseTable();
-
-                if (!result.contains(candidate)) {
-                    result.add(candidate);
-                }
-            }
-
-            return result;
+        if (availableTables.size() < required) {
+            throw new IllegalStateException(
+                    "Not enough tables for JOIN workload."
+            );
         }
+
+        List<String> result = new ArrayList<>(required);
+
+        while (result.size() < required) {
+
+            String candidate = chooseTable(availableTables);
+
+            if (!result.contains(candidate)) {
+                result.add(candidate);
+            }
+        }
+
+        return result;
     }
+
+    // ---------------------------------------------------------
+    // RANDOM DATA
+    // ---------------------------------------------------------
 
     private static String randomCategory() {
 
@@ -565,24 +784,131 @@ public final class JaliDBContinuousStressTest {
         return "PAYLOAD_" + value;
     }
 
+    // ---------------------------------------------------------
+    // STAGE METRICS
+    // ---------------------------------------------------------
+
+    private static void recordStage(
+            String stage,
+            long elapsedNanos
+    ) {
+
+        StageMetrics metrics = stageMetrics.get(stage);
+
+        if (metrics != null) {
+            metrics.record(elapsedNanos);
+        }
+    }
+
+    private static void printStageReports() {
+
+        System.out.println();
+        System.out.println("STAGE TIMINGS (CURRENT 5-SECOND WINDOW)");
+        System.out.println(
+                "Stage                  Samples       Avg ms       p50 ms"
+                        + "       p95 ms       p99 ms       Max ms"
+        );
+
+        for (String stage : STAGES) {
+
+            StageMetrics metrics = stageMetrics.get(stage);
+
+            List<Long> samples = metrics.drainIntervalSamples();
+
+            if (samples.isEmpty()) {
+
+                System.out.printf(
+                        "%-22s %7d %12s %12s %12s %12s %12s%n",
+                        stage,
+                        0,
+                        "-",
+                        "-",
+                        "-",
+                        "-",
+                        "-"
+                );
+
+                continue;
+            }
+
+            samples.sort(Long::compareTo);
+
+            long total = 0;
+            long maximum = 0;
+
+            for (long sample : samples) {
+                total += sample;
+                maximum = Math.max(maximum, sample);
+            }
+
+            long average = total / samples.size();
+
+            System.out.printf(
+                    "%-22s %7d %12.2f %12.2f %12.2f %12.2f %12.2f%n",
+                    stage,
+                    samples.size(),
+                    nanosToMillis(average),
+                    nanosToMillis(percentile(samples, 50)),
+                    nanosToMillis(percentile(samples, 95)),
+                    nanosToMillis(percentile(samples, 99)),
+                    nanosToMillis(maximum)
+            );
+        }
+
+        System.out.println();
+        System.out.println("CUMULATIVE STAGE TIMINGS");
+
+        System.out.println(
+                "Stage                  Samples       Avg ms       Max ms"
+        );
+
+        for (String stage : STAGES) {
+
+            StageMetrics metrics = stageMetrics.get(stage);
+
+            long count = metrics.totalCount.sum();
+
+            if (count == 0) {
+
+                System.out.printf(
+                        "%-22s %7d %12s %12s%n",
+                        stage,
+                        0,
+                        "-",
+                        "-"
+                );
+
+                continue;
+            }
+
+            double average =
+                    metrics.totalNanos.sum() / (double) count;
+
+            System.out.printf(
+                    "%-22s %7d %12.2f %12.2f%n",
+                    stage,
+                    count,
+                    nanosToMillis((long) average),
+                    nanosToMillis(metrics.maximumNanos.get())
+            );
+        }
+    }
+
+    // ---------------------------------------------------------
+    // REPORTING SCHEDULER
+    // ---------------------------------------------------------
+
     private static void startReporting() {
 
         lastReportNanos = System.nanoTime();
 
-        /*
-         * Fixed delay prevents the scheduler from producing
-         * multiple catch-up reports after a delayed execution.
-         */
         scheduler.scheduleWithFixedDelay(
-                JaliDBContinuousStressTest::printSecondReport,
-                1,
-                1,
+                JaliDBContinuousStressTest::printIntervalReport,
+                REPORT_INTERVAL_SECONDS,
+                REPORT_INTERVAL_SECONDS,
                 TimeUnit.SECONDS
         );
 
-        /*
-         * Table growth remains independent of reporting.
-         */
         growthScheduler.scheduleWithFixedDelay(
                 JaliDBContinuousStressTest::growTablesAutomatically,
                 TABLE_GROWTH_INTERVAL_SECONDS,
@@ -599,11 +925,7 @@ public final class JaliDBContinuousStressTest {
 
         try {
 
-            int currentCount;
-
-            synchronized (tableLock) {
-                currentCount = tables.size();
-            }
+            int currentCount = tableSnapshot.size();
 
             if (!running || currentCount >= MAX_TABLES) {
                 return;
@@ -616,8 +938,6 @@ public final class JaliDBContinuousStressTest {
 
             createTables(newCount);
 
-            lastGrowthTime.set(System.currentTimeMillis());
-
         } catch (Exception exception) {
 
             if (running) {
@@ -629,7 +949,11 @@ public final class JaliDBContinuousStressTest {
         }
     }
 
-    private static void printSecondReport() {
+    // ---------------------------------------------------------
+    // INTERVAL REPORT
+    // ---------------------------------------------------------
+
+    private static void printIntervalReport() {
 
         long reportTimeNanos = System.nanoTime();
 
@@ -641,99 +965,23 @@ public final class JaliDBContinuousStressTest {
                         / 1_000_000_000.0;
 
         if (intervalSeconds <= 0) {
-            intervalSeconds = 1.0;
+            intervalSeconds = REPORT_INTERVAL_SECONDS;
         }
 
-        /*
-         * Started operations and finished operations are
-         * deliberately reported separately.
-         */
         long started = intervalAttempted.sumThenReset();
         long completed = intervalCompleted.sumThenReset();
         long failed = intervalFailed.sumThenReset();
 
         long finished = completed + failed;
 
-        /*
-         * Calculate actual throughput using the measured
-         * reporting interval, not an assumed one second.
-         */
-        long completedOpsPerSecond = Math.round(
-                completed / intervalSeconds
-        );
+        double throughput = completed / intervalSeconds;
 
         peakOpsPerSecond.accumulateAndGet(
-                completedOpsPerSecond,
+                Math.round(throughput),
                 Math::max
         );
 
-        /*
-        * Collect and calculate latency independently for
-        * INSERT, SELECT, UPDATE and JOIN.
-        */
-       Map<String, String> latencyReports = new ConcurrentHashMap<>();
-
-       for (String operation : List.of(
-               "INSERT", "SELECT", "UPDATE", "JOIN"
-       )) {
-
-           ConcurrentLinkedQueue<Long> operationQueue =
-                   intervalLatenciesByOperation.get(operation);
-
-           List<Long> latencies = new ArrayList<>();
-
-           Long latency;
-
-           if (operationQueue != null) {
-               while ((latency = operationQueue.poll()) != null) {
-                   latencies.add(latency);
-               }
-           }
-
-           if (latencies.isEmpty()) {
-               latencyReports.put(
-                       operation,
-                       "no completed samples"
-               );
-
-               continue;
-           }
-
-           latencies.sort(Long::compareTo);
-
-           long totalLatency = 0;
-           long maximumLatency = 0;
-
-           for (long value : latencies) {
-               totalLatency += value;
-               maximumLatency = Math.max(maximumLatency, value);
-           }
-
-           long averageLatency = totalLatency / latencies.size();
-
-           long p50 = percentile(latencies, 50);
-           long p95 = percentile(latencies, 95);
-           long p99 = percentile(latencies, 99);
-
-           latencyReports.put(
-                   operation,
-                   String.format(
-                           "n=%d | avg=%.2f ms | p50=%.2f ms | p95=%.2f ms | p99=%.2f ms | max=%.2f ms",
-                           latencies.size(),
-                           nanosToMillis(averageLatency),
-                           nanosToMillis(p50),
-                           nanosToMillis(p95),
-                           nanosToMillis(p99),
-                           nanosToMillis(maximumLatency)
-                   )
-           );
-       }
-
-        int tableCount;
-
-        synchronized (tableLock) {
-            tableCount = tables.size();
-        }
+        int tableCount = tableSnapshot.size();
 
         long elapsedSeconds = Math.max(
                 1,
@@ -741,92 +989,181 @@ public final class JaliDBContinuousStressTest {
                         / 1_000_000_000L
         );
 
-        double intervalFailureRate = finished == 0
+        double failureRate = finished == 0
                 ? 0.0
                 : failed * 100.0 / finished;
 
         System.out.println();
-
         System.out.println(
-                "-------------------- LIVE REPORT --------------------"
+                "=============================================================="
+        );
+        System.out.println(
+                "                 JALIDB PERFORMANCE REPORT"
+        );
+        System.out.println(
+                "=============================================================="
         );
 
         System.out.printf(
-                "Elapsed: %ds | Interval: %.2fs | Tables: %d/%d | Workers: %d | In-flight: %d%n",
+                "Elapsed: %ds | Window: %.2fs | Tables: %d/%d%n",
                 elapsedSeconds,
                 intervalSeconds,
                 tableCount,
-                MAX_TABLES,
-                targetWorkers.get(),
-                inFlight.get()
+                MAX_TABLES
         );
 
         System.out.printf(
-                "Started: %d | Completed: %d | Failed: %d | Finished: %d | Interval failures: %.2f%%%n",
+                "Workers: %d | Launched: %d | In-flight: %d | Peak in-flight: %d%n",
+                targetWorkers.get(),
+                launchedWorkers.get(),
+                inFlight.get(),
+                peakInFlight.get()
+        );
+
+        System.out.printf(
+                "Started: %d | Completed: %d | Failed: %d | Failure rate: %.2f%%%n",
                 started,
                 completed,
                 failed,
-                finished,
-                intervalFailureRate
+                failureRate
         );
 
         System.out.printf(
-                "Throughput: %.2f completed ops/sec | Peak: %d ops/sec%n",
-                completed / intervalSeconds,
+                "Window throughput: %.2f ops/sec | Peak window: %d ops/sec%n",
+                throughput,
                 peakOpsPerSecond.get()
         );
 
-        System.out.println("Latency by operation:");
+        printOperationReports();
 
-        for (String operation : List.of(
-                "INSERT", "SELECT", "UPDATE", "JOIN"
-        )) {
+        printStageReports();
 
-            System.out.println(
-                    "  " + operation + ": "
-                            + latencyReports.get(operation)
-            );
-        }
-
-        System.out.printf(
-                "Lifetime: started %d | completed %d | failed %d | in-flight %d%n",
-                totalAttempted.get(),
-                totalCompleted.get(),
-                totalFailed.get(),
-                inFlight.get()
-        );
-
-        System.out.print("Finished operations by type: ");
-
-        boolean first = true;
-
-        for (String operation : List.of(
-                "INSERT", "SELECT", "UPDATE", "JOIN"
-        )) {
-
-            LongAdder counter = intervalByOperation.get(operation);
-
-            long count = counter == null
-                    ? 0
-                    : counter.sumThenReset();
-
-            if (!first) {
-                System.out.print(" | ");
-            }
-
-            System.out.print(operation + "=" + count);
-
-            first = false;
-        }
-
-        System.out.println();
+        printHotTableReport();
 
         System.out.println(
-                "-----------------------------------------------------"
+                "Lifetime totals: attempted=" + totalAttempted.get()
+                        + " | completed=" + totalCompleted.get()
+                        + " | failed=" + totalFailed.get()
+                        + " | in-flight=" + inFlight.get()
+        );
+
+        System.out.println(
+                "=============================================================="
         );
     }
 
-    private static long percentile(List<Long> sorted, int percentile) {
+    private static void printOperationReports() {
+
+        System.out.println();
+        System.out.println("OPERATION LATENCY (CURRENT WINDOW)");
+
+        for (String operation : OPERATIONS) {
+
+            ConcurrentLinkedQueue<Long> queue =
+                    intervalLatenciesByOperation.get(operation);
+
+            List<Long> samples = new ArrayList<>();
+
+            Long value;
+
+            while ((value = queue.poll()) != null) {
+                samples.add(value);
+            }
+
+            long completed =
+                    intervalCompletedByOperation
+                            .get(operation)
+                            .sumThenReset();
+
+            long failed =
+                    intervalFailedByOperation
+                            .get(operation)
+                            .sumThenReset();
+
+            if (samples.isEmpty()) {
+
+                System.out.printf(
+                        "%-8s completed=%d failed=%d | no latency samples%n",
+                        operation,
+                        completed,
+                        failed
+                );
+
+                continue;
+            }
+
+            samples.sort(Long::compareTo);
+
+            long total = 0;
+            long maximum = 0;
+
+            for (long sample : samples) {
+                total += sample;
+                maximum = Math.max(maximum, sample);
+            }
+
+            long average = total / samples.size();
+
+            System.out.printf(
+                    "%-8s completed=%d failed=%d | n=%d"
+                            + " | avg=%.2f ms | p50=%.2f ms"
+                            + " | p95=%.2f ms | p99=%.2f ms"
+                            + " | max=%.2f ms%n",
+                    operation,
+                    completed,
+                    failed,
+                    samples.size(),
+                    nanosToMillis(average),
+                    nanosToMillis(percentile(samples, 50)),
+                    nanosToMillis(percentile(samples, 95)),
+                    nanosToMillis(percentile(samples, 99)),
+                    nanosToMillis(maximum)
+            );
+        }
+    }
+
+    private static void printHotTableReport() {
+
+        List<Map.Entry<String, LongAdder>> entries =
+                new ArrayList<>(tableSelectionCounts.entrySet());
+
+        entries.sort(
+                Comparator.comparingLong(
+                        (Map.Entry<String, LongAdder> entry) ->
+                                entry.getValue().sum()
+                ).reversed()
+        );
+
+        System.out.println();
+        System.out.println("MOST SELECTED TABLES (LIFETIME)");
+
+        if (entries.isEmpty()) {
+            System.out.println("No table selections recorded.");
+            return;
+        }
+
+        int limit = Math.min(10, entries.size());
+
+        for (int i = 0; i < limit; i++) {
+
+            Map.Entry<String, LongAdder> entry = entries.get(i);
+
+            System.out.printf(
+                    "  %-22s %d selections%n",
+                    entry.getKey(),
+                    entry.getValue().sum()
+            );
+        }
+    }
+
+    // ---------------------------------------------------------
+    // STATISTICS
+    // ---------------------------------------------------------
+
+    private static long percentile(
+            List<Long> sorted,
+            int percentile
+    ) {
 
         if (sorted.isEmpty()) {
             return 0;
@@ -836,7 +1173,10 @@ public final class JaliDBContinuousStressTest {
                 (percentile / 100.0) * sorted.size()
         ) - 1;
 
-        index = Math.max(0, Math.min(index, sorted.size() - 1));
+        index = Math.max(
+                0,
+                Math.min(index, sorted.size() - 1)
+        );
 
         return sorted.get(index);
     }
@@ -844,6 +1184,47 @@ public final class JaliDBContinuousStressTest {
     private static double nanosToMillis(long nanos) {
         return nanos / 1_000_000.0;
     }
+
+    private static final class StageMetrics {
+
+        private final ConcurrentLinkedQueue<Long> intervalSamples =
+                new ConcurrentLinkedQueue<>();
+
+        private final LongAdder totalCount = new LongAdder();
+        private final LongAdder totalNanos = new LongAdder();
+
+        private final AtomicLong maximumNanos = new AtomicLong();
+
+        private void record(long elapsedNanos) {
+
+            intervalSamples.add(elapsedNanos);
+
+            totalCount.increment();
+            totalNanos.add(elapsedNanos);
+
+            maximumNanos.accumulateAndGet(
+                    elapsedNanos,
+                    Math::max
+            );
+        }
+
+        private List<Long> drainIntervalSamples() {
+
+            List<Long> samples = new ArrayList<>();
+
+            Long value;
+
+            while ((value = intervalSamples.poll()) != null) {
+                samples.add(value);
+            }
+
+            return samples;
+        }
+    }
+
+    // ---------------------------------------------------------
+    // CONSOLE
+    // ---------------------------------------------------------
 
     private static void runConsole() {
 
@@ -904,10 +1285,13 @@ public final class JaliDBContinuousStressTest {
                         break;
 
                     case "shutdown":
+
                         running = false;
+
                         System.out.println(
                                 "Shutdown requested. Finishing active operations..."
                         );
+
                         return;
 
                     default:
@@ -927,17 +1311,15 @@ public final class JaliDBContinuousStressTest {
 
     private static void printStatus() {
 
-        int tableCount;
-
-        synchronized (tableLock) {
-            tableCount = tables.size();
-        }
+        int tableCount = tableSnapshot.size();
 
         System.out.println();
         System.out.println("JALIDB STRESS STATUS");
         System.out.println("Workers: " + targetWorkers.get());
+        System.out.println("Launched workers: " + launchedWorkers.get());
         System.out.println("Tables: " + tableCount + "/" + MAX_TABLES);
         System.out.println("In-flight: " + inFlight.get());
+        System.out.println("Peak in-flight: " + peakInFlight.get());
         System.out.println("Attempted: " + totalAttempted.get());
         System.out.println("Completed: " + totalCompleted.get());
         System.out.println("Failed: " + totalFailed.get());
@@ -955,13 +1337,14 @@ public final class JaliDBContinuousStressTest {
         System.out.println("  shutdown     - Stop workload and print final report");
     }
 
+    // ---------------------------------------------------------
+    // SHUTDOWN
+    // ---------------------------------------------------------
+
     private static void shutdownBenchmark() {
 
-        // First prevent all workers and growth tasks from
-        // scheduling additional operations.
         running = false;
 
-        // Stop reporting and table growth independently.
         if (scheduler != null) {
             scheduler.shutdown();
         }
@@ -999,13 +1382,10 @@ public final class JaliDBContinuousStressTest {
             reportingStopped = false;
         }
 
-        // Do not shut down the database while a table-growth
-        // task might still be using it.
         if (!growthStopped && growthScheduler != null) {
             growthScheduler.shutdownNow();
         }
 
-        // Let existing worker queries finish.
         boolean workersStopped = true;
 
         if (workerExecutor != null) {
@@ -1040,7 +1420,6 @@ public final class JaliDBContinuousStressTest {
             }
         }
 
-        // Record the end time after the workload has drained.
         stopTimeMillis = System.currentTimeMillis();
 
         boolean engineStopped = false;
@@ -1111,6 +1490,10 @@ public final class JaliDBContinuousStressTest {
         }
     }
 
+    // ---------------------------------------------------------
+    // FINAL REPORT
+    // ---------------------------------------------------------
+
     private static void printFinalReport() {
 
         long elapsedMillis = Math.max(
@@ -1141,7 +1524,7 @@ public final class JaliDBContinuousStressTest {
         );
 
         System.out.println(
-                "Peak measured one-second throughput: "
+                "Peak measured window throughput: "
                         + peakOpsPerSecond.get() + " ops/sec"
         );
 
@@ -1150,34 +1533,36 @@ public final class JaliDBContinuousStressTest {
                 attempted == 0 ? 0.0 : failed * 100.0 / attempted
         );
 
-        System.out.println("Operations by type:");
+        System.out.println();
+        System.out.println("OPERATIONS BY TYPE");
 
-        for (String operation : List.of(
-                "INSERT", "SELECT", "UPDATE", "JOIN"
-        )) {
+        for (String operation : OPERATIONS) {
 
             LongAdder counter = totalByOperation.get(operation);
 
             long count = counter == null ? 0 : counter.sum();
 
             System.out.printf(
-                    "  %-8s %d%n",
+                    "  %-8s %d attempts%n",
                     operation,
                     count
             );
         }
 
-        int tableCount;
-
-        synchronized (tableLock) {
-            tableCount = tables.size();
-        }
-
-        System.out.println("Final table count: " + tableCount);
+        System.out.println();
+        System.out.println("Final table count: " + tableSnapshot.size());
         System.out.println("Operations still in flight: " + inFlight.get());
+        System.out.println("Peak concurrent operations: " + peakInFlight.get());
+
+        printStageReports();
+        printHotTableReport();
 
         System.out.println("==================================================");
     }
+
+    // ---------------------------------------------------------
+    // HELPERS
+    // ---------------------------------------------------------
 
     private static void requireSuccess(
             InstructionExecutionResult result
