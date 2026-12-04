@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101722">
+  <meta name="description" content="JaliVC project artifact history, immutable versions, source inspection and activation.">
+  <title>JaliVC · Jali</title>
+  <link rel="stylesheet" href="/assets/css/jalivc.css">
+  <script src="/assets/js/jalivc.js" defer></script>
+</head>
+<body data-page="jalivc">
+  <a class="skip-link" href="#mainContent" data-i18n="skipToContent">Skip to content</a>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">J</div>
+        <div class="brand-copy">
+          <span class="brand-name">Jali</span>
+          <span class="brand-subtitle" data-i18n="ecosystem">Web Ecosystem</span>
+        </div>
+      </div>
+
+      <div class="sidebar-section-label" data-i18n="workspace">WORKSPACE</div>
+      <nav class="primary-navigation" aria-label="Workspace">
+        <a class="navigation-item" href="/projects">
+          <span class="navigation-icon" aria-hidden="true">▦</span>
+          <span data-i18n="projectManager">Project Manager</span>
+        </a>
+        <a class="navigation-item" href="/database">
+          <span class="navigation-icon" aria-hidden="true">▤</span>
+          <span data-i18n="databaseExplorer">Database Explorer</span>
+        </a>
+        <a class="navigation-item is-active" href="/vc" aria-current="page">
+          <span class="navigation-icon" aria-hidden="true">⑂</span>
+          <span data-i18n="versionControl">JaliVC</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-divider"></div>
+      <div class="sidebar-note">
+        <span class="sidebar-note-indicator" aria-hidden="true"></span>
+        <div>
+          <strong data-i18n="immutableHistory">Immutable artifact history</strong>
+          <p data-i18n="filesystemSourceOfTruth">Version files are stored in the project filesystem.</p>
+        </div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <span class="sidebar-version">Jali Web Ecosystem · 1.0</span>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-leading">
+          <button class="icon-button mobile-menu-button" id="menuButton" type="button"
+                  aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">
+            <span aria-hidden="true">☰</span>
+          </button>
+          <div class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/projects" data-i18n="workspace">Workspace</a>
+            <span class="breadcrumb-separator" aria-hidden="true">/</span>
+            <strong data-i18n="versionControl">JaliVC</strong>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="access-badge">
+            <span class="access-badge-dot" aria-hidden="true"></span>
+            <span data-i18n="projectScopedVersionControl">Project-scoped version control</span>
+          </span>
+          <button class="language-button" id="languageToggle" type="button" lang="fa"
+                  aria-label="Switch language to Persian">فارسی</button>
+        </div>
+      </header>
+
+      <main class="main-content" id="mainContent">
+        <section class="page-heading" aria-labelledby="pageTitle">
+          <div>
+            <div class="eyebrow" data-i18n="artifactManagement">ARTIFACT MANAGEMENT</div>
+            <h1 id="pageTitle" data-i18n="versionControl">JaliVC</h1>
+            <p class="page-description" data-i18n="pageDescription">
+              Browse project artifacts, inspect immutable versions, review dependencies and activate a selected Stage version.
+            </p>
+          </div>
+          <div class="heading-actions">
+            <button class="button button-secondary" id="refreshButton" type="button">
+              <span class="button-icon" aria-hidden="true">↻</span>
+              <span data-i18n="refresh">Refresh</span>
+            </button>
+            <button class="button button-primary" id="openCommitDialog" type="button" disabled>
+              <span class="button-icon" aria-hidden="true">＋</span>
+              <span data-i18n="newCommit">New commit</span>
+            </button>
+          </div>
+        </section>
+
+        <div class="status-banner" id="statusBanner" role="status" aria-live="polite" hidden>
+          <span class="status-banner-icon" aria-hidden="true">ⓘ</span>
+          <span id="statusMessage"></span>
+          <button class="status-dismiss" id="dismissStatus" type="button" aria-label="Dismiss message">×</button>
+        </div>
+
+        <section class="vc-toolbar" aria-label="Project and artifact filters">
+          <div class="form-field toolbar-field project-field">
+            <label for="projectSelect" data-i18n="project">Project</label>
+            <select id="projectSelect" autocomplete="off">
+              <option value="" data-i18n="loadingProjects">Loading projects…</option>
+            </select>
+          </div>
+          <div class="form-field toolbar-field">
+            <label for="artifactKindFilter" data-i18n="artifactType">Artifact type</label>
+            <select id="artifactKindFilter">
+              <option value="all" data-i18n="allTypes">All types</option>
+              <option value="page" data-i18n="pages">Pages</option>
+              <option value="component" data-i18n="components">Components</option>
+              <option value="table" data-i18n="tables">Tables</option>
+              <option value="procedure" data-i18n="procedures">Procedures</option>
+              <option value="view" data-i18n="views">Views</option>
+              <option value="ws.easy" data-i18n="easyWebServices">Easy Web Services</option>
+              <option value="ws.java" data-i18n="javaModules">Java Modules</option>
+            </select>
+          </div>
+          <label class="search-field artifact-search" for="artifactSearch">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input id="artifactSearch" type="search" autocomplete="off"
+                   placeholder="Search artifacts…" data-i18n-placeholder="searchArtifacts"
+                   aria-label="Search artifacts" disabled>
+          </label>
+          <span class="count-pill" id="artifactCount" aria-live="polite">0</span>
+        </section>
+
+        <section class="vc-summary-grid" aria-label="Version control summary">
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="artifacts">Artifacts</span>
+            <strong class="summary-value" id="artifactTotal">—</strong>
+            <span class="summary-caption" data-i18n="inSelectedProject">In selected project</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="versions">Versions</span>
+            <strong class="summary-value" id="versionTotal">—</strong>
+            <span class="summary-caption" data-i18n="selectedArtifactHistory">Selected artifact history</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="activeVersion">Active version</span>
+            <strong class="summary-value summary-value-code" id="activeVersionValue">—</strong>
+            <span class="summary-caption" data-i18n="stagePointer">Stage ACTIVE pointer</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="dependencies">Dependencies</span>
+            <strong class="summary-value" id="dependencyStatusValue">—</strong>
+            <span class="summary-caption" data-i18n="dependencyHealth">Current dependency health</span>
+          </article>
+        </section>
+
+        <section class="vc-workspace" aria-label="Version control workspace">
+          <aside class="vc-panel artifact-panel" aria-labelledby="artifactPanelTitle">
+            <div class="panel-heading">
+              <div>
+                <h2 id="artifactPanelTitle" data-i18n="projectArtifacts">Project artifacts</h2>
+                <p data-i18n="artifactRepository">Artifact repository</p>
+              </div>
+              <span class="count-pill" id="artifactPanelCount">0</span>
+            </div>
+            <div class="artifact-list" id="artifactList" role="listbox" aria-label="Project artifacts" aria-live="polite">
+              <div class="empty-state compact-empty" id="artifactEmptyState">
+                <span class="empty-state-icon" aria-hidden="true">◇</span>
+                <strong data-i18n="noArtifacts">No artifacts loaded</strong>
+                <p data-i18n="selectProjectToBrowseArtifacts">Select a project to browse its artifacts.</p>
+              </div>
+            </div>
+          </aside>
+
+          <section class="vc-panel history-panel" aria-labelledby="historyPanelTitle">
+            <div class="panel-heading">
+              <div>
+                <h2 id="historyPanelTitle" data-i18n="versionHistory">Version history</h2>
+                <p id="selectedArtifactSubtitle" data-i18n="selectArtifact">Select an artifact</p>
+              </div>
+              <span class="count-pill" id="versionCount">0</span>
+            </div>
+            <div class="version-list" id="versionList" role="listbox" aria-label="Artifact versions" aria-live="polite">
+              <div class="empty-state compact-empty" id="versionEmptyState">
+                <span class="empty-state-icon" aria-hidden="true">◷</span>
+                <strong data-i18n="noVersionSelected">No version selected</strong>
+                <p data-i18n="selectArtifactForHistory">Select an artifact to view its immutable version history.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="vc-panel inspector-panel" aria-labelledby="inspectorPanelTitle">
+            <div class="panel-heading">
+              <div>
+                <h2 id="inspectorPanelTitle" data-i18n="versionInspector">Version inspector</h2>
+                <p data-i18n="sourceAndMetadata">Source files and metadata</p>
+              </div>
+              <span class="status-chip" id="selectedVersionStatus" hidden>—</span>
+            </div>
+
+            <div class="inspector-empty" id="inspectorEmptyState">
+              <span class="empty-state-icon" aria-hidden="true">⌕</span>
+              <strong data-i18n="nothingSelected">Nothing selected</strong>
+              <p data-i18n="selectVersionToInspect">Choose a version to inspect its metadata and files.</p>
+            </div>
+
+            <div class="version-inspector" id="versionInspector" hidden>
+              <div class="version-heading">
+                <div>
+                  <span class="eyebrow" data-i18n="selectedVersion">SELECTED VERSION</span>
+                  <h3 id="inspectorVersion">—</h3>
+                </div>
+                <button class="button button-secondary button-small" id="activateVersionButton" type="button" disabled>
+                  <span data-i18n="activateStageVersion">Activate in Stage</span>
+                </button>
+              </div>
+
+              <dl class="version-metadata">
+                <div>
+                  <dt data-i18n="author">Author</dt>
+                  <dd id="inspectorAuthor">—</dd>
+                </div>
+                <div>
+                  <dt data-i18n="created">Created</dt>
+                  <dd id="inspectorCreated">—</dd>
+                </div>
+                <div>
+                  <dt data-i18n="commitMessage">Commit message</dt>
+                  <dd id="inspectorMessage">—</dd>
+                </div>
+                <div>
+                  <dt data-i18n="purpose">Purpose</dt>
+                  <dd id="inspectorPurpose">—</dd>
+                </div>
+                <div>
+                  <dt data-i18n="parentVersion">Parent version</dt>
+                  <dd id="inspectorParent">—</dd>
+                </div>
+                <div>
+                  <dt data-i18n="declaredDependencies">Declared dependencies</dt>
+                  <dd id="inspectorDependencies">—</dd>
+                </div>
+              </dl>
+
+              <div class="file-browser-heading">
+                <h3 data-i18n="versionFiles">Version files</h3>
+                <span class="count-pill" id="fileCount">0</span>
+              </div>
+              <div class="version-file-list" id="versionFileList" role="listbox" aria-label="Version source files" aria-live="polite">
+                <div class="empty-state compact-empty" id="fileEmptyState">
+                  <p data-i18n="noFiles">No files in this version.</p>
+                </div>
+              </div>
+
+              <div class="source-viewer" id="sourceViewer" hidden>
+                <div class="source-viewer-heading">
+                  <strong id="sourceFileName">—</strong>
+                  <button class="button button-secondary button-small" id="closeSourceViewer" type="button" data-i18n="closeSource">Close</button>
+                </div>
+                <pre><code id="sourceCode"></code></pre>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <section class="dependency-section vc-panel" aria-labelledby="dependencyTitle">
+          <div class="panel-heading">
+            <div>
+              <h2 id="dependencyTitle" data-i18n="dependencyOverview">Dependency overview</h2>
+              <p data-i18n="dependencyOverviewDescription">Version-pinned artifact relationships for the selected project.</p>
+            </div>
+            <button class="button button-secondary button-small" id="refreshDependencies" type="button" disabled>
+              <span data-i18n="refreshDependencies">Refresh dependencies</span>
+            </button>
+          </div>
+          <div class="dependency-summary" id="dependencySummary" aria-live="polite">
+            <div class="empty-state compact-empty" id="dependencyEmptyState">
+              <span class="empty-state-icon" aria-hidden="true">⇄</span>
+              <strong data-i18n="dependenciesNotLoaded">Dependencies not loaded</strong>
+              <p data-i18n="selectProjectForDependencies">Select a project to inspect artifact dependencies.</p>
+            </div>
+          </div>
+          <div class="dependency-conflicts" id="dependencyConflicts" hidden>
+            <h3 data-i18n="dependencyConflicts">Dependency conflicts</h3>
+            <div id="dependencyConflictList"></div>
+          </div>
+        </section>
+
+        <footer class="page-footer">
+          <span data-i18n="jalivcFooter">Jali Version Control</span>
+          <span class="footer-separator" aria-hidden="true">·</span>
+          <span data-i18n="immutableFilesystemVersions">Immutable filesystem versions</span>
+          <span class="footer-separator" aria-hidden="true">·</span>
+          <span data-i18n="stageActivationOnly">Stage activation only</span>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <!-- New immutable artifact version dialog. -->
+  <dialog class="commit-dialog" id="commitDialog" aria-labelledby="commitDialogTitle">
+    <form id="commitForm" method="dialog" novalidate>
+      <div class="dialog-header">
+        <div>
+          <div class="eyebrow" data-i18n="versionControlCommit">VERSION CONTROL</div>
+          <h2 id="commitDialogTitle" data-i18n="newCommit">New commit</h2>
+          <p class="section-description" data-i18n="commitDialogDescription">
+            Create a new immutable artifact version. Existing versions are never overwritten.
+          </p>
+        </div>
+        <button class="icon-button" id="closeCommitDialog" type="button" aria-label="Close dialog">×</button>
+      </div>
+
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="commitArtifactKind" data-i18n="artifactType">Artifact type</label>
+          <select id="commitArtifactKind" required>
+            <option value="page" data-i18n="pages">Page</option>
+            <option value="component" data-i18n="components">Component</option>
+            <option value="table" data-i18n="tables">Table</option>
+            <option value="procedure" data-i18n="procedures">Procedure</option>
+            <option value="view" data-i18n="views">View</option>
+            <option value="ws.easy" data-i18n="easyWebServices">Easy Web Service</option>
+            <option value="ws.java" data-i18n="javaModules">Java Module</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="commitArtifactName" data-i18n="artifactName">Artifact name</label>
+          <input id="commitArtifactName" type="text" required maxlength="120" autocomplete="off"
+                 placeholder="Home" data-i18n-placeholder="artifactNamePlaceholder">
+        </div>
+        <div class="form-field form-field-full">
+          <label for="commitMessage" data-i18n="commitMessage">Commit message</label>
+          <input id="commitMessage" type="text" required maxlength="500" autocomplete="off"
+                 placeholder="Describe what changed" data-i18n-placeholder="commitMessagePlaceholder">
+        </div>
+        <div class="form-field form-field-full">
+          <label for="commitPurpose" data-i18n="purpose">Purpose</label>
+          <textarea id="commitPurpose" required rows="3" maxlength="4000"
+                    placeholder="Explain why this artifact version exists" data-i18n-placeholder="purposePlaceholder"></textarea>
+        </div>
+        <div class="form-field form-field-full">
+          <label for="commitFilePath" data-i18n="sourceFilePath">Source file path</label>
+          <input id="commitFilePath" type="text" required maxlength="240" autocomplete="off"
+                 placeholder="index.html" data-i18n-placeholder="sourceFilePathPlaceholder">
+          <small data-i18n="sourcePathHint">Use a relative path inside the artifact. Parent-directory traversal is not allowed.</small>
+        </div>
+        <div class="form-field form-field-full">
+          <label for="commitFileContent" data-i18n="sourceContent">Source content</label>
+          <textarea id="commitFileContent" rows="12" spellcheck="false" required
+                    placeholder="Paste UTF-8 source content here" data-i18n-placeholder="sourceContentPlaceholder"></textarea>
+        </div>
+        <div class="form-field form-field-full">
+          <label for="commitDependencies" data-i18n="dependenciesJson">Dependencies (JSON)</label>
+          <textarea id="commitDependencies" rows="3" spellcheck="false"
+                    placeholder='[]' data-i18n-placeholder="dependenciesJsonPlaceholder">[]</textarea>
+          <small data-i18n="dependenciesJsonHint">Optional array of {"kind":"page","name":"Header","version":"v.0.0.0.0.1"} objects.</small>
+        </div>
+      </div>
+
+      <div class="dialog-notice" role="note">
+        <strong data-i18n="immutableCommitNotice">Immutable commit</strong>
+        <p data-i18n="immutableCommitDescription">A commit creates a new version. It does not activate that version automatically.</p>
+      </div>
+
+      <div class="dialog-actions">
+        <button class="button button-secondary" id="cancelCommit" type="button" data-i18n="cancel">Cancel</button>
+        <button class="button button-primary" id="submitCommit" type="submit" data-i18n="createVersion">Create version</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Activation confirmation. -->
+  <dialog class="confirmation-dialog" id="activateDialog" aria-labelledby="activateDialogTitle">
+    <form id="activateForm" method="dialog">
+      <div class="dialog-header">
+        <div>
+          <div class="eyebrow" data-i18n="stageOnlyAction">STAGE ONLY</div>
+          <h2 id="activateDialogTitle" data-i18n="activateStageVersion">Activate in Stage</h2>
+          <p class="section-description" id="activateDialogMessage" data-i18n="activateDialogDescription">
+            This changes the artifact's Stage ACTIVE pointer. Production is not modified.
+          </p>
+        </div>
+        <button class="icon-button" id="closeActivateDialog" type="button" aria-label="Close dialog">×</button>
+      </div>
+      <div class="dialog-actions">
+        <button class="button button-secondary" id="cancelActivate" type="button" data-i18n="cancel">Cancel</button>
+        <button class="button button-primary" id="confirmActivate" type="submit" data-i18n="confirmActivation">Confirm activation</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

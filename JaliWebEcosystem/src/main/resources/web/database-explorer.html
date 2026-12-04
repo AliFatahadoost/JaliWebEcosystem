@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101722">
+  <meta name="description" content="Browse database metadata for projects available to your Jali account.">
+  <title>Database Explorer · Jali</title>
+  <link rel="stylesheet" href="/assets/css/database-explorer.css">
+  <script src="/assets/js/database-explorer.js" defer></script>
+</head>
+<body data-page="database-explorer">
+  <a class="skip-link" href="#mainContent" data-i18n="skipToContent">Skip to content</a>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">J</div>
+        <div class="brand-copy">
+          <span class="brand-name">Jali</span>
+          <span class="brand-subtitle" data-i18n="ecosystem">Web Ecosystem</span>
+        </div>
+      </div>
+
+      <div class="sidebar-section-label" data-i18n="workspace">WORKSPACE</div>
+      <nav class="primary-navigation" aria-label="Workspace">
+        <a class="navigation-item is-active" href="/database" aria-current="page">
+          <span class="navigation-icon" aria-hidden="true">▤</span>
+          <span data-i18n="databaseExplorer">Database Explorer</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-divider"></div>
+      <div class="sidebar-note">
+        <span class="sidebar-note-indicator" aria-hidden="true"></span>
+        <div>
+          <strong data-i18n="projectScopeOnly">Project scope only</strong>
+          <p data-i18n="projectScopeDescription">Only databases belonging to projects you can access are available here.</p>
+        </div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <span class="sidebar-version">Jali Web Ecosystem · 1.0</span>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-leading">
+          <button class="icon-button mobile-menu-button" id="menuButton" type="button"
+                  aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">
+            <span aria-hidden="true">☰</span>
+          </button>
+          <div class="breadcrumb" aria-label="Breadcrumb">
+            <span data-i18n="workspace">Workspace</span>
+            <span class="breadcrumb-separator" aria-hidden="true">/</span>
+            <strong data-i18n="databaseExplorer">Database Explorer</strong>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="access-badge">
+            <span class="access-badge-dot" aria-hidden="true"></span>
+            <span data-i18n="readOnlyMetadata">Read-only metadata</span>
+          </span>
+          <button class="language-button" id="languageToggle" type="button" lang="fa" aria-label="Switch language to Persian">فارسی</button>
+        </div>
+      </header>
+
+      <main class="main-content" id="mainContent">
+        <section class="page-heading" aria-labelledby="pageTitle">
+          <div>
+            <div class="eyebrow" data-i18n="dataManagement">DATA MANAGEMENT</div>
+            <h1 id="pageTitle" data-i18n="databaseExplorer">Database Explorer</h1>
+            <p class="page-description" data-i18n="pageDescription">Inspect schemas, tables, views, procedures, functions, and column definitions in your project databases.</p>
+          </div>
+          <button class="button button-secondary" id="refreshButton" type="button" disabled>
+            <span class="button-icon" aria-hidden="true">↻</span>
+            <span data-i18n="refresh">Refresh</span>
+          </button>
+        </section>
+
+        <section class="selection-panel" aria-label="Project database selection">
+          <div class="selection-field project-selection-field">
+            <label for="projectSelect" data-i18n="project">Project</label>
+            <select id="projectSelect" name="project" disabled>
+              <option value="" data-i18n="loadingProjects">Loading available projects…</option>
+            </select>
+          </div>
+          <div class="selection-field environment-selection-field">
+            <label for="environmentSelect" data-i18n="environment">Environment</label>
+            <select id="environmentSelect" name="environment" disabled>
+              <option value="STAGE" data-i18n="stage">Stage</option>
+              <option value="PRODUCTION" data-i18n="production" disabled>Production</option>
+            </select>
+          </div>
+          <div class="selection-summary" aria-live="polite">
+            <span class="selection-summary-label" data-i18n="selectedDatabase">Selected database</span>
+            <strong id="selectedDatabaseLabel" data-i18n="selectProjectFirst">Select a project</strong>
+          </div>
+        </section>
+
+        <div class="status-banner" id="statusBanner" role="status" aria-live="polite" hidden>
+          <span class="status-banner-icon" aria-hidden="true">ⓘ</span>
+          <span id="statusMessage"></span>
+          <button class="status-dismiss" id="dismissStatus" type="button" aria-label="Dismiss message">×</button>
+        </div>
+
+        <section class="summary-grid" aria-label="Database summary">
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="schemas">Schemas</span>
+            <strong class="summary-value" id="schemaCount">—</strong>
+            <span class="summary-caption" data-i18n="visibleProjectSchemas">Visible project schemas</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="objects">Objects</span>
+            <strong class="summary-value" id="objectCount">—</strong>
+            <span class="summary-caption" data-i18n="inSelectedSchema">In selected schema</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="columns">Columns</span>
+            <strong class="summary-value" id="columnCount">—</strong>
+            <span class="summary-caption" data-i18n="inSelectedObject">In selected object</span>
+          </article>
+          <article class="summary-card summary-card-context">
+            <span class="summary-label" data-i18n="currentContext">Current context</span>
+            <strong class="summary-context-value" id="currentContext">—</strong>
+            <span class="summary-caption" data-i18n="projectDatabaseOnly">Project database only</span>
+          </article>
+        </section>
+
+        <section class="explorer-workspace" aria-label="Database metadata explorer">
+          <section class="explorer-panel schema-panel" aria-labelledby="schemaPanelTitle">
+            <div class="panel-heading">
+              <div>
+                <h2 id="schemaPanelTitle" data-i18n="schemas">Schemas</h2>
+                <span class="panel-subtitle" data-i18n="schemaListSubtitle">Database namespaces</span>
+              </div>
+              <span class="count-pill" id="schemaListCount">0</span>
+            </div>
+            <div class="search-field">
+              <span class="search-icon" aria-hidden="true">⌕</span>
+              <input id="schemaSearch" type="search" autocomplete="off" placeholder="Filter schemas…" data-i18n-placeholder="filterSchemas" aria-label="Filter schemas">
+            </div>
+            <div class="schema-list" id="schemaList" role="listbox" aria-label="Database schemas" aria-busy="false">
+              <div class="empty-state compact-empty" id="schemaEmptyState">
+                <span class="empty-state-icon" aria-hidden="true">▤</span>
+                <p data-i18n="chooseProjectForSchemas">Choose a project to load its schemas.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="explorer-panel object-panel" aria-labelledby="objectPanelTitle">
+            <div class="panel-heading object-panel-heading">
+              <div>
+                <h2 id="objectPanelTitle" data-i18n="databaseObjects">Database objects</h2>
+                <span class="panel-subtitle" id="selectedSchemaSubtitle" data-i18n="selectSchemaToBrowse">Select a schema to browse its objects</span>
+              </div>
+              <label class="visually-hidden" for="objectTypeFilter" data-i18n="objectType">Object type</label>
+              <select id="objectTypeFilter" class="compact-select" disabled>
+                <option value="ALL" data-i18n="allTypes">All types</option>
+                <option value="TABLE" data-i18n="tables">Tables</option>
+                <option value="VIEW" data-i18n="views">Views</option>
+                <option value="PROCEDURE" data-i18n="procedures">Procedures</option>
+                <option value="FUNCTION" data-i18n="functions">Functions</option>
+              </select>
+            </div>
+            <div class="search-field object-search-field">
+              <span class="search-icon" aria-hidden="true">⌕</span>
+              <input id="objectSearch" type="search" autocomplete="off" placeholder="Filter objects…" data-i18n-placeholder="filterObjects" aria-label="Filter database objects" disabled>
+            </div>
+            <div class="object-list-header" aria-hidden="true">
+              <span data-i18n="name">NAME</span>
+              <span data-i18n="type">TYPE</span>
+              <span data-i18n="modified">MODIFIED</span>
+            </div>
+            <div class="object-list" id="objectList" role="listbox" aria-label="Database objects" aria-busy="false">
+              <div class="empty-state" id="objectEmptyState">
+                <span class="empty-state-icon" aria-hidden="true">▧</span>
+                <strong data-i18n="noObjectSelected">No schema selected</strong>
+                <p data-i18n="selectSchemaToShowObjects">Select a schema to see its tables, views, procedures, and functions.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="explorer-panel details-panel" aria-labelledby="detailsPanelTitle">
+            <div class="panel-heading">
+              <div>
+                <h2 id="detailsPanelTitle" data-i18n="objectDetails">Object details</h2>
+                <span class="panel-subtitle" data-i18n="columnsAndDefinition">Columns and definitions</span>
+              </div>
+              <span class="object-type-badge" id="selectedObjectType" hidden>TABLE</span>
+            </div>
+
+            <div class="object-identity" id="objectIdentity" hidden>
+              <div class="object-identity-icon" id="objectIdentityIcon" aria-hidden="true">▤</div>
+              <div class="object-identity-copy">
+                <strong id="selectedObjectName">—</strong>
+                <span id="selectedObjectSchema">—</span>
+              </div>
+            </div>
+
+            <div class="object-metadata" id="objectMetadata" hidden>
+              <div class="metadata-item">
+                <span data-i18n="created">Created</span>
+                <strong id="objectCreatedAt">—</strong>
+              </div>
+              <div class="metadata-item">
+                <span data-i18n="lastModified">Last modified</span>
+                <strong id="objectModifiedAt">—</strong>
+              </div>
+            </div>
+
+            <div class="columns-section">
+              <div class="columns-heading">
+                <div>
+                  <h3 data-i18n="columnDefinition">Column definition</h3>
+                  <span class="panel-subtitle" data-i18n="columnDefinitionSubtitle">Data types and nullability</span>
+                </div>
+                <span class="count-pill" id="columnListCount">0</span>
+              </div>
+              <div class="columns-table-wrap" id="columnsTableWrap">
+                <table class="columns-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" data-i18n="ordinal">#</th>
+                      <th scope="col" data-i18n="columnName">COLUMN</th>
+                      <th scope="col" data-i18n="dataType">DATA TYPE</th>
+                      <th scope="col" data-i18n="nullable">NULLABLE</th>
+                      <th scope="col" data-i18n="identity">IDENTITY</th>
+                    </tr>
+                  </thead>
+                  <tbody id="columnsTableBody">
+                    <tr class="table-empty-row">
+                      <td colspan="5" data-i18n="selectTableOrView">Select a table or view to inspect its columns.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="column-extra-details" id="columnExtraDetails" hidden>
+                <span data-i18n="defaultDefinition">Default definition</span>
+                <code id="columnDefaultDefinition">—</code>
+              </div>
+            </div>
+
+            <div class="empty-state details-empty" id="detailsEmptyState">
+              <span class="empty-state-icon" aria-hidden="true">⌑</span>
+              <strong data-i18n="nothingSelected">Nothing selected</strong>
+              <p data-i18n="selectObjectForDetails">Choose a table or view to inspect its column metadata.</p>
+            </div>
+          </section>
+        </section>
+
+        <footer class="page-footer">
+          <span data-i18n="footerReadOnly">Read-only metadata explorer</span>
+          <span class="footer-separator" aria-hidden="true">·</span>
+          <span data-i18n="footerProjectScope">Project-scoped access</span>
+          <span class="footer-separator" aria-hidden="true">·</span>
+          <span data-i18n="footerSystemHidden">Jali control-plane schemas are not exposed here</span>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <noscript>
+    <div class="noscript-message">Jali Database Explorer requires JavaScript to load project metadata.</div>
+  </noscript>
+</body>
+</html>

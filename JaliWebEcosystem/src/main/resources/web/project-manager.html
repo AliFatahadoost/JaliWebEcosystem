@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101722">
+  <meta name="description" content="Manage Jali projects, environments, and project workspaces.">
+  <title>Project Manager · Jali</title>
+  <link rel="stylesheet" href="/assets/css/project-manager.css">
+  <script src="/assets/js/project-manager.js" defer></script>
+</head>
+<body data-page="project-manager">
+  <a class="skip-link" href="#mainContent" data-i18n="skipToContent">Skip to content</a>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">J</div>
+        <div class="brand-copy">
+          <span class="brand-name">Jali</span>
+          <span class="brand-subtitle" data-i18n="ecosystem">Web Ecosystem</span>
+        </div>
+      </div>
+
+      <div class="sidebar-section-label" data-i18n="workspace">WORKSPACE</div>
+      <nav class="primary-navigation" aria-label="Workspace">
+        <a class="navigation-item is-active" href="/projects" aria-current="page">
+          <span class="navigation-icon" aria-hidden="true">▦</span>
+          <span data-i18n="projectManager">Project Manager</span>
+        </a>
+        <a class="navigation-item" href="/database">
+          <span class="navigation-icon" aria-hidden="true">▤</span>
+          <span data-i18n="databaseExplorer">Database Explorer</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-divider"></div>
+      <div class="sidebar-note">
+        <span class="sidebar-note-indicator" aria-hidden="true"></span>
+        <div>
+          <strong data-i18n="isolatedWorkspaces">Isolated workspaces</strong>
+          <p data-i18n="projectScopeDescription">Each project has its own Stage and Production resources.</p>
+        </div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <span class="sidebar-version">Jali Web Ecosystem · 1.0</span>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-leading">
+          <button class="icon-button mobile-menu-button" id="menuButton" type="button"
+                  aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">
+            <span aria-hidden="true">☰</span>
+          </button>
+          <div class="breadcrumb" aria-label="Breadcrumb">
+            <span data-i18n="workspace">Workspace</span>
+            <span class="breadcrumb-separator" aria-hidden="true">/</span>
+            <strong data-i18n="projectManager">Project Manager</strong>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="access-badge">
+            <span class="access-badge-dot" aria-hidden="true"></span>
+            <span data-i18n="localAdministration">Local administration</span>
+          </span>
+          <button class="language-button" id="languageToggle" type="button" lang="fa"
+                  aria-label="Switch language to Persian">فارسی</button>
+        </div>
+      </header>
+
+      <main class="main-content" id="mainContent">
+        <section class="page-heading" aria-labelledby="pageTitle">
+          <div>
+            <div class="eyebrow" data-i18n="workspaceManagement">WORKSPACE MANAGEMENT</div>
+            <h1 id="pageTitle" data-i18n="projectManager">Project Manager</h1>
+            <p class="page-description" data-i18n="pageDescription">
+              Create and manage isolated project workspaces, their Stage and Production environments, and their database resources.
+            </p>
+          </div>
+          <div class="heading-actions">
+            <button class="button button-secondary" id="refreshButton" type="button">
+              <span class="button-icon" aria-hidden="true">↻</span>
+              <span data-i18n="refresh">Refresh</span>
+            </button>
+            <button class="button button-primary" id="openCreateDialog" type="button">
+              <span class="button-icon" aria-hidden="true">＋</span>
+              <span data-i18n="createProject">Create project</span>
+            </button>
+          </div>
+        </section>
+
+        <div class="status-banner" id="statusBanner" role="status" aria-live="polite" hidden>
+          <span class="status-banner-icon" aria-hidden="true">ⓘ</span>
+          <span id="statusMessage"></span>
+          <button class="status-dismiss" id="dismissStatus" type="button" aria-label="Dismiss message">×</button>
+        </div>
+
+        <section class="summary-grid" aria-label="Project summary">
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="totalProjects">Total projects</span>
+            <strong class="summary-value" id="totalProjectCount">—</strong>
+            <span class="summary-caption" data-i18n="visibleProjects">Projects visible to this account</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="activeProjects">Active projects</span>
+            <strong class="summary-value" id="activeProjectCount">—</strong>
+            <span class="summary-caption" data-i18n="registeredWorkspaces">Registered workspaces</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="stageDatabases">Stage databases</span>
+            <strong class="summary-value" id="stageDatabaseCount">—</strong>
+            <span class="summary-caption" data-i18n="stagePerProject">One Stage database per active project</span>
+          </article>
+          <article class="summary-card">
+            <span class="summary-label" data-i18n="productionDatabases">Production databases</span>
+            <strong class="summary-value" id="productionDatabaseCount">—</strong>
+            <span class="summary-caption" data-i18n="productionPerProject">One Production database per active project</span>
+          </article>
+        </section>
+
+        <section class="projects-section" aria-labelledby="projectsTitle">
+          <div class="section-heading">
+            <div>
+              <h2 id="projectsTitle" data-i18n="yourProjects">Your projects</h2>
+              <p class="section-description" data-i18n="projectsDescription">
+                Select a project to inspect its environments or open its Database Explorer.
+              </p>
+            </div>
+            <div class="project-list-tools">
+              <label class="search-field" for="projectSearch">
+                <span class="search-icon" aria-hidden="true">⌕</span>
+                <input id="projectSearch" type="search" autocomplete="off"
+                       placeholder="Search projects…" data-i18n-placeholder="searchProjects"
+                       aria-label="Search projects">
+              </label>
+              <span class="count-pill" id="projectListCount">0</span>
+            </div>
+          </div>
+
+          <div class="project-table-wrap">
+            <table class="project-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="project">PROJECT</th>
+                  <th scope="col" data-i18n="projectCode">CODE</th>
+                  <th scope="col" data-i18n="stage">STAGE</th>
+                  <th scope="col" data-i18n="production">PRODUCTION</th>
+                  <th scope="col" data-i18n="database">DATABASE</th>
+                  <th scope="col" data-i18n="status">STATUS</th>
+                  <th scope="col" data-i18n="actions">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="projectTableBody" aria-live="polite">
+                <tr class="table-empty-row">
+                  <td colspan="7" data-i18n="loadingProjects">Loading projects…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="empty-state projects-empty" id="projectsEmptyState" hidden>
+            <span class="empty-state-icon" aria-hidden="true">▦</span>
+            <strong data-i18n="noProjects">No projects found</strong>
+            <p data-i18n="noProjectsDescription">Create your first project to start building with Jali.</p>
+            <button class="button button-primary" id="emptyCreateButton" type="button" data-i18n="createProject">Create project</button>
+          </div>
+        </section>
+
+        <section class="information-grid" aria-label="Project environment information">
+          <article class="information-card">
+            <div class="information-card-icon stage-icon" aria-hidden="true">◇</div>
+            <div>
+              <h3 data-i18n="stageEnvironment">Stage environment</h3>
+              <p data-i18n="stageDescription">Development and testing resources are isolated from Production.</p>
+            </div>
+          </article>
+          <article class="information-card">
+            <div class="information-card-icon production-icon" aria-hidden="true">◆</div>
+            <div>
+              <h3 data-i18n="productionEnvironment">Production environment</h3>
+              <p data-i18n="productionDescription">Production resources are separate and are not modified by project creation.</p>
+            </div>
+          </article>
+          <article class="information-card">
+            <div class="information-card-icon security-icon" aria-hidden="true">⌑</div>
+            <div>
+              <h3 data-i18n="controlPlaneIsolation">Control-plane isolation</h3>
+              <p data-i18n="controlPlaneDescription">JaliSystemDB is internal and is never listed as a project database here.</p>
+            </div>
+          </article>
+        </section>
+
+        <footer class="page-footer">
+          <span data-i18n="projectManagerFooter">Jali project management</span>
+          <span class="footer-separator" aria-hidden="true">·</span>
+          <span data-i18n="projectScopedResources">Project-scoped resources</span>
+          <span class="footer-separator" aria-hidden="true">·</span>
+          <span data-i18n="systemDatabaseHidden">System database is hidden from project views</span>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <dialog class="create-dialog" id="createProjectDialog" aria-labelledby="createDialogTitle">
+    <form id="createProjectForm" method="dialog" novalidate>
+      <div class="dialog-header">
+        <div>
+          <div class="eyebrow" data-i18n="newWorkspace">NEW WORKSPACE</div>
+          <h2 id="createDialogTitle" data-i18n="createProject">Create project</h2>
+          <p class="section-description" data-i18n="createProjectDescription">
+            Jali creates the project directories and its Stage and Production databases.
+          </p>
+        </div>
+        <button class="icon-button" id="closeCreateDialog" type="button" aria-label="Close dialog">×</button>
+      </div>
+
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="projectCode" data-i18n="projectCode">Project code</label>
+          <input id="projectCode" name="code" type="text" required minlength="3" maxlength="31"
+                 pattern="[A-Za-z][A-Za-z0-9_]{2,30}" autocomplete="off"
+                 placeholder="MYPROJECT" data-i18n-placeholder="projectCodePlaceholder">
+          <small data-i18n="projectCodeHint">3–31 characters; start with a letter; use letters, numbers, and underscores.</small>
+        </div>
+
+        <div class="form-field">
+          <label for="projectName" data-i18n="projectName">Project name</label>
+          <input id="projectName" name="name" type="text" required maxlength="120"
+                 autocomplete="off" placeholder="My Project" data-i18n-placeholder="projectNamePlaceholder">
+        </div>
+
+        <div class="form-field">
+          <label for="productionPort" data-i18n="productionPort">Production port</label>
+          <input id="productionPort" name="prodPort" type="number" required min="1" max="65535" value="9101">
+        </div>
+
+        <div class="form-field">
+          <label for="stagePort" data-i18n="stagePort">Stage port</label>
+          <input id="stagePort" name="stagePort" type="number" required min="1" max="65535" value="9101">
+        </div>
+
+        <div class="form-field">
+          <label for="productionContext" data-i18n="productionContext">Production context</label>
+          <input id="productionContext" name="prodContext" type="text" required
+                 value="/myproject/" autocomplete="off">
+        </div>
+
+        <div class="form-field">
+          <label for="stageContext" data-i18n="stageContext">Stage context</label>
+          <input id="stageContext" name="stageContext" type="text" required
+                 value="/stage/myproject/" autocomplete="off">
+        </div>
+
+        <div class="form-field form-field-full">
+          <label for="rootPage" data-i18n="rootPage">Root page</label>
+          <input id="rootPage" name="rootPage" type="text" maxlength="80"
+                 pattern="[A-Za-z][A-Za-z0-9_-]{0,79}" value="Home" autocomplete="off">
+          <small data-i18n="rootPageHint">The default project entry page. Letters, numbers, underscores, and hyphens only.</small>
+        </div>
+      </div>
+
+      <div class="dialog-notice">
+        <span aria-hidden="true">ⓘ</span>
+        <p data-i18n="databaseCreationNotice">
+          Project creation creates two SQL Server databases. Ensure the configured SQL Server login has permission to create databases.
+        </p>
+      </div>
+
+      <div class="dialog-actions">
+        <button class="button button-secondary" id="cancelCreateProject" type="button" data-i18n="cancel">Cancel</button>
+        <button class="button button-primary" id="submitCreateProject" type="submit">
+          <span data-i18n="createProject">Create project</span>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="archive-dialog" id="archiveProjectDialog" aria-labelledby="archiveDialogTitle">
+    <div class="dialog-header">
+      <div>
+        <div class="eyebrow" data-i18n="archiveWorkspace">ARCHIVE WORKSPACE</div>
+        <h2 id="archiveDialogTitle" data-i18n="archiveProject">Archive project?</h2>
+        <p class="section-description" id="archiveProjectMessage" data-i18n="archiveProjectDescription">
+          The project will be removed from active project listings. Its SQL Server databases will not be dropped.
+        </p>
+      </div>
+      <button class="icon-button" id="closeArchiveDialog" type="button" aria-label="Close dialog">×</button>
+    </div>
+    <div class="dialog-actions">
+      <button class="button button-secondary" id="cancelArchiveProject" type="button" data-i18n="cancel">Cancel</button>
+      <button class="button button-danger" id="confirmArchiveProject" type="button" data-i18n="archiveProject">Archive project</button>
+    </div>
+  </dialog>
+</body>
+</html>
