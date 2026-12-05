@@ -15,7 +15,10 @@ import io.jali.logging.AuditLog;
 import io.jali.logging.Logging;
 import io.jali.projects.Projects;
 import io.jali.web.StaticResources;
+import io.jali.artifacts.ArtifactIndexApi;
 import io.jali.artifacts.VersionControl;
+import io.jali.deployments.DeploymentManager;
+import io.jali.runtime.StageRuntime;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -93,6 +96,8 @@ public final class JaliApplication {
                         projects
                 );
         ArtifactStore artifactStore = new ArtifactStore(projects);
+        StageRuntime stageRuntime =
+        new StageRuntime(projects, artifactStore);
         DependencyGraph dependencyGraph = new DependencyGraph(
                 artifactStore,
                 projects,
@@ -104,6 +109,12 @@ public final class JaliApplication {
                 artifactStore,
                 projects
         );
+        
+        ArtifactIndexApi artifactIndexApi = new ArtifactIndexApi(
+                artifactIndex,
+                authentication
+        );
+        
         VersionControl versionControl = new VersionControl(
                 artifactStore,
                 projects,
@@ -111,6 +122,16 @@ public final class JaliApplication {
                 authorization
         );
         AuditLog auditLog = new AuditLog(database);
+                DeploymentManager deploymentManager = new DeploymentManager(
+                database,
+                projects,
+                artifactStore,
+                dependencyGraph,
+                artifactIndex,
+                authentication,
+                authorization,
+                auditLog
+        );
         Installation installation = new Installation(
                 database,
                 migrations,
@@ -127,9 +148,12 @@ public final class JaliApplication {
         core.registerSubsystem("projects", projects);
         core.registerSubsystem("project-database-explorer", projectDatabaseExplorer);
         core.registerSubsystem("artifact-store", artifactStore);
+        core.registerSubsystem("stage-runtime", stageRuntime);
         core.registerSubsystem("dependency-graph", dependencyGraph);
         core.registerSubsystem("artifact-index", artifactIndex);
+        core.registerSubsystem("artifact-index-api", artifactIndexApi);
         core.registerSubsystem("audit-log", auditLog);
+        core.registerSubsystem("deployment-manager", deploymentManager);
 
         // JaliVC requires Projects, ArtifactStore, Authentication and Authorization.
         core.registerSubsystem("version-control", versionControl);
