@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -45,9 +46,12 @@ import java.util.logging.Logger;
  * POST /api/projects/{projectCode}/vc/artifacts/{kind}/{artifactName}/activate
  *
  * Permission requirements:
- * - Reads: vc:read
- * - Commits: vc:commit
- * - Activations: vc:activate
+ * - Artifact reads: the owning module's read permission
+ *   (component:read, db:read or webservice:read)
+ * - Artifact commits: the owning module's write permission
+ *   (component:write, db:write or webservice:write)
+ * - Activations: vc:activate plus the owning module's read permission
+ * - The separate Version Control navigation entry requires vc:read
  *
  * All permission checks are performed on the server. Hiding buttons in a
  * browser is not considered authorization.
@@ -243,9 +247,6 @@ public final class VersionControl implements Core.Subsystem {
         }
 
         String projectCode = request.pathParam("projectCode");
-        if (!hasPermission(session, projectCode, "vc:read")) {
-            return forbidden();
-        }
 
         try {
             int limit = parseBoundedInt(
@@ -265,11 +266,23 @@ public final class VersionControl implements Core.Subsystem {
             String kindFilter = request.queryParam("kind");
 
             List<ArtifactStore.ArtifactKind> kinds = new ArrayList<>();
-            if (kindFilter == null || kindFilter.isBlank()
-                    || kindFilter.equalsIgnoreCase("all")) {
-                Collections.addAll(kinds, ArtifactStore.ArtifactKind.values());
+            boolean explicitKind = kindFilter != null && !kindFilter.isBlank()
+                    && !kindFilter.equalsIgnoreCase("all");
+            if (explicitKind) {
+                ArtifactStore.ArtifactKind requestedKind = ArtifactStore.ArtifactKind.fromId(kindFilter);
+                if (!hasArtifactMetadataPermission(session, projectCode, requestedKind)) {
+                    return forbidden();
+                }
+                kinds.add(requestedKind);
             } else {
-                kinds.add(ArtifactStore.ArtifactKind.fromId(kindFilter));
+                for (ArtifactStore.ArtifactKind candidate : ArtifactStore.ArtifactKind.values()) {
+                    if (hasArtifactMetadataPermission(session, projectCode, candidate)) {
+                        kinds.add(candidate);
+                    }
+                }
+                if (kinds.isEmpty() && !hasPermission(session, projectCode, "vc:read")) {
+                    return forbidden();
+                }
             }
 
             List<ArtifactEntry> all = new ArrayList<>();
@@ -343,12 +356,12 @@ public final class VersionControl implements Core.Subsystem {
         }
 
         String projectCode = request.pathParam("projectCode");
-        if (!hasPermission(session, projectCode, "vc:read")) {
-            return forbidden();
-        }
 
         try {
             ArtifactStore.ArtifactKind kind = resolveKind(request);
+            if (!hasArtifactMetadataPermission(session, projectCode, kind)) {
+                return forbidden();
+            }
             String artifactName = request.pathParam("artifactName");
             int limit = parseBoundedInt(
                     request.queryParam("limit"),
@@ -401,12 +414,12 @@ public final class VersionControl implements Core.Subsystem {
         }
 
         String projectCode = request.pathParam("projectCode");
-        if (!hasPermission(session, projectCode, "vc:read")) {
-            return forbidden();
-        }
 
         try {
             ArtifactStore.ArtifactKind kind = resolveKind(request);
+            if (!hasArtifactMetadataPermission(session, projectCode, kind)) {
+                return forbidden();
+            }
             String artifactName = request.pathParam("artifactName");
             String version = request.pathParam("version");
 
@@ -445,12 +458,12 @@ public final class VersionControl implements Core.Subsystem {
         }
 
         String projectCode = request.pathParam("projectCode");
-        if (!hasPermission(session, projectCode, "vc:read")) {
-            return forbidden();
-        }
 
         try {
             ArtifactStore.ArtifactKind kind = resolveKind(request);
+            if (!hasArtifactReadPermission(session, projectCode, kind)) {
+                return forbidden();
+            }
             String artifactName = request.pathParam("artifactName");
             String version = request.pathParam("version");
 
@@ -490,12 +503,12 @@ public final class VersionControl implements Core.Subsystem {
         }
 
         String projectCode = request.pathParam("projectCode");
-        if (!hasPermission(session, projectCode, "vc:read")) {
-            return forbidden();
-        }
 
         try {
             ArtifactStore.ArtifactKind kind = resolveKind(request);
+            if (!hasArtifactReadPermission(session, projectCode, kind)) {
+                return forbidden();
+            }
             String artifactName = request.pathParam("artifactName");
             String version = request.pathParam("version");
             String requestedPath = request.queryParam("path");
@@ -549,9 +562,6 @@ public final class VersionControl implements Core.Subsystem {
         }
 
         String projectCode = request.pathParam("projectCode");
-        if (!hasPermission(session, projectCode, "vc:commit")) {
-            return forbidden();
-        }
 
         CommitInput input;
         try {
@@ -562,6 +572,9 @@ public final class VersionControl implements Core.Subsystem {
 
         try {
             ArtifactStore.ArtifactKind kind = resolveKind(request);
+            if (!hasArtifactWritePermission(session, projectCode, kind)) {
+                return forbidden();
+            }
             String artifactName = request.pathParam("artifactName");
 
             validateCommitInput(input);
@@ -583,6 +596,12 @@ public final class VersionControl implements Core.Subsystem {
                 }
                 files.put(entry.getKey(), content);
             }
+
+            // Enforce the Page/Component folder contract at the API boundary,
+            // not only in the browser UI. A Page or Component version is one
+            // source folder with exactly one HTML entry point and any number
+            // of associated CSS/JavaScript files.
+            validateArtifactFolderContract(kind, files);
 
             List<ArtifactStore.ArtifactDependency> dependencies =
                     new ArrayList<>();
@@ -664,6 +683,9 @@ public final class VersionControl implements Core.Subsystem {
             }
 
             ArtifactStore.ArtifactKind kind = resolveKind(request);
+            if (!hasArtifactMetadataPermission(session, projectCode, kind)) {
+                return forbidden();
+            }
             String artifactName = request.pathParam("artifactName");
 
             artifactStore.activateVersion(
@@ -710,9 +732,76 @@ public final class VersionControl implements Core.Subsystem {
         return authorization.hasPermission(session, projectCode, permission);
     }
 
+    /**
+     * VC read grants access to version-control metadata (artifact names,
+     * versions, authors, messages and activation state), but never to the
+     * underlying source bodies. A module-specific read grant is required
+     * for the file-list and file-content endpoints below.
+     */
+    private boolean hasArtifactMetadataPermission(
+            Session session,
+            String projectCode,
+            ArtifactStore.ArtifactKind kind
+    ) {
+        return hasPermission(session, projectCode, "vc:read")
+                || hasArtifactReadPermission(session, projectCode, kind);
+    }
+
+    /** Source file bodies are protected by the owning module permission. */
+    private boolean hasArtifactReadPermission(
+            Session session,
+            String projectCode,
+            ArtifactStore.ArtifactKind kind
+    ) {
+        return hasPermission(session, projectCode, modulePermission(kind, false));
+    }
+
+    private boolean hasArtifactWritePermission(
+            Session session,
+            String projectCode,
+            ArtifactStore.ArtifactKind kind
+    ) {
+        return hasPermission(session, projectCode, modulePermission(kind, true));
+    }
+
+    private static String modulePermission(
+            ArtifactStore.ArtifactKind kind,
+            boolean write
+    ) {
+        String action = write ? "write" : "read";
+        return switch (kind) {
+            case PAGE, COMPONENT -> "component:" + action;
+            case TABLE, PROCEDURE, VIEW, FUNCTION, DATABASE_SCRIPT -> "db:" + action;
+            case EASY_WEBSERVICE, JAVA_MODULE -> "webservice:" + action;
+        };
+    }
+
     private static ArtifactStore.ArtifactKind resolveKind(HTTP.Request request) {
         String kind = request.pathParam("kind");
         return ArtifactStore.ArtifactKind.fromId(kind);
+    }
+
+    private static void validateArtifactFolderContract(
+            ArtifactStore.ArtifactKind kind,
+            Map<String, byte[]> files
+    ) {
+        String kindId = kind.id();
+        if (!"page".equalsIgnoreCase(kindId)
+                && !"component".equalsIgnoreCase(kindId)) {
+            return;
+        }
+
+        long htmlEntryPoints = files.keySet().stream()
+                .filter(Objects::nonNull)
+                .map(path -> path.toLowerCase(Locale.ROOT))
+                .filter(path -> path.endsWith(".html") || path.endsWith(".htm"))
+                .count();
+
+        if (htmlEntryPoints != 1) {
+            throw new IllegalArgumentException(
+                    "A Page or Component source folder must contain exactly one HTML entry point."
+            );
+        }
     }
 
     private static void validateCommitInput(CommitInput input) {

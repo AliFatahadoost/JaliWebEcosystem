@@ -76,9 +76,16 @@ public final class ProjectDatabaseExplorer implements Core.Subsystem {
                 ON o.schema_id = s.schema_id
                AND o.is_ms_shipped = 0
                AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'FS', 'FT')
-            WHERE s.name NOT IN (N'sys', N'INFORMATION_SCHEMA')
+            WHERE s.name NOT IN (N'sys', N'INFORMATION_SCHEMA', N'guest')
+              AND NOT EXISTS (
+                    SELECT 1
+                    FROM sys.database_principals dp
+                    WHERE dp.principal_id = s.principal_id
+                      AND dp.type = 'R'
+                      AND dp.name LIKE N'db[_]%'
+              )
             GROUP BY s.schema_id, s.name
-            ORDER BY s.name
+            ORDER BY CASE WHEN s.name = N'dbo' THEN 0 ELSE 1 END, s.name
             """;
 
     private static final String OBJECT_QUERY = """
@@ -99,7 +106,14 @@ public final class ProjectDatabaseExplorer implements Core.Subsystem {
             INNER JOIN sys.schemas s
                 ON s.schema_id = o.schema_id
             WHERE s.name = ?
-              AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA')
+              AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA', N'guest')
+              AND NOT EXISTS (
+                    SELECT 1
+                    FROM sys.database_principals dp
+                    WHERE dp.principal_id = s.principal_id
+                      AND dp.type = 'R'
+                      AND dp.name LIKE N'db[_]%'
+              )
               AND o.is_ms_shipped = 0
               AND (
                     ? = N'ALL'
@@ -135,7 +149,14 @@ public final class ProjectDatabaseExplorer implements Core.Subsystem {
               AND o.name = ?
               AND o.type IN ('U', 'V')
               AND o.is_ms_shipped = 0
-              AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA')
+              AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA', N'guest')
+              AND NOT EXISTS (
+                    SELECT 1
+                    FROM sys.database_principals dp
+                    WHERE dp.principal_id = s.principal_id
+                      AND dp.type = 'R'
+                      AND dp.name LIKE N'db[_]%'
+              )
             ORDER BY c.column_id
             """;
 
@@ -222,12 +243,20 @@ public final class ProjectDatabaseExplorer implements Core.Subsystem {
                     SCHEMA_QUERY
             );
 
-            return HTTP.Response.json(Map.of(
-                    "success", true,
-                    "projectCode", access.projectCode(),
-                    "environment", access.environment().name(),
-                    "schemas", rows
-            ));
+            List<Map<String, Object>> databaseInfo = database.queryProject(
+                    access.projectCode(), access.environment(), 1,
+                    "SELECT DB_NAME() AS DatabaseName"
+            );
+            String databaseName = databaseInfo.isEmpty()
+                    ? ""
+                    : String.valueOf(databaseInfo.get(0).getOrDefault("DatabaseName", ""));
+            Map<String, Object> response = new java.util.LinkedHashMap<>();
+            response.put("success", true);
+            response.put("projectCode", access.projectCode());
+            response.put("environment", access.environment().name());
+            response.put("databaseName", databaseName);
+            response.put("schemas", rows);
+            return HTTP.Response.json(200, response);
         } catch (RuntimeException exception) {
             return databaseUnavailable("schema_listing_failed", exception);
         }

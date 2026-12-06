@@ -5,16 +5,20 @@ import io.jali.artifacts.ArtifactStore;
 import io.jali.artifacts.DependencyGraph;
 import io.jali.authentication.Authentication;
 import io.jali.authorization.Authorization;
+import io.jali.authorization.UserAccessManager;
 import io.jali.core.Core;
 import io.jali.database.Database;
 import io.jali.database.DatabaseMigrations;
 import io.jali.database.ProjectDatabaseExplorer;
+import io.jali.database.DatabaseWorkbench;
+import io.jali.database.DatabaseStageDesigner;
 import io.jali.http.HTTP;
 import io.jali.installation.Installation;
 import io.jali.logging.AuditLog;
 import io.jali.logging.Logging;
 import io.jali.projects.Projects;
 import io.jali.web.StaticResources;
+import io.jali.web.WorkbenchResources;
 import io.jali.artifacts.ArtifactIndexApi;
 import io.jali.artifacts.VersionControl;
 import io.jali.deployments.DeploymentManager;
@@ -122,7 +126,29 @@ public final class JaliApplication {
                 authorization
         );
         AuditLog auditLog = new AuditLog(database);
-                DeploymentManager deploymentManager = new DeploymentManager(
+        DatabaseWorkbench databaseWorkbench = new DatabaseWorkbench(
+                database,
+                authentication,
+                authorization,
+                projects,
+                auditLog
+        );
+        DatabaseStageDesigner databaseStageDesigner = new DatabaseStageDesigner(
+                database,
+                artifactStore,
+                artifactIndex,
+                authentication,
+                authorization,
+                auditLog
+        );
+        UserAccessManager userAccessManager = new UserAccessManager(
+                database,
+                authentication,
+                authorization,
+                projects,
+                auditLog
+        );
+        DeploymentManager deploymentManager = new DeploymentManager(
                 database,
                 projects,
                 artifactStore,
@@ -138,6 +164,7 @@ public final class JaliApplication {
                 authentication
         );
         StaticResources staticResources = new StaticResources();
+        WorkbenchResources workbenchResources = new WorkbenchResources();
 
         // Dependencies are registered before the services that consume them.
         core.registerSubsystem("logging", logging);
@@ -153,6 +180,9 @@ public final class JaliApplication {
         core.registerSubsystem("artifact-index", artifactIndex);
         core.registerSubsystem("artifact-index-api", artifactIndexApi);
         core.registerSubsystem("audit-log", auditLog);
+        core.registerSubsystem("database-workbench", databaseWorkbench);
+        core.registerSubsystem("database-stage-designer", databaseStageDesigner);
+        core.registerSubsystem("user-access-manager", userAccessManager);
         core.registerSubsystem("deployment-manager", deploymentManager);
 
         // JaliVC requires Projects, ArtifactStore, Authentication and Authorization.
@@ -161,6 +191,7 @@ public final class JaliApplication {
         // Installer needs Database, DatabaseMigrations and Authentication running.
         core.registerSubsystem("installation", installation);
         core.registerSubsystem("static-resources", staticResources);
+        core.registerSubsystem("workbench-resources", workbenchResources);
 
         registerPanelRoutes(core);
 
@@ -183,7 +214,7 @@ public final class JaliApplication {
             LOGGER.info("Home directory: " + core.homeDirectory());
             LOGGER.info("Registered subsystems: " + core.getSubsystemIds());
             LOGGER.info("Project database explorer API is registered under /api/projects/{projectCode}/database/{environment}/...");
-            LOGGER.info("First-run installer: http://127.0.0.1:" + port + "/");
+            LOGGER.info("Jali Workbench: http://127.0.0.1:" + port + "/");
             LOGGER.info("Database Explorer: http://127.0.0.1:" + port + "/database");
 
             // Keep the main thread alive until the process is stopped.
@@ -204,23 +235,8 @@ public final class JaliApplication {
      * Installation subsystem during Core startup.
      */
     private static void registerPanelRoutes(Core core) {
-        String page = installerPage();
-
-        core.http().get("/", request -> {
-            if (!isPanelRequest(core, request.localAddress().getPort())) {
-                return HTTP.Response.text(404, "Not found.");
-            }
-            return HTTP.Response.html(page);
-        });
-
-        core.http().get("/index.html", request -> {
-            if (!isPanelRequest(core, request.localAddress().getPort())) {
-                return HTTP.Response.text(404, "Not found.");
-            }
-            return HTTP.Response.html(page);
-        });
-
-        // Preserve the earlier status URL as a compatibility alias.
+        // Preserve the earlier status URL as a compatibility alias. The
+        // WorkbenchResources subsystem owns /, /index.html and /app.
         core.http().get("/api/installation/status", request -> {
             if (!isPanelRequest(core, request.localAddress().getPort())) {
                 return HTTP.Response.json(404, Map.of("error", "not_found"));
@@ -363,7 +379,7 @@ public final class JaliApplication {
                           <label for="adminUsername"><span class="en">Administrator username</span><span class="fa">نام کاربری مدیر</span></label>
                           <input id="adminUsername" autocomplete="username" required minlength="3" maxlength="80" pattern="[A-Za-z0-9._-]+">
                           <label for="adminPassword"><span class="en">Password</span><span class="fa">گذرواژه</span></label>
-                          <input id="adminPassword" type="password" autocomplete="new-password" required minlength="12">
+                          <input id="adminPassword" type="password" autocomplete="new-password" required minlength="6">
                           <label for="adminConfirm"><span class="en">Confirm password</span><span class="fa">تکرار گذرواژه</span></label>
                           <input id="adminConfirm" type="password" autocomplete="new-password" required>
                           <div class="actions"><button type="submit"><span class="en">Create administrator</span><span class="fa">ایجاد مدیر</span></button></div>

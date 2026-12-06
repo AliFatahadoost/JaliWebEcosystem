@@ -73,6 +73,7 @@ import java.util.logging.Logger;
  * TABLE
  * PROCEDURE
  * VIEW
+ * FUNCTION
  * EASY_WEBSERVICE
  * JAVA_MODULE
  *
@@ -383,6 +384,17 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
         VIEW(
                 "view",
                 "db/views"
+        ),
+
+
+        FUNCTION(
+                "function",
+                "db/functions"
+        ),
+
+        DATABASE_SCRIPT(
+                "db.script",
+                "db/scripts"
         ),
 
 
@@ -2222,6 +2234,67 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
     }
 
 
+    /**
+     * Removes an artifact ACTIVE pointer only when it still points at the
+     * expected version. This is used for compensating a failed Stage DB DDL
+     * transaction when the artifact had no previous active version.
+     *
+     * The immutable version directory is never deleted. The operation shares
+     * the same per-artifact lock used by activateVersion so a concurrent
+     * activation cannot be accidentally cleared.
+     */
+    public void clearActiveVersion(
+            String projectCode,
+            ArtifactKind kind,
+            String artifactName,
+            String expectedVersion
+    ) {
+        ensureRunning();
+        validateArtifactIdentity(projectCode, kind, artifactName);
+        VersionIdentifier.parse(expectedVersion);
+
+        ProjectInfo project = requireActiveProject(projectCode);
+        String lockKey = project.code() + "|" + kind.id() + "|" + artifactName;
+        ReentrantLock lock = artifactLocks.computeIfAbsent(
+                lockKey,
+                ignored -> new ReentrantLock()
+        );
+
+        lock.lock();
+        try {
+            Path artifactDirectory = resolveArtifactDirectory(project, kind, artifactName);
+            ensureExistingSafeDirectory(artifactDirectory);
+            Path activeFile = artifactDirectory.resolve(ACTIVE_FILE);
+            if (Files.isSymbolicLink(activeFile)) {
+                throw new IOException("ACTIVE cannot be a symbolic link.");
+            }
+            Optional<String> current = readActiveVersionName(artifactDirectory);
+            if (current.isEmpty()) {
+                return;
+            }
+            if (!current.get().equals(expectedVersion)) {
+                throw new ArtifactException(
+                        "active_version_changed",
+                        "The artifact ACTIVE pointer changed; refusing to clear a different version."
+                );
+            }
+            Files.deleteIfExists(activeFile);
+            LOGGER.info("Cleared artifact ACTIVE pointer after compensation: "
+                    + project.code() + "/" + artifactName + "/" + expectedVersion);
+        } catch (ArtifactException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new ArtifactException(
+                    "active_pointer_clear_failed",
+                    "Unable to clear the expected artifact ACTIVE pointer.",
+                    exception
+            );
+        } finally {
+            lock.unlock();
+        }
+    }
+
+
     // ========================================================
     // ACTIVE VERSION RETRIEVAL
     // ========================================================
@@ -2262,9 +2335,23 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
 
         try {
 
-            ensureExistingSafeDirectory(
-                    artifactDirectory
-            );
+            // A newly-created database object has no artifact directory yet.
+            // Treat that state as "never versioned" instead of converting the
+            // normal first-create path into active_version_read_failed.
+            if (!Files.exists(artifactDirectory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                Path safeAncestor = artifactDirectory.getParent();
+                while (safeAncestor != null
+                        && !Files.exists(safeAncestor, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    safeAncestor = safeAncestor.getParent();
+                }
+                if (safeAncestor == null) {
+                    throw new IOException("Artifact parent directory does not exist.");
+                }
+                ensureExistingSafeDirectory(safeAncestor);
+                return Optional.empty();
+            }
+
+            ensureExistingSafeDirectory(artifactDirectory);
 
 
             Optional<String> active =

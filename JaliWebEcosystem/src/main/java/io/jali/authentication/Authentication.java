@@ -738,7 +738,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         int ttlMinutes =
                 core.configuration().getSecurityInt(
                         "session.ttlMinutes",
-                        60
+                        180
                 );
 
 
@@ -959,7 +959,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         int ttlMinutes =
                 core.configuration().getSecurityInt(
                         "session.ttlMinutes",
-                        60
+                        180
                 );
 
 
@@ -2472,7 +2472,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
      * This method is intended for the installer and
      * password-management subsystem.
      *
-     * Minimum password length: 12 characters.
+     * Minimum password length: 6 characters.
      *
      * Example:
      *
@@ -2484,10 +2484,10 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             char[] password
     ) {
 
-        if (password == null || password.length < 12) {
+        if (password == null || password.length < 6) {
 
             throw new IllegalArgumentException(
-                    "Password must contain at least 12 characters."
+                    "Password must contain at least 6 characters."
             );
         }
 

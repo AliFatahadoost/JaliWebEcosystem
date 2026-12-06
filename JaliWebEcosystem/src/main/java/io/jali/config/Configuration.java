@@ -239,6 +239,21 @@ public final class Configuration {
                         "Jali Security Configuration"
                 );
 
+        // FILE050: upgrade the previous Jali default session lifetime from
+        // 60 minutes to the requested 180 minutes once. Values other than
+        // the shipped 60-minute default are treated as deliberate operator
+        // configuration and are never overwritten.
+        if ("60".equals(security.get("session.ttlMinutes"))
+                && !"true".equalsIgnoreCase(
+                        security.get("migration.sessionTtl180Applied"))) {
+            security.put("session.ttlMinutes", "180");
+            security.put("migration.sessionTtl180Applied", "true");
+            saveProperties(
+                    securityFile,
+                    security,
+                    "Jali Security Configuration"
+            );
+        }
 
         // Validate configuration before exposing it.
 
@@ -998,7 +1013,7 @@ public final class Configuration {
 
         defaults.put(
                 "session.ttlMinutes",
-                "60"
+                "180"
         );
 
 
@@ -1150,7 +1165,7 @@ public final class Configuration {
         validateIntegerRange(
                 security,
                 "session.ttlMinutes",
-                60,
+                180,
                 1,
                 43200
         );

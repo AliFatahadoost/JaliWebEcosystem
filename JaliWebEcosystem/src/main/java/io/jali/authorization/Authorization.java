@@ -908,17 +908,20 @@ public final class Authorization implements Core.Subsystem, AutoCloseable {
                         10000,
                         """
                         SELECT
-                            Code,
-                            Name,
-                            ProdPort,
-                            StagePort,
-                            ProdContext,
-                            StageContext,
-                            RootPage,
-                            IsActive
-                        FROM Projects.Projects
-                        WHERE IsActive = 1
-                        ORDER BY Name
+                            p.ProjectId,
+                            p.Code,
+                            p.Name,
+                            p.ProdPort,
+                            p.StagePort,
+                            p.ProdContext,
+                            p.StageContext,
+                            p.RootPage,
+                            p.DbName,
+                            p.IsActive,
+                            p.CreatedAt
+                        FROM Projects.Projects p
+                        WHERE p.IsActive = 1
+                        ORDER BY p.Name
                         """
                 );
             }
@@ -934,6 +937,7 @@ public final class Authorization implements Core.Subsystem, AutoCloseable {
                     10000,
                     """
                     SELECT DISTINCT
+                        p.ProjectId,
                         p.Code,
                         p.Name,
                         p.ProdPort,
@@ -941,7 +945,9 @@ public final class Authorization implements Core.Subsystem, AutoCloseable {
                         p.ProdContext,
                         p.StageContext,
                         p.RootPage,
-                        p.IsActive
+                        p.DbName,
+                        p.IsActive,
+                        p.CreatedAt
                     FROM Projects.Projects p
                     INNER JOIN Projects.Memberships m
                         ON m.ProjectId = p.ProjectId

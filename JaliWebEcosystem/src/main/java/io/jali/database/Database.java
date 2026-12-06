@@ -18,6 +18,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLXML;
+import java.sql.Statement;
 import java.sql.Types;
 
 import java.time.LocalDate;
@@ -32,6 +33,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.LinkedHashSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -1096,6 +1099,118 @@ public final class Database implements Core.Subsystem, AutoCloseable {
     }
 
 
+    /**
+     * Parses SQL Server syntax without executing the submitted statement.
+     *
+     * SET PARSEONLY is enabled only on a borrowed connection. The flag is
+     * deliberately reset in finally, on both successful and failed parses,
+     * before the connection is returned to HikariCP. If the reset fails, the
+     * connection is aborted so a parse-only session cannot be reused.
+     *
+     * This method is for editor diagnostics only. It does not execute the
+     * submitted SQL and does not grant permission to mutate a database.
+     */
+    public SqlValidationResult validateProjectSql(
+            String projectCode,
+            Environment environment,
+            String sql
+    ) {
+        if (sql == null || sql.isBlank() || sql.length() > 200_000) {
+            return new SqlValidationResult(false,
+                    "Enter SQL between 1 and 200,000 characters.", 1, 1);
+        }
+        if (sql.indexOf('\0') >= 0) {
+            return new SqlValidationResult(false,
+                    "The SQL text contains an invalid null character.", 1, 1);
+        }
+        if (Pattern.compile("(?is)\\bSET\\s+(PARSEONLY|NOEXEC)\\b").matcher(sql).find()
+                || Pattern.compile("(?im)^\\s*GO(?:\\s+\\d+)?\\s*(?:--.*)?$").matcher(sql).find()) {
+            return new SqlValidationResult(false,
+                    "SET PARSEONLY, SET NOEXEC and GO batch separators are not allowed in syntax validation.",
+                    1, 1);
+        }
+
+        HikariDataSource pool = getProjectPool(projectCode, environment);
+        Connection connection = null;
+        boolean parseOnlyEnabled = false;
+        SqlValidationResult result;
+        try {
+            connection = pool.getConnection();
+            connection.setAutoCommit(true);
+            try (Statement enable = connection.createStatement()) {
+                enable.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+                enable.execute("SET PARSEONLY ON");
+                parseOnlyEnabled = true;
+            }
+            try (Statement parser = connection.createStatement()) {
+                parser.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+                parser.execute(sql);
+            }
+            result = new SqlValidationResult(true, "SQL syntax is valid.", null, null);
+        } catch (SQLException exception) {
+            Integer line = null;
+            String message = exception.getMessage() == null
+                    ? "SQL Server rejected the syntax." : exception.getMessage();
+            Matcher matcher = Pattern.compile("(?i)\\bLine\\s+(\\d+)").matcher(message);
+            if (matcher.find()) {
+                try { line = Integer.parseInt(matcher.group(1)); }
+                catch (NumberFormatException ignored) { line = null; }
+            }
+            result = new SqlValidationResult(false, message, line, 1);
+        } finally {
+            if (connection != null) {
+                if (parseOnlyEnabled) {
+                    try (Statement reset = connection.createStatement()) {
+                        reset.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+                        reset.execute("SET PARSEONLY OFF");
+                        parseOnlyEnabled = false;
+                    } catch (SQLException resetFailure) {
+                        try {
+                            connection.abort(java.util.concurrent.ForkJoinPool.commonPool());
+                        } catch (SQLException abortFailure) {
+                            resetFailure.addSuppressed(abortFailure);
+                        }
+                    }
+                }
+                try { connection.close(); } catch (SQLException ignored) { }
+            }
+        }
+        return result;
+    }
+
+    /** Result of non-executing SQL Server syntax validation. */
+    public record SqlValidationResult(
+            boolean valid,
+            String message,
+            Integer line,
+            Integer column
+    ) {
+    }
+
+    /** A bounded result set returned by a Stage SQL script batch. */
+    public record ScriptResultSet(
+            List<String> columns,
+            List<Map<String, Object>> rows,
+            boolean truncated
+    ) {
+        public ScriptResultSet {
+            columns = List.copyOf(columns == null ? List.of() : columns);
+            rows = List.copyOf(rows == null ? List.of() : rows);
+        }
+    }
+
+    /** Result sets and update counts produced by one SQL Server batch. */
+    public record ScriptExecutionResult(
+            List<ScriptResultSet> resultSets,
+            List<Integer> updateCounts
+    ) {
+        public ScriptExecutionResult {
+            resultSets = List.copyOf(resultSets == null ? List.of() : resultSets);
+            updateCounts = List.copyOf(updateCounts == null ? List.of() : updateCounts);
+        }
+    }
+
+
     // ========================================================
     // TRANSACTIONS
     // ========================================================
@@ -1378,6 +1493,90 @@ public final class Database implements Core.Subsystem, AutoCloseable {
                         "Transaction command failed.",
                         exception
                 );
+            }
+        }
+
+
+        /**
+         * Executes a complete SQL Server batch and captures every result set
+         * and update count while remaining inside the Jali-owned transaction.
+         * This is used by the Stage Query Editor so stored procedures and
+         * multi-statement scripts can return the same kind of result data the
+         * developer expects from SSMS.
+         *
+         * <p>Each result set is capped independently. The SQL script itself is
+         * not silently truncated; only rows sent back to the browser are
+         * bounded.</p>
+         */
+        /**
+         * Verifies that a user script has not committed or rolled back the
+         * transaction owned by Jali. SQL Server permits nested transactions;
+         * the script may BEGIN/COMMIT its own nested scope, but it must leave
+         * the outer transaction active and committable before Jali versions
+         * the script.
+         */
+        public void verifyManagedTransaction() {
+            ensureActive();
+            try (Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery(
+                         "SELECT @@TRANCOUNT AS TransactionCount, XACT_STATE() AS TransactionState")) {
+                if (!resultSet.next()) {
+                    throw new SQLException("SQL Server did not return transaction state.");
+                }
+                int transactionCount = resultSet.getInt("TransactionCount");
+                int transactionState = resultSet.getInt("TransactionState");
+                if (transactionCount < 1 || transactionState != 1) {
+                    throw new SQLException("The SQL script left Jali's transaction closed or uncommittable. "
+                            + "Finish or roll back nested transactions inside the script, then run it again.");
+                }
+            } catch (SQLException exception) {
+                throw new DatabaseException("The SQL script changed Jali's transaction boundary.", exception);
+            }
+        }
+
+
+        public ScriptExecutionResult executeScriptBatch(
+                String sql,
+                int maxRowsPerResultSet
+        ) {
+            ensureActive();
+            if (sql == null || sql.isBlank()) {
+                throw new IllegalArgumentException("A SQL script batch is required.");
+            }
+            if (maxRowsPerResultSet < 1 || maxRowsPerResultSet > 2_000) {
+                throw new IllegalArgumentException("The result row limit must be between 1 and 2,000.");
+            }
+
+            List<ScriptResultSet> resultSets = new ArrayList<>();
+            List<Integer> updateCounts = new ArrayList<>();
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+                statement.setMaxRows(maxRowsPerResultSet + 1);
+                boolean hasResultSet = statement.execute(sql);
+                int resultSequence = 0;
+                while (true) {
+                    resultSequence++;
+                    if (resultSequence > 100) {
+                        throw new SQLException("The SQL batch produced too many result sections.");
+                    }
+                    if (hasResultSet) {
+                        try (ResultSet resultSet = statement.getResultSet()) {
+                            if (resultSet != null) {
+                                resultSets.add(readScriptResultSet(resultSet, maxRowsPerResultSet));
+                            }
+                        }
+                    } else {
+                        int updateCount = statement.getUpdateCount();
+                        if (updateCount == -1) {
+                            break;
+                        }
+                        updateCounts.add(updateCount);
+                    }
+                    hasResultSet = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+                }
+                return new ScriptExecutionResult(resultSets, updateCounts);
+            } catch (SQLException exception) {
+                throw new DatabaseException("Stage SQL script batch execution failed.", exception);
             }
         }
 
@@ -1697,6 +1896,41 @@ public final class Database implements Core.Subsystem, AutoCloseable {
      *
      * ]
      */
+    private static ScriptResultSet readScriptResultSet(
+            ResultSet resultSet,
+            int maxRows
+    ) throws SQLException {
+        ResultSetMetaData metadata = resultSet.getMetaData();
+        int columnCount = metadata.getColumnCount();
+        List<String> columns = new ArrayList<>(columnCount);
+        for (int i = 1; i <= columnCount; i++) {
+            String label = metadata.getColumnLabel(i);
+            if (label == null || label.isBlank()) label = metadata.getColumnName(i);
+            columns.add(label == null || label.isBlank() ? "Column" + i : label);
+        }
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        boolean truncated = false;
+        while (resultSet.next()) {
+            if (rows.size() >= maxRows) {
+                truncated = true;
+                break;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            Map<String, Integer> duplicateCounts = new LinkedHashMap<>();
+            for (int i = 1; i <= columnCount; i++) {
+                String label = columns.get(i - 1);
+                int occurrence = duplicateCounts.merge(label, 1, Integer::sum);
+                String key = occurrence > 1 ? label + "#" + occurrence : label;
+                Object value = resultSet.getObject(i);
+                row.put(key, normalizeColumnValue(value));
+            }
+            rows.add(Collections.unmodifiableMap(row));
+        }
+        return new ScriptResultSet(columns, rows, truncated);
+    }
+
+
     private static List<Map<String, Object>> readRows(
             ResultSet resultSet
     ) throws SQLException {
@@ -1926,6 +2160,12 @@ public final class Database implements Core.Subsystem, AutoCloseable {
             return decimal;
         }
 
+        // The Microsoft JDBC driver may return vendor wrappers such as
+        // microsoft.sql.DateTimeOffset. Keep their exact textual value so
+        // script result sets remain JSON serializable without extra modules.
+        if (value.getClass().getName().startsWith("microsoft.sql.")) {
+            return value.toString();
+        }
 
         return value;
     }
