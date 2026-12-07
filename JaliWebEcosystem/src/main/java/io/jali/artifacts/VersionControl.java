@@ -4,8 +4,10 @@ import io.jali.authentication.Authentication;
 import io.jali.authentication.Authentication.Session;
 import io.jali.authorization.Authorization;
 import io.jali.core.Core;
+import io.jali.database.Database;
 import io.jali.http.HTTP;
 import io.jali.projects.Projects;
+import io.jali.webservices.WebServices;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -21,6 +23,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -59,15 +66,14 @@ import java.util.logging.Logger;
  * Source files are text artifacts. Individual file retrieval rejects bytes
  * that are not valid UTF-8 instead of silently corrupting them.
  *
- * The shared HTTP server currently has a 1 MiB request-body limit. This
- * service deliberately caps the total UTF-8 source payload of a single
- * commit below that limit. Larger uploads need a separate bounded/chunked
- * upload protocol rather than increasing the global HTTP limit casually.
+ * The shared HTTP server allows bounded binary uploads for writable files;
+ * version-control source commits retain their smaller, explicit 850 KiB cap.
  */
 public final class VersionControl implements Core.Subsystem {
 
     private static final Logger LOGGER =
             Logger.getLogger(VersionControl.class.getName());
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final String BASE_ROUTE =
             "/api/projects/{projectCode}/vc";
@@ -102,6 +108,9 @@ public final class VersionControl implements Core.Subsystem {
     private final Projects projects;
     private final Authentication authentication;
     private final Authorization authorization;
+    private final WebServices webServices;
+    private final ArtifactIndex artifactIndex;
+    private final Database database;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
 
@@ -122,22 +131,46 @@ public final class VersionControl implements Core.Subsystem {
             Authentication authentication,
             Authorization authorization
     ) {
-        this.artifactStore = Objects.requireNonNull(
-                artifactStore,
-                "ArtifactStore is required."
-        );
-        this.projects = Objects.requireNonNull(
-                projects,
-                "Projects is required."
-        );
-        this.authentication = Objects.requireNonNull(
-                authentication,
-                "Authentication is required."
-        );
-        this.authorization = Objects.requireNonNull(
-                authorization,
-                "Authorization is required."
-        );
+        this(artifactStore, projects, authentication, authorization, null, null, null);
+    }
+
+    public VersionControl(
+            ArtifactStore artifactStore,
+            Projects projects,
+            Authentication authentication,
+            Authorization authorization,
+            WebServices webServices
+    ) {
+        this(artifactStore, projects, authentication, authorization, webServices, null, null);
+    }
+
+    public VersionControl(
+            ArtifactStore artifactStore,
+            Projects projects,
+            Authentication authentication,
+            Authorization authorization,
+            WebServices webServices,
+            ArtifactIndex artifactIndex
+    ) {
+        this(artifactStore, projects, authentication, authorization, webServices, artifactIndex, null);
+    }
+
+    public VersionControl(
+            ArtifactStore artifactStore,
+            Projects projects,
+            Authentication authentication,
+            Authorization authorization,
+            WebServices webServices,
+            ArtifactIndex artifactIndex,
+            Database database
+    ) {
+        this.artifactStore = Objects.requireNonNull(artifactStore, "ArtifactStore is required.");
+        this.projects = Objects.requireNonNull(projects, "Projects is required.");
+        this.authentication = Objects.requireNonNull(authentication, "Authentication is required.");
+        this.authorization = Objects.requireNonNull(authorization, "Authorization is required.");
+        this.webServices = webServices;
+        this.artifactIndex = artifactIndex;
+        this.database = database;
     }
 
     /** Registers the project-scoped JaliVC HTTP routes. */
@@ -152,7 +185,9 @@ public final class VersionControl implements Core.Subsystem {
         if (!projects.isRunning()
                 || !artifactStore.isRunning()
                 || !authentication.isRunning()
-                || !authorization.isRunning()) {
+                || !authorization.isRunning()
+                || (artifactIndex != null && !artifactIndex.isRunning())
+                || (database != null && !database.isRunning())) {
             running.set(false);
             throw new IllegalStateException(
                     "Projects, ArtifactStore, Authentication and Authorization "
@@ -597,6 +632,14 @@ public final class VersionControl implements Core.Subsystem {
                 files.put(entry.getKey(), content);
             }
 
+            // JaliUtils is a standard helper in every user-authored Java
+            // module/package. Enforce the import at the API boundary as well
+            // as in the browser editor so direct API clients cannot bypass it.
+            if (kind == ArtifactStore.ArtifactKind.JAVA_MODULE
+                    || kind == ArtifactStore.ArtifactKind.JAVA_PACKAGE) {
+                ensureJaliUtilsImports(files);
+            }
+
             // Enforce the Page/Component folder contract at the API boundary,
             // not only in the browser UI. A Page or Component version is one
             // source folder with exactly one HTML entry point and any number
@@ -618,6 +661,36 @@ public final class VersionControl implements Core.Subsystem {
                 }
             }
 
+            // Web Service definitions are validated by their runtime before a
+            // version is published. Easy Web Services receive an engine-built,
+            // exact procedure-version edge; Java Modules receive exact
+            // custom-package version edges from module.json. Callers cannot
+            // forge either dependency set.
+            if (kind == ArtifactStore.ArtifactKind.EASY_WEBSERVICE
+                    || kind == ArtifactStore.ArtifactKind.JAVA_MODULE
+                    || kind == ArtifactStore.ArtifactKind.JAVA_PACKAGE
+                    || kind == ArtifactStore.ArtifactKind.JAVASCRIPT_LIBRARY
+                    || kind == ArtifactStore.ArtifactKind.CSS_LIBRARY
+                    || kind == ArtifactStore.ArtifactKind.PAGE
+                    || kind == ArtifactStore.ArtifactKind.COMPONENT) {
+                if (webServices == null || !webServices.isRunning()) {
+                    return HTTP.Response.json(503, Map.of(
+                            "error", "webservices_unavailable",
+                            "message", "The Stage Web Services subsystem is not available."
+                    ));
+                }
+                List<ArtifactStore.ArtifactDependency> validatedDependencies =
+                        webServices.validateAndBuildDependencies(projectCode, kind, artifactName, files);
+                // For UI artifacts, the server derives the complete dependency
+                // set from the committed HTML/CSS/JS and the active Component and
+                // shared-library definitions. Never merge browser-supplied edges
+                // with these generated edges: the same Component/library can be
+                // reported by both sources, producing duplicate or contradictory
+                // pins and causing ArtifactStore to reject the commit.
+                dependencies.clear();
+                dependencies.addAll(validatedDependencies);
+            }
+
             ArtifactStore.CommitRequest commitRequest =
                     new ArtifactStore.CommitRequest(
                             input.message(),
@@ -637,11 +710,13 @@ public final class VersionControl implements Core.Subsystem {
                     commitRequest
             );
 
-            return HTTP.Response.json(201, Map.of(
-                    "success", true,
-                    "message", "Artifact version committed.",
-                    "version", committed
-            ));
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("success", true);
+            response.put("message", "Artifact version committed.");
+            response.put("version", committed);
+            response.put("stageUpdatedAutomatically", true);
+            response.put("indexSync", synchronizeArtifactIndex(projectCode));
+            return HTTP.Response.json(201, response);
         } catch (IllegalArgumentException exception) {
             return badRequest("invalid_commit_request", safeMessage(exception));
         } catch (ArtifactStore.ArtifactException exception) {
@@ -688,21 +763,57 @@ public final class VersionControl implements Core.Subsystem {
             }
             String artifactName = request.pathParam("artifactName");
 
+            String requestedVersion = input.version().trim();
+            ArtifactStore.ArtifactVersion requestedArtifact = artifactStore.getVersion(
+                    projectCode, kind, artifactName, requestedVersion).orElse(null);
+            if (requestedArtifact == null) {
+                return notFound("artifact_version_not_found");
+            }
+            String currentVersion = artifactStore.getActiveVersion(projectCode, kind, artifactName).orElse(null);
+            boolean databaseSchemaApplied = false;
+            if (!Objects.equals(currentVersion, requestedVersion) && isDatabaseArtifact(kind)) {
+                if (database == null || !database.isRunning()) {
+                    return HTTP.Response.json(503, Map.of(
+                            "success", false,
+                            "error", "stage_database_unavailable",
+                            "message", "The Stage database service is unavailable; the database artifact ACTIVE pointer was not changed."
+                    ));
+                }
+                if (!authorization.hasPermission(session, projectCode, "db:execute")) {
+                    return forbidden();
+                }
+                String unsupported = databaseVersionActivationBlocker(projectCode, kind, artifactName, requestedVersion);
+                if (unsupported != null) {
+                    return HTTP.Response.json(409, Map.of(
+                            "success", false,
+                            "error", "database_version_restore_requires_migration",
+                            "message", unsupported,
+                            "kind", kind.id(),
+                            "artifactName", artifactName,
+                            "requestedVersion", requestedVersion
+                    ));
+                }
+                databaseSchemaApplied = applyHistoricalDatabaseVersion(projectCode, kind, artifactName, requestedVersion);
+            }
+
             artifactStore.activateVersion(
                     projectCode,
                     kind,
                     artifactName,
-                    input.version()
+                    requestedVersion
             );
 
             Optional<ArtifactStore.ArtifactVersion> active =
                     artifactStore.getActiveArtifact(projectCode, kind, artifactName);
 
-            return HTTP.Response.json(Map.of(
-                    "success", true,
-                    "message", "Artifact version activated.",
-                    "activeVersion", active.orElseThrow()
-            ));
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("success", true);
+            response.put("message", "Artifact version activated. Stage now serves this ACTIVE version.");
+            response.put("activeVersion", active.orElseThrow());
+            response.put("stageUpdatedAutomatically", true);
+            if (isDatabaseArtifact(kind)) response.put("stageDatabaseDefinitionApplied", databaseSchemaApplied);
+            response.put("indexSync", synchronizeArtifactIndex(projectCode));
+            return HTTP.Response.json(response);
         } catch (IllegalArgumentException exception) {
             return badRequest("invalid_activation_request", safeMessage(exception));
         } catch (ArtifactStore.ArtifactException exception) {
@@ -710,6 +821,213 @@ public final class VersionControl implements Core.Subsystem {
         } catch (RuntimeException exception) {
             LOGGER.log(Level.WARNING, "Artifact activation failed.", exception);
             return internalError("artifact_activation_failed");
+        }
+    }
+
+    private static boolean isDatabaseArtifact(ArtifactStore.ArtifactKind kind) {
+        return kind == ArtifactStore.ArtifactKind.DATABASE_SCRIPT
+                || kind == ArtifactStore.ArtifactKind.TABLE
+                || kind == ArtifactStore.ArtifactKind.PROCEDURE
+                || kind == ArtifactStore.ArtifactKind.VIEW
+                || kind == ArtifactStore.ArtifactKind.FUNCTION;
+    }
+
+    /**
+     * Historical programmable-object versions can be applied safely with
+     * CREATE OR ALTER. A Table rollback is intentionally blocked until Jali
+     * has a previewable, data-preserving schema diff; changing its ACTIVE
+     * pointer without changing SQL Server would be misleading.
+     */
+    private String databaseVersionActivationBlocker(
+            String projectCode,
+            ArtifactStore.ArtifactKind kind,
+            String artifactName,
+            String version
+    ) {
+        Map<String, byte[]> files = artifactStore.readFiles(projectCode, kind, artifactName, version);
+        Map<String, Object> metadata = readDatabaseMetadata(files);
+        if (kind == ArtifactStore.ArtifactKind.TABLE) {
+            return "Historical Table activation is blocked because it may require dropping or narrowing columns and could destroy Stage rows. Use a forward Table migration for now; a data-preserving schema restore workflow is required before Table rollback can be enabled.";
+        }
+        if (kind == ArtifactStore.ArtifactKind.DATABASE_SCRIPT) {
+            String objectType = stringValue(metadata.get("objectType"));
+            if (!"SCHEMA".equalsIgnoreCase(objectType) || files.get("script.sql") == null) {
+                return "This generic database script is not a supported schema-only artifact. Only versioned CREATE SCHEMA definitions can be re-applied automatically.";
+            }
+            return null;
+        }
+        if (kind == ArtifactStore.ArtifactKind.PROCEDURE
+                || kind == ArtifactStore.ArtifactKind.VIEW
+                || kind == ArtifactStore.ArtifactKind.FUNCTION) {
+            if (Boolean.parseBoolean(String.valueOf(metadata.get("deleted")))) {
+                if (isBlank(metadata.get("schema")) || isBlank(metadata.get("objectName"))) {
+                    return "The historical deletion record does not contain a valid schema and object name.";
+                }
+                return null;
+            }
+            if (files.get("definition.sql") == null) {
+                return "The selected historical database object version has no definition.sql source to restore.";
+            }
+            return null;
+        }
+        return null;
+    }
+
+    private boolean applyHistoricalDatabaseVersion(
+            String projectCode,
+            ArtifactStore.ArtifactKind kind,
+            String artifactName,
+            String version
+    ) {
+        Map<String, byte[]> files = artifactStore.readFiles(projectCode, kind, artifactName, version);
+        Map<String, Object> metadata = readDatabaseMetadata(files);
+        boolean deleted = Boolean.parseBoolean(String.valueOf(metadata.get("deleted")));
+
+        if (kind == ArtifactStore.ArtifactKind.DATABASE_SCRIPT) {
+            String schema = stringValue(metadata.get("schema"));
+            byte[] script = files.get("script.sql");
+            if (isBlank(schema) || script == null) {
+                throw new IllegalArgumentException("The selected Schema version is missing its schema name or script.sql.");
+            }
+            List<Map<String, Object>> exists = database.queryProject(projectCode, Database.Environment.STAGE, 1,
+                    "SELECT COUNT(*) AS ObjectCount FROM sys.schemas WHERE name = ?", schema);
+            if (!exists.isEmpty() && numericValue(exists.get(0).get("ObjectCount")) > 0) return false;
+            database.executeProjectScriptBatches(projectCode, Database.Environment.STAGE,
+                    splitSqlBatches(new String(script, StandardCharsets.UTF_8)), 50);
+            return true;
+        }
+
+        String schema = stringValue(metadata.get("schema"));
+        String objectName = stringValue(metadata.get("objectName"));
+        if (isBlank(schema) || isBlank(objectName)) {
+            throw new IllegalArgumentException("The selected database object version is missing its schema or object name metadata.");
+        }
+        String qualified = quoteSqlIdentifier(schema) + "." + quoteSqlIdentifier(objectName);
+        if (deleted) {
+            String type = switch (kind) {
+                case PROCEDURE -> "PROCEDURE";
+                case VIEW -> "VIEW";
+                case FUNCTION -> "FUNCTION";
+                default -> throw new IllegalArgumentException("Unsupported historical database deletion type.");
+            };
+            database.executeProjectScriptBatches(projectCode, Database.Environment.STAGE,
+                    List.of("DROP " + type + " IF EXISTS " + qualified), 50);
+            return true;
+        }
+
+        byte[] source = files.get("definition.sql");
+        if (source == null) throw new IllegalArgumentException("The selected database object version has no definition.sql.");
+        String sql = new String(source, StandardCharsets.UTF_8);
+        List<String> batches = splitSqlBatches(sql);
+        boolean foundDefinition = false;
+        List<String> restored = new ArrayList<>();
+        for (String batch : batches) {
+            String transformed = normalizeCreateOrAlter(batch, kind);
+            if (!transformed.equals(batch)) foundDefinition = true;
+            if (containsProgrammableDdlHeader(transformed, kind)) foundDefinition = true;
+            restored.add(transformed);
+        }
+        if (!foundDefinition) {
+            throw new IllegalArgumentException("The historical SQL source does not contain a supported CREATE/ALTER definition for " + kind.id() + ".");
+        }
+        for (String batch : restored) {
+            if (Pattern.compile("(?i)\\b(?:USE\\s+|CREATE\\s+DATABASE\\b)").matcher(
+                    batch.replaceAll("(?m)--.*$", " ").replaceAll("(?s)/\\*.*?\\*/", " ")).find()) {
+                throw new IllegalArgumentException("Historical database source cannot switch databases or create another database.");
+            }
+        }
+        database.executeProjectScriptBatches(projectCode, Database.Environment.STAGE, restored, 50);
+        return true;
+    }
+
+    private static Map<String, Object> readDatabaseMetadata(Map<String, byte[]> files) {
+        byte[] bytes = files.get("object.json");
+        if (bytes == null) bytes = files.get("execution.json");
+        if (bytes == null) return Map.of();
+        try {
+            return JSON.readValue(bytes, new TypeReference<Map<String, Object>>() { });
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("Database artifact metadata is unreadable.", exception);
+        }
+    }
+
+    private static String normalizeCreateOrAlter(String sql, ArtifactStore.ArtifactKind kind) {
+        String token = switch (kind) {
+            case PROCEDURE -> "PROCEDURE";
+            case VIEW -> "VIEW";
+            case FUNCTION -> "FUNCTION";
+            default -> null;
+        };
+        if (token == null) return sql;
+        Pattern header = Pattern.compile("(?is)(CREATE\\s+(?:OR\\s+ALTER\\s+)?|ALTER\\s+)(PROCEDURE|PROC|VIEW|FUNCTION)\\b");
+        Matcher matcher = header.matcher(sql);
+        if (!matcher.find()) return sql;
+        String replacement = "CREATE OR ALTER " + token;
+        return matcher.replaceFirst(Matcher.quoteReplacement(replacement));
+    }
+
+    private static boolean containsProgrammableDdlHeader(String sql, ArtifactStore.ArtifactKind kind) {
+        String token = switch (kind) {
+            case PROCEDURE -> "(?:PROCEDURE|PROC)";
+            case VIEW -> "VIEW";
+            case FUNCTION -> "FUNCTION";
+            default -> "(?!)";
+        };
+        return Pattern.compile("(?is)\\bCREATE\\s+(?:OR\\s+ALTER\\s+)?" + token + "\\b").matcher(sql).find();
+    }
+
+    private static List<String> splitSqlBatches(String sql) {
+        List<String> batches = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String line : sql.split("\\R", -1)) {
+            if (line.trim().matches("(?i)^GO(?:\\s+\\d+)?$")) {
+                if (!current.toString().isBlank()) batches.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(line).append('\n');
+            }
+        }
+        if (!current.toString().isBlank()) batches.add(current.toString());
+        return batches;
+    }
+
+    private static String quoteSqlIdentifier(String identifier) {
+        if (identifier == null || identifier.isBlank() || identifier.length() > 128) {
+            throw new IllegalArgumentException("A valid SQL identifier is required.");
+        }
+        return "[" + identifier.replace("]", "]]" ) + "]";
+    }
+
+    private static boolean isBlank(Object value) {
+        return value == null || value.toString().isBlank();
+    }
+
+    private static String stringValue(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static long numericValue(Object value) {
+        if (value instanceof Number number) return number.longValue();
+        try { return value == null ? 0L : Long.parseLong(value.toString()); }
+        catch (NumberFormatException ignored) { return 0L; }
+    }
+
+    private Map<String, Object> synchronizeArtifactIndex(String projectCode) {
+        if (artifactIndex == null) {
+            return Map.of("successful", false, "message", "Artifact index synchronization is not connected.");
+        }
+        try {
+            ArtifactIndex.IndexReport report = artifactIndex.synchronizeProject(projectCode);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("successful", report.successful());
+            result.put("indexedVersions", report.indexedVersions());
+            result.put("indexedDependencies", report.indexedDependencies());
+            result.put("completedAt", report.completedAt() == null ? null : report.completedAt().toString());
+            result.put("error", report.error());
+            return result;
+        } catch (RuntimeException exception) {
+            LOGGER.log(Level.WARNING, "Artifact committed/activated but metadata index synchronization failed for " + projectCode + ".", exception);
+            return Map.of("successful", false, "message", "Artifact was saved, but metadata index synchronization failed. Deployment planning remains blocked until the index is rebuilt.");
         }
     }
 
@@ -770,15 +1088,33 @@ public final class VersionControl implements Core.Subsystem {
     ) {
         String action = write ? "write" : "read";
         return switch (kind) {
-            case PAGE, COMPONENT -> "component:" + action;
+            case PAGE, COMPONENT, JAVASCRIPT_LIBRARY, CSS_LIBRARY -> "component:" + action;
             case TABLE, PROCEDURE, VIEW, FUNCTION, DATABASE_SCRIPT -> "db:" + action;
-            case EASY_WEBSERVICE, JAVA_MODULE -> "webservice:" + action;
+            case EASY_WEBSERVICE, JAVA_MODULE, JAVA_PACKAGE -> "webservice:" + action;
         };
     }
 
     private static ArtifactStore.ArtifactKind resolveKind(HTTP.Request request) {
         String kind = request.pathParam("kind");
         return ArtifactStore.ArtifactKind.fromId(kind);
+    }
+
+    private static void ensureJaliUtilsImports(Map<String, byte[]> files) {
+        files.replaceAll((path, bytes) -> {
+            if (path == null || !path.toLowerCase(Locale.ROOT).endsWith(".java") || bytes == null) {
+                return bytes;
+            }
+            String source = new String(bytes, StandardCharsets.UTF_8);
+            if (Pattern.compile("(?m)^\\s*import\\s+io\\.jali\\.utils\\.(?:JaliUtils|\\*)\\s*;").matcher(source).find()) {
+                return bytes;
+            }
+            Matcher packageLine = Pattern.compile("(?m)^(\\s*package\\s+[^;]+;)").matcher(source);
+            String updated = packageLine.find()
+                    ? packageLine.replaceFirst(Matcher.quoteReplacement(packageLine.group(1)
+                            + "\n\nimport io.jali.utils.JaliUtils;"))
+                    : "import io.jali.utils.JaliUtils;\n\n" + source;
+            return updated.getBytes(StandardCharsets.UTF_8);
+        });
     }
 
     private static void validateArtifactFolderContract(

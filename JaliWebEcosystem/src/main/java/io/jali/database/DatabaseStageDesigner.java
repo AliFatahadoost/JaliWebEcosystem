@@ -90,17 +90,11 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
                     + "(?:\\[([^\\]]+)\\]|([A-Za-z_][A-Za-z0-9_$#@]*))(?=\\s|\\(|$)"
     );
     private static final Pattern GO_LINE = Pattern.compile("(?im)^[ \\t]*GO[ \\t]*(?:--.*)?$");
+    // The SQL editor is deliberately project-Stage scoped. The only SQL
+    // commands rejected at this layer are connection-context switching and
+    // creation of another database.
     private static final Pattern UNSAFE_DATABASE_COMMAND = Pattern.compile(
-            "(?i)\\b(?:USE\\s+[^;\\r\\n]+|CREATE\\s+DATABASE\\b|ALTER\\s+DATABASE\\b|DROP\\s+DATABASE\\b|"
-                    + "BACKUP\\s+(?:DATABASE|LOG)\\b|RESTORE\\s+(?:DATABASE|LOG)\\b|ALTER\\s+AUTHORIZATION\\s+ON\\s+DATABASE\\b|SHUTDOWN\\b|RECONFIGURE\\b|"
-                    + "SP_CONFIGURE\\b|XP_CMDSHELL\\b|OPENROWSET\\b|OPENDATASOURCE\\b|OPENQUERY\\b|BULK\\s+INSERT\\b|OPENXML\\b|"
-                    + "CREATE\\s+(?:LOGIN|SERVER|ENDPOINT|LINKED\\s+SERVER|AVAILABILITY\\s+GROUP|SERVER\\s+ROLE|CREDENTIAL|SERVER\\s+AUDIT)\\b|"
-                    + "ALTER\\s+(?:LOGIN|SERVER|ENDPOINT|LINKED\\s+SERVER|AVAILABILITY\\s+GROUP|SERVER\\s+ROLE|CREDENTIAL|SERVER\\s+AUDIT)\\b|"
-                    + "DROP\\s+(?:LOGIN|SERVER|ENDPOINT|LINKED\\s+SERVER|AVAILABILITY\\s+GROUP|SERVER\\s+ROLE|CREDENTIAL|SERVER\\s+AUDIT)\\b|"
-                    + "CREATE\\s+(?:DATABASE\\s+SCOPED\\s+CREDENTIAL|EXTERNAL\\s+(?:DATA\\s+SOURCE|FILE\\s+FORMAT|LIBRARY|TABLE))\\b|"
-                    + "ALTER\\s+(?:DATABASE\\s+SCOPED\\s+CREDENTIAL|EXTERNAL\\s+(?:DATA\\s+SOURCE|FILE\\s+FORMAT|LIBRARY|TABLE))\\b|"
-                    + "DROP\\s+(?:DATABASE\\s+SCOPED\\s+CREDENTIAL|EXTERNAL\\s+(?:DATA\\s+SOURCE|FILE\\s+FORMAT|LIBRARY|TABLE))\\b|"
-                    + "SET\\s+(?:PARSEONLY|NOEXEC|FMTONLY)\\b)"
+            "(?i)\\b(?:USE\\s+(?:\\[[^\\]]+\\]|\"(?:\"\"|[^\"])+\"|[A-Za-z_#@][A-Za-z0-9_$#@]*)|CREATE\\s+DATABASE\\b)"
     );
     private static final Pattern CROSS_DATABASE_REFERENCE = Pattern.compile(
             "(?i)(?:(?:FROM|JOIN|APPLY|UPDATE|INTO|REFERENCES|FOR|EXEC(?:UTE)?)\\s+(?:"
@@ -361,8 +355,9 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
     /**
      * Executes a Stage SQL script. Data/query operations are audited but are
      * not source commits. Persistent database structure changes are versioned
-     * only after SQL Server executes them successfully. Database/server
-     * administration and connection-context switching remain blocked.
+     * only after SQL Server executes them successfully. The only prohibited
+     * commands are USE and CREATE DATABASE; scripts execute on the selected
+     * project's Stage connection.
      */
     private HTTP.Response handleExecuteScript(HTTP.Request request) {
         Access access = authorizeStageWrite(request, true);
@@ -571,16 +566,29 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
         for (String batch : batches) {
             String neutral = neutralizeSqlForSafety(batch);
             if (UNSAFE_DATABASE_COMMAND.matcher(neutral).find()) {
-                return "This editor is scoped to the selected project database. Database creation/change/deletion, database-context switching and server-level administration are reserved by Jali. SQL Server transaction statements are allowed when they leave Jali’s outer transaction active and committable.";
+                return "USE and CREATE DATABASE are not allowed in the project SQL editor. Other SQL statements are permitted against the selected Stage database.";
             }
-            String dbccError = validateDbccScope(batch, neutral);
-            if (dbccError != null) return dbccError;
-            String dynamicError = validateDynamicSqlInvocation(batch, neutral, dynamicDepth);
-            if (dynamicError != null) return dynamicError;
-            String qualifiedReferenceSql = preserveBracketedIdentifiersForReferenceCheck(batch);
-            if (CROSS_DATABASE_REFERENCE.matcher(qualifiedReferenceSql).find()) {
-                return "Cross-database, linked-server and JaliSystemDB references are not permitted. This editor is scoped to the selected project database.";
-            }
+            // Inspect constant dynamic-SQL literals too, so EXEC(N'USE ...')
+            // cannot bypass the same two-command restriction. Variable-built
+            // dynamic SQL remains the database author's responsibility; it is
+            // not rejected merely because it uses dynamic SQL.
+            String dynamicLiteralError = validateForbiddenCommandsInDynamicLiterals(batch, dynamicDepth);
+            if (dynamicLiteralError != null) return dynamicLiteralError;
+        }
+        return null;
+    }
+
+    private static String validateForbiddenCommandsInDynamicLiterals(String sql, int depth) {
+        if (sql == null || sql.isBlank() || depth >= 4) return null;
+        Pattern dynamicLiteral = Pattern.compile(
+                "(?is)\\bEXEC(?:UTE)?\\s*(?:\\(\\s*N?'((?:''|[^'])*)'\\s*\\)|"
+                        + "(?:(?:SYS|DBO)\\.)?SP_EXECUTESQL\\s+N?'((?:''|[^'])*)')"
+        );
+        Matcher matcher = dynamicLiteral.matcher(sql);
+        while (matcher.find()) {
+            String nested = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            String error = validateDatabaseScriptSafety(nested.replace("''", "'"), depth + 1);
+            if (error != null) return error;
         }
         return null;
     }
@@ -1673,21 +1681,10 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
             Access access,
             List<String> sqlBatches
     ) {
-        return database.transactionProject(
-                access.projectCode(), Database.Environment.STAGE,
-                transaction -> {
-                    List<Database.ScriptResultSet> resultSets = new ArrayList<>();
-                    List<Integer> updateCounts = new ArrayList<>();
-                    for (String batch : sqlBatches) {
-                        if (batch == null || batch.isBlank()) continue;
-                        Database.ScriptExecutionResult execution = transaction.executeScriptBatch(batch, 500);
-                        resultSets.addAll(execution.resultSets());
-                        updateCounts.addAll(execution.updateCounts());
-                    }
-                    transaction.verifyManagedTransaction();
-                    return new ScriptCommitResult(List.of(), List.of(), resultSets, updateCounts);
-                }
-        );
+        Database.ScriptExecutionResult execution = database.executeProjectScriptBatches(
+                access.projectCode(), Database.Environment.STAGE, sqlBatches, 500);
+        return new ScriptCommitResult(List.of(), List.of(),
+                execution.resultSets(), execution.updateCounts());
     }
 
     private ScriptCommitResult executeScriptAndVersion(
@@ -1717,50 +1714,48 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
         List<PublishedVersion> published = new ArrayList<>();
 
         try {
-            ScriptCommitResult result = database.transactionProject(
-                    access.projectCode(), Database.Environment.STAGE,
-                    transaction -> {
-                        List<Database.ScriptResultSet> resultSets = new ArrayList<>();
-                        List<Integer> updateCounts = new ArrayList<>();
-                        for (String batch : sqlBatches) {
-                            if (batch == null || batch.isBlank()) continue;
-                            Database.ScriptExecutionResult execution = transaction.executeScriptBatch(batch, 500);
-                            resultSets.addAll(execution.resultSets());
-                            updateCounts.addAll(execution.updateCounts());
-                        }
-                        transaction.verifyManagedTransaction();
+            // Run user SQL on a Stage connection that is not wrapped in a
+            // Jali-owned JDBC transaction. This lets ordinary SQL Server
+            // BEGIN/COMMIT/ROLLBACK statements behave as they do in SSMS and
+            // prevents them from committing Jali's bookkeeping transaction.
+            Database.ScriptExecutionResult sqlResult = database.executeProjectScriptBatches(
+                    access.projectCode(), Database.Environment.STAGE, sqlBatches, 500);
 
-                        List<ArtifactVersion> versions = new ArrayList<>();
-                        for (VersionPlan plan : plans) {
-                            Map<String, Object> metadata = new LinkedHashMap<>();
-                            metadata.put("objectType", plan.kind().id());
-                            metadata.put("schema", plan.schema());
-                            metadata.put("objectName", plan.objectName());
-                            metadata.put("operation", plan.operation());
-                            metadata.put("source", "DATABASE_QUERY_EDITOR");
-                            metadata.put("environment", "STAGE");
-                            metadata.put("deleted", plan.deleted());
-                            metadata.put("scriptKind", plan.genericScript() ? "DATABASE_SCRIPT" : "DATABASE_OBJECT");
-                            metadata.put("executionScriptSha256", sha256(completeSql));
+            List<ArtifactVersion> versions = new ArrayList<>();
+            for (VersionPlan plan : plans) {
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("objectType", plan.kind().id());
+                metadata.put("schema", plan.schema());
+                metadata.put("objectName", plan.objectName());
+                metadata.put("operation", plan.operation());
+                metadata.put("source", "DATABASE_QUERY_EDITOR");
+                metadata.put("environment", "STAGE");
+                metadata.put("deleted", plan.deleted());
+                metadata.put("scriptKind", plan.genericScript() ? "DATABASE_SCRIPT" : "DATABASE_OBJECT");
+                metadata.put("executionScriptSha256", sha256(completeSql));
 
-                            Map<String, byte[]> files = new LinkedHashMap<>();
-                            files.put(plan.genericScript() ? "script.sql" : "definition.sql",
-                                    (plan.genericScript() ? completeSql : plan.sourceSql()).getBytes(StandardCharsets.UTF_8));
-                            files.put("execution.sql", completeSql.getBytes(StandardCharsets.UTF_8));
-                            files.put("object.json", JSON.writeValueAsBytes(metadata));
+                Map<String, byte[]> files = new LinkedHashMap<>();
+                files.put(plan.genericScript() ? "script.sql" : "definition.sql",
+                        (plan.genericScript() ? completeSql : plan.sourceSql()).getBytes(StandardCharsets.UTF_8));
+                files.put("execution.sql", completeSql.getBytes(StandardCharsets.UTF_8));
+                try {
+                    files.put("object.json", JSON.writeValueAsBytes(metadata));
+                } catch (IOException serializationFailure) {
+                    throw new IllegalStateException("Could not serialize database artifact metadata.", serializationFailure);
+                }
 
-                            ArtifactVersion version = artifactStore.commit(
-                                    access.projectCode(), plan.kind(), plan.artifactName(),
-                                    new CommitRequest(message, purpose,
-                                            access.session().userId(), actorName(access.session()), files, List.of()));
-                            String key = plan.kind().id() + "|" + plan.artifactName();
-                            published.add(new PublishedVersion(plan.kind(), plan.artifactName(),
-                                    previousVersions.getOrDefault(key, Optional.empty()), version.version()));
-                            versions.add(version);
-                        }
-                        return new ScriptCommitResult(List.copyOf(versions), List.copyOf(plans), resultSets, updateCounts);
-                    }
-            );
+                ArtifactVersion version = artifactStore.commit(
+                        access.projectCode(), plan.kind(), plan.artifactName(),
+                        new CommitRequest(message, purpose,
+                                access.session().userId(), actorName(access.session()), files, List.of()));
+                String key = plan.kind().id() + "|" + plan.artifactName();
+                published.add(new PublishedVersion(plan.kind(), plan.artifactName(),
+                        previousVersions.getOrDefault(key, Optional.empty()), version.version()));
+                versions.add(version);
+            }
+            ScriptCommitResult result = new ScriptCommitResult(
+                    List.copyOf(versions), List.copyOf(plans),
+                    sqlResult.resultSets(), sqlResult.updateCounts());
 
             try {
                 artifactIndex.rebuildProjectIndex(access.projectCode());
@@ -1783,7 +1778,10 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
                     LOGGER.log(Level.SEVERE, "Could not restore a SQL artifact ACTIVE pointer after transaction failure.", restoreFailure);
                 }
             }
-            throw exception;
+            throw new IllegalStateException(
+                    "The Stage SQL script may already have executed, but Jali could not finish saving its artifact version. "
+                            + "Review the Stage database object and retry its version commit if necessary. "
+                            + safeError(exception), exception);
         }
     }
 
@@ -1800,6 +1798,22 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
         Optional<String> previous = artifactStore.getActiveVersion(access.projectCode(), kind, artifactName);
         AtomicReference<ArtifactVersion> published = new AtomicReference<>();
         try {
+            Map<String, byte[]> versionFiles = new LinkedHashMap<>(files);
+            String executionSql = String.join("\nGO\n", ddlStatements);
+            versionFiles.put("execution.sql", executionSql.getBytes(StandardCharsets.UTF_8));
+            byte[] metadataBytes = versionFiles.get("object.json");
+            if (metadataBytes != null) {
+                try {
+                    Map<String, Object> metadata = new LinkedHashMap<>(JSON.readValue(
+                            metadataBytes, new TypeReference<Map<String, Object>>() { }));
+                    metadata.put("source", "DATABASE_OBJECT_DESIGNER");
+                    metadata.put("operation", action);
+                    metadata.put("environment", "STAGE");
+                    versionFiles.put("object.json", JSON.writeValueAsBytes(metadata));
+                } catch (IOException serializationFailure) {
+                    throw new IllegalStateException("Could not serialize database migration metadata.", serializationFailure);
+                }
+            }
             ArtifactVersion version = database.transactionProject(
                     access.projectCode(), Database.Environment.STAGE,
                     transaction -> {
@@ -1810,7 +1824,7 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
                                 access.projectCode(), kind, artifactName,
                                 new CommitRequest(message, purpose,
                                         access.session().userId(), actorName(access.session()),
-                                        files, List.of()));
+                                        versionFiles, List.of()));
                         published.set(committed);
                         return committed;
                     });

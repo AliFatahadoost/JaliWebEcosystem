@@ -1366,7 +1366,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             }
         }
 
-
+        
         return next.handle(request);
     }
 

@@ -188,6 +188,9 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
     private static final String PROJECT_ROUTE =
             "/api/projects/{projectCode}";
 
+    private static final String PROJECT_ROOT_PAGE_ROUTE =
+            "/api/projects/{projectCode}/root-page";
+
 
     // ========================================================
     // PROJECT CONFIGURATION
@@ -412,6 +415,10 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
                     this::handleDeleteProject
             );
 
+            http.patch(
+                    PROJECT_ROOT_PAGE_ROUTE,
+                    this::handleSetRootPage
+            );
 
             running = true;
 
@@ -438,6 +445,10 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
                     PROJECT_ROUTE
             );
 
+            http.removeRoute(
+                    "PATCH",
+                    PROJECT_ROOT_PAGE_ROUTE
+            );
 
             this.core = null;
 
@@ -2369,6 +2380,81 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
     }
 
 
+    /**
+     * Permanently rolls back a project created by a failed import operation.
+     * This is intentionally separate from normal project archiving: it
+     * removes the newly-created project databases as well as its metadata.
+     * Call only while the project is still in the import transaction's
+     * ownership and before it is exposed to developers.
+     */
+    public void rollbackProjectCreation(ProjectInfo project) {
+        ensureRunning();
+        if (project == null) return;
+        projectLock.lock();
+        try {
+            validateProjectCode(project.code());
+            Path root = projectsDirectory.resolve(project.code()).toAbsolutePath().normalize();
+            if (!root.startsWith(projectsDirectory.toAbsolutePath().normalize())
+                    || root.equals(projectsDirectory.toAbsolutePath().normalize())
+                    || Files.isSymbolicLink(root)) {
+                throw new ProjectException("project_rollback_path_invalid",
+                        "The project directory cannot be safely rolled back.");
+            }
+
+            // Stop routing and release pooled connections before dropping DBs.
+            removeProjectBindings(project.code());
+            database.removeProjectDatabases(project.code());
+
+            database.transactionSystem(transaction -> {
+                List<Map<String, Object>> rows = transaction.query(1,
+                        "SELECT ProjectId FROM Projects.Projects WHERE Code = ?", project.code());
+                if (!rows.isEmpty()) {
+                    Object rawId = rows.get(0).get("ProjectId");
+                    int actualId = rawId instanceof Number n ? n.intValue() : -1;
+                    if (actualId != project.projectId()) {
+                        throw new ProjectException("project_rollback_identity_mismatch",
+                                "The project identity changed; refusing to remove an unrelated project.");
+                    }
+                    transaction.update("""
+                            DELETE dependency
+                            FROM Artifacts.Dependencies dependency
+                            INNER JOIN Artifacts.Versions version
+                                ON version.Id = dependency.FromVersionId
+                            WHERE version.ProjectId = ?
+                            """, project.projectId());
+                    transaction.update("DELETE FROM Artifacts.Versions WHERE ProjectId = ?", project.projectId());
+                    transaction.update("DELETE FROM Projects.Memberships WHERE ProjectId = ?", project.projectId());
+                    transaction.update("DELETE FROM Projects.Projects WHERE ProjectId = ?", project.projectId());
+                }
+                return null;
+            });
+
+            String productionDatabase = project.databaseName();
+            String stageDatabase = STAGE_DATABASE_PREFIX + productionDatabase;
+            try { dropSqlDatabase(stageDatabase); }
+            catch (RuntimeException exception) {
+                LOGGER.log(Level.SEVERE, "Could not drop imported Stage database during rollback: " + stageDatabase, exception);
+                throw exception;
+            }
+            try { dropSqlDatabase(productionDatabase); }
+            catch (RuntimeException exception) {
+                LOGGER.log(Level.SEVERE, "Could not drop imported Production database during rollback: " + productionDatabase, exception);
+                throw exception;
+            }
+
+            try {
+                deleteTree(root);
+            } catch (IOException exception) {
+                throw new ProjectException("project_rollback_filesystem_failed",
+                        "The project databases were removed, but its directory could not be deleted.", exception);
+            }
+            LOGGER.info("Rolled back newly created project after failed import: " + project.code());
+        } finally {
+            projectLock.unlock();
+        }
+    }
+
+
     // ========================================================
     // PROJECT ARCHIVING
     // ========================================================
@@ -3312,6 +3398,110 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
         }
     }
 
+
+    /** PATCH /api/projects/{projectCode}/root-page — updates the selected root Page. */
+    private HTTP.Response handleSetRootPage(HTTP.Request request) {
+        Session session = authentication.currentSession(request);
+        if (session == null) return unauthorized();
+        if (session.mustChangePassword()) return passwordChangeRequired();
+
+        String code = request.pathParam("projectCode");
+        if (!authorization.hasPermission(session, code, "config:write")
+                && !authorization.hasPermission(session, code, "component:write")) return forbidden();
+        try {
+            Map<?, ?> payload = request.json(Map.class);
+            Object rawName = payload == null ? null : payload.get("rootPage");
+            String rootPage = rawName == null ? "" : String.valueOf(rawName).trim();
+            if (!rootPage.matches("[A-Za-z][A-Za-z0-9_-]{0,79}")) {
+                return HTTP.Response.json(400, Map.of(
+                        "success", false,
+                        "error", "invalid_root_page",
+                        "message", "Root Page must be a valid Page artifact name."
+                ));
+            }
+            ProjectInfo updated = updateRootPage(code, rootPage);
+            return HTTP.Response.json(Map.of(
+                    "success", true,
+                    "project", updated,
+                    "message", "Project root Page updated."
+            ));
+        } catch (ProjectException exception) {
+            return HTTP.Response.json(404, Map.of("success", false, "error", exception.code(), "message", exception.getMessage()));
+        } catch (Exception exception) {
+            LOGGER.log(Level.WARNING, "Unable to update the project's root Page.", exception);
+            return HTTP.Response.json(500, Map.of(
+                    "success", false, "error", "root_page_update_failed",
+                    "message", "The project root Page could not be updated."
+            ));
+        }
+    }
+
+    /** Updates the project-level root Page pointer in SQL Server and project configuration. */
+    public ProjectInfo updateRootPage(String projectCode, String rootPage) {
+        ensureRunning();
+        validateProjectCode(projectCode);
+        if (rootPage == null || !rootPage.matches("[A-Za-z][A-Za-z0-9_-]{0,79}")) {
+            throw new IllegalArgumentException("Invalid root Page name.");
+        }
+        projectLock.lock();
+        try {
+            ProjectInfo current = getProject(projectCode).orElseThrow(() ->
+                    new ProjectException("project_not_found", "Project does not exist."));
+            int changed = database.transactionSystem(transaction -> transaction.update(
+                    "UPDATE Projects.Projects SET RootPage = ? WHERE Code = ? AND IsActive = 1",
+                    rootPage, projectCode));
+            if (changed != 1) throw new ProjectException("root_page_update_failed", "Project root Page was not updated.");
+
+            Path projectDirectory = projectsDirectory.resolve(projectCode).normalize();
+            if (!projectDirectory.startsWith(projectsDirectory)
+                    || Files.isSymbolicLink(projectDirectory)
+                    || !Files.isDirectory(projectDirectory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new ProjectException("project_directory_invalid", "Project directory is missing or unsafe.");
+            }
+            Path metadataFile = projectDirectory.resolve("project.json");
+            if (!Files.isRegularFile(metadataFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || Files.isSymbolicLink(metadataFile)) {
+                throw new ProjectException("project_metadata_missing", "Project metadata file is missing or unsafe.");
+            }
+            Map<String, Object> metadata = JSON.readValue(
+                    Files.readAllBytes(metadataFile), new com.fasterxml.jackson.core.type.TypeReference<>() { });
+            metadata.put("rootPage", rootPage);
+            replaceFileAtomically(metadataFile, JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(metadata));
+
+            Path appConfig = projectDirectory.resolve("config").resolve("app.properties").normalize();
+            if (appConfig.startsWith(projectDirectory) && Files.isRegularFile(appConfig, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isSymbolicLink(appConfig)) {
+                Properties properties = new Properties();
+                try (var input = Files.newInputStream(appConfig)) { properties.load(input); }
+                properties.setProperty("app.rootPage", rootPage);
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                properties.store(bytes, "Jali project configuration");
+                replaceFileAtomically(appConfig, bytes.toByteArray());
+            }
+            return getProject(projectCode).orElseThrow(() ->
+                    new ProjectException("project_not_found", "Project no longer exists."));
+        } catch (ProjectException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new ProjectException("root_page_update_failed", "Could not persist the project root Page.", exception);
+        } finally {
+            projectLock.unlock();
+        }
+    }
+
+    private static void replaceFileAtomically(Path destination, byte[] content) throws IOException {
+        Path temporary = destination.resolveSibling(destination.getFileName() + ".jali-tmp");
+        if (Files.isSymbolicLink(temporary)) throw new IOException("Temporary configuration path is unsafe.");
+        Files.write(temporary, content, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE);
+        try {
+            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException exception) {
+            Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
 
     // ========================================================
     // REQUEST ADDRESS VALIDATION

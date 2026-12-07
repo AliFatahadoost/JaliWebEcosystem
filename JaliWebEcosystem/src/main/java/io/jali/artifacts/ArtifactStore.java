@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -76,6 +77,7 @@ import java.util.logging.Logger;
  * FUNCTION
  * EASY_WEBSERVICE
  * JAVA_MODULE
+ * JAVA_PACKAGE
  *
  *
  * STORAGE:
@@ -407,6 +409,21 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
         JAVA_MODULE(
                 "ws.java",
                 "webservices/java"
+        ),
+
+        JAVA_PACKAGE(
+                "ws.package",
+                "shared/java"
+        ),
+
+        JAVASCRIPT_LIBRARY(
+                "shared.js",
+                "shared/js"
+        ),
+
+        CSS_LIBRARY(
+                "shared.css",
+                "shared/css"
         );
 
 
@@ -571,12 +588,7 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
             }
 
 
-            dependencies =
-                    dependencies == null
-
-                            ? List.of()
-
-                            : List.copyOf(dependencies);
+            dependencies = normalizeDependencies(dependencies);
         }
 
 
@@ -1085,6 +1097,56 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
     // DEPENDENCY VALIDATION
     // ========================================================
 
+    /**
+     * Removes repeated references to the same exact dependency before the
+     * immutable metadata is written. Several source files can import or use
+     * the same library/component; that is one graph edge, not several.
+     *
+     * A single artifact cannot be pinned to two versions of the same target.
+     * That case remains an explicit validation error instead of silently
+     * choosing one version.
+     */
+    private static List<ArtifactDependency> normalizeDependencies(
+            List<ArtifactDependency> dependencies
+    ) {
+        if (dependencies == null || dependencies.isEmpty()) {
+            return List.of();
+        }
+
+        Map<String, ArtifactDependency> byIdentity = new LinkedHashMap<>();
+        for (ArtifactDependency dependency : dependencies) {
+            if (dependency == null || dependency.kind() == null
+                    || dependency.name() == null || dependency.version() == null) {
+                // Preserve invalid values so validateDependencies() can report
+                // the standard validation error instead of hiding malformed input.
+                String invalidKey = "__invalid__" + byIdentity.size();
+                byIdentity.put(invalidKey, dependency);
+                continue;
+            }
+
+            String identity = dependency.kind().id() + "|"
+                    + dependency.name().toLowerCase(java.util.Locale.ROOT);
+            ArtifactDependency existing = byIdentity.get(identity);
+            if (existing == null) {
+                byIdentity.put(identity, dependency);
+                continue;
+            }
+            if (!existing.version().equals(dependency.version())) {
+                throw new IllegalArgumentException(
+                        "Conflicting versions were declared for dependency "
+                                + dependency.kind().id() + "/" + dependency.name()
+                                + ": " + existing.version() + " and " + dependency.version() + "."
+                );
+            }
+            // Exact repeated dependency: intentionally ignore it.
+        }
+
+        return java.util.Collections.unmodifiableList(
+                new ArrayList<>(byIdentity.values())
+        );
+    }
+
+
     private static void validateDependencies(
             List<ArtifactDependency> dependencies
     ) {
@@ -1203,6 +1265,37 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
                         kind.directory()
                 ).normalize();
 
+        // Older Jali builds stored reusable Java packages below
+        // stage/webservices/packages. Move an artifact lazily into the new
+        // shared/java location when it is first opened or committed, keeping
+        // every immutable version and its ACTIVE pointer intact.
+        if (kind == ArtifactKind.JAVA_PACKAGE) {
+            Path legacyRoot = stageDirectory.resolve("webservices/packages").normalize();
+            Path legacyArtifact = legacyRoot.resolve(artifactName).normalize();
+            Path sharedArtifact = artifactTypeDirectory.resolve(artifactName).normalize();
+            if (!sharedArtifact.startsWith(artifactTypeDirectory)
+                    || !legacyArtifact.startsWith(legacyRoot)) {
+                throw new ArtifactException("invalid_artifact_path", "Invalid Java package path.");
+            }
+            if (!Files.exists(sharedArtifact, LinkOption.NOFOLLOW_LINKS)
+                    && Files.isDirectory(legacyArtifact, LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isSymbolicLink(legacyArtifact)) {
+                try {
+                    Files.createDirectories(artifactTypeDirectory);
+                    try {
+                        Files.move(legacyArtifact, sharedArtifact, StandardCopyOption.ATOMIC_MOVE);
+                    } catch (AtomicMoveNotSupportedException ignored) {
+                        Files.move(legacyArtifact, sharedArtifact);
+                    }
+                } catch (IOException migrationFailure) {
+                    throw new ArtifactException(
+                            "legacy_package_migration_failed",
+                            "The legacy Java package could not be moved into the shared folder.",
+                            migrationFailure
+                    );
+                }
+            }
+        }
 
         Path artifactDirectory =
                 artifactTypeDirectory.resolve(
@@ -2720,14 +2813,19 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
                 requireActiveProject(projectCode);
 
 
-        Path kindDirectory =
-                projectsDirectory.resolve(project.code())
-                        .resolve("stage")
-                        .resolve(kind.directory())
-                        .normalize();
+        Path stageDirectory = projectsDirectory.resolve(project.code())
+                .resolve("stage").normalize();
+        Path kindDirectory = stageDirectory.resolve(kind.directory()).normalize();
+        List<Path> listingDirectories = new ArrayList<>();
+        if (kind == ArtifactKind.JAVA_PACKAGE) {
+            listingDirectories.add(kindDirectory);
+            listingDirectories.add(stageDirectory.resolve("webservices/packages").normalize());
+        } else {
+            listingDirectories.add(kindDirectory);
+        }
 
-
-        if (!kindDirectory.startsWith(projectsDirectory)) {
+        if (!kindDirectory.startsWith(projectsDirectory)
+                || listingDirectories.stream().anyMatch(path -> !path.startsWith(stageDirectory))) {
 
             throw new ArtifactException(
                     "invalid_artifact_directory",
@@ -2736,48 +2834,24 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
         }
 
 
-        if (!Files.isDirectory(kindDirectory)) {
-
+        if (listingDirectories.stream().noneMatch(path -> Files.isDirectory(path))) {
             return List.of();
         }
 
-
         try {
-
-            ensureExistingSafeDirectory(
-                    kindDirectory
-            );
-
-
-            List<String> names =
-                    new ArrayList<>();
-
-
-            try (
-                    Stream<Path> paths =
-                            Files.list(kindDirectory)
-            ) {
-
-                for (Path path : paths.toList()) {
-
-                    if (!Files.isDirectory(path)
-                            || Files.isSymbolicLink(path)) {
-
-                        continue;
+            List<String> names = new ArrayList<>();
+            for (Path listingDirectory : listingDirectories) {
+                if (!Files.isDirectory(listingDirectory, LinkOption.NOFOLLOW_LINKS)) continue;
+                ensureExistingSafeDirectory(listingDirectory);
+                try (Stream<Path> paths = Files.list(listingDirectory)) {
+                    for (Path path : paths.toList()) {
+                        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                                || Files.isSymbolicLink(path)) continue;
+                        String name = path.getFileName().toString();
+                        if (ARTIFACT_NAME_PATTERN.matcher(name).matches() && !names.contains(name)) {
+                            names.add(name);
+                        }
                     }
-
-
-                    String name =
-                            path.getFileName().toString();
-
-
-                    if (!ARTIFACT_NAME_PATTERN.matcher(name).matches()) {
-
-                        continue;
-                    }
-
-
-                    names.add(name);
                 }
             }
 

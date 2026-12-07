@@ -788,9 +788,24 @@ public final class DependencyGraph
             }
 
 
+            Set<String> seenDependencyEdges = new HashSet<>();
             for (ArtifactStore.ArtifactDependency dependency :
                     source.dependencies) {
 
+                // Older project versions may contain the same edge more than
+                // once (for example, repeated imports from multiple source
+                // files). The graph represents relationships, so count one
+                // exact kind/name/version edge only once.
+                if (dependency == null || dependency.kind() == null
+                        || dependency.name() == null || dependency.version() == null) {
+                    continue;
+                }
+                String dependencyKey = dependency.kind().id() + "|"
+                        + dependency.name().toLowerCase(java.util.Locale.ROOT)
+                        + "|" + dependency.version();
+                if (!seenDependencyEdges.add(dependencyKey)) {
+                    continue;
+                }
 
                 ArtifactIdentity targetIdentity =
                         new ArtifactIdentity(

@@ -107,6 +107,10 @@ public final class DeploymentManager implements Core.Subsystem {
     private static final String VERIFY_STAGE_ROUTE = BASE_ROUTE + "/{deploymentCode}/verify";
     private static final String RECOVER_STAGE_ROUTE = BASE_ROUTE + "/{deploymentCode}/recover";
     private static final String ROLLBACK_STAGE_ROUTE = BASE_ROUTE + "/{deploymentCode}/rollback";
+    private static final String ENVIRONMENT_ARTIFACTS_ROUTE = BASE_ROUTE + "/environment/artifacts";
+    private static final String PRODUCTION_PROMOTE_ROUTE = BASE_ROUTE + "/production/promote";
+    private static final String PRODUCTION_PROMOTE_ALL_ROUTE = BASE_ROUTE + "/production/promote-all";
+    private static final String PRODUCTION_ACTIVE_MANIFEST = "_active-artifacts.json";
 
     private static final int MAX_DEPLOYMENT_LIST = 100;
     private static final int MAX_ACTIVE_ARTIFACTS = 1000;
@@ -193,6 +197,9 @@ public final class DeploymentManager implements Core.Subsystem {
             register(sharedHttp, added, "GET", VERIFY_STAGE_ROUTE, this::handleVerifyStage);
             register(sharedHttp, added, "POST", RECOVER_STAGE_ROUTE, this::handleRecoverInterruptedStage);
             register(sharedHttp, added, "POST", ROLLBACK_STAGE_ROUTE, this::handleRollbackStage);
+            register(sharedHttp, added, "GET", ENVIRONMENT_ARTIFACTS_ROUTE, this::handleEnvironmentArtifacts);
+            register(sharedHttp, added, "POST", PRODUCTION_PROMOTE_ROUTE, this::handleProductionPromote);
+            register(sharedHttp, added, "POST", PRODUCTION_PROMOTE_ALL_ROUTE, this::handleProductionPromoteAll);
 
             http = sharedHttp;
             registeredRoutes = List.copyOf(added);
@@ -421,6 +428,593 @@ public final class DeploymentManager implements Core.Subsystem {
             return internalError("deployment_read_failed");
         }
     }
+
+    // ============================================================
+    // LIVE STAGE / PRODUCTION ARTIFACT INVENTORY AND PROMOTION
+    // ============================================================
+
+    private HTTP.Response handleEnvironmentArtifacts(HTTP.Request request) {
+        Session session = requireSession(request);
+        if (session == null) return unauthorized();
+        if (session.mustChangePassword()) return passwordChangeRequired();
+        String projectCode = request.pathParam("projectCode");
+        if (!hasPermission(session, projectCode, "deploy:read")) return forbidden();
+
+        String environment = request.queryParam("environment");
+        if (environment == null || environment.isBlank()) environment = "STAGE";
+        environment = environment.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!environment.equals("STAGE") && !environment.equals("PRODUCTION")) {
+            return badRequest("invalid_environment", "Environment must be STAGE or PRODUCTION.");
+        }
+        try {
+            ProjectInfo project = requireProject(projectCode);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            Map<String, String> productionActive = environment.equals("PRODUCTION")
+                    ? readProductionActiveManifest(project) : Map.of();
+            for (ArtifactStore.ArtifactKind kind : ArtifactStore.ArtifactKind.values()) {
+                for (String name : artifactStore.listArtifacts(project.code(), kind)) {
+                    String stageVersion = artifactStore.getActiveVersion(project.code(), kind, name).orElse(null);
+                    String version = environment.equals("STAGE") ? stageVersion
+                            : productionActive.get(kind.id() + "|" + name);
+                    if (version == null) continue;
+                    ArtifactStore.ArtifactVersion details = artifactStore.getVersion(
+                            project.code(), kind, name, version).orElse(null);
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("kind", kind.id());
+                    row.put("name", name);
+                    row.put("version", version);
+                    row.put("stageVersion", stageVersion);
+                    row.put("productionVersion", productionActive.get(kind.id() + "|" + name));
+                    row.put("environment", environment);
+                    row.put("createdAt", details == null ? null : details.createdAt());
+                    row.put("message", details == null ? null : details.message());
+                    row.put("purpose", details == null ? null : details.purpose());
+                    row.put("fileCount", details == null ? 0 : details.files().size());
+                    rows.add(row);
+                }
+            }
+            rows.sort(Comparator.comparing((Map<String, Object> row) -> String.valueOf(row.get("kind")))
+                    .thenComparing(row -> String.valueOf(row.get("name")), String.CASE_INSENSITIVE_ORDER));
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("success", true);
+            body.put("projectCode", project.code());
+            body.put("environment", environment);
+            body.put("liveStage", true);
+            body.put("artifacts", rows);
+            body.put("count", rows.size());
+            body.put("databaseRowsIncluded", false);
+            return HTTP.Response.json(200, body);
+        } catch (RuntimeException exception) {
+            LOGGER.log(Level.WARNING, "Unable to list environment artifacts.", exception);
+            return internalError("environment_artifact_listing_failed");
+        }
+    }
+
+    private HTTP.Response handleProductionPromote(HTTP.Request request) {
+        Session session = requireSession(request);
+        if (session == null) return unauthorized();
+        if (session.mustChangePassword()) return passwordChangeRequired();
+        String projectCode = request.pathParam("projectCode");
+        if (!hasPermission(session, projectCode, "deploy:production")) return forbidden();
+
+        ProductionPromoteRequest input;
+        try {
+            input = request.json(ProductionPromoteRequest.class);
+        } catch (HTTP.HttpException exception) {
+            return badRequest("invalid_production_promotion", "A valid artifact promotion request is required.");
+        }
+        if (input == null || input.kind() == null || input.name() == null || input.name().isBlank()) {
+            return badRequest("invalid_production_promotion", "Artifact kind and name are required.");
+        }
+        try {
+            ProjectInfo project = requireProject(projectCode);
+            ArtifactStore.ArtifactKind kind = ArtifactStore.ArtifactKind.fromId(input.kind());
+            String activeVersion = artifactStore.getActiveVersion(project.code(), kind, input.name()).orElse(null);
+            if (activeVersion == null) return notFound("stage_artifact_not_found");
+            if (input.version() != null && !input.version().isBlank()
+                    && !activeVersion.equals(input.version().trim())) {
+                return conflict("stage_version_changed", Map.of(
+                        "requestedVersion", input.version(), "activeStageVersion", activeVersion,
+                        "message", "Only the currently active Stage version can be promoted."));
+            }
+            List<DependencyGraph.DependencyEdge> blockers = dependencyGraph.getPromotionBlockers(
+                    project.code(), kind, input.name());
+            if (!blockers.isEmpty()) return productionConflictResponse(blockers);
+            PromotionCandidate candidate = new PromotionCandidate(kind, input.name(), activeVersion);
+            Map<String, String> productionActive = readProductionActiveManifest(project);
+            List<Map<String, Object>> missingDependencies = productionDependencyMismatches(
+                    project, List.of(candidate), productionActive, false);
+            if (!missingDependencies.isEmpty()) return productionDependencyConflict(missingDependencies);
+            PromotionResult result = promoteArtifactsToProduction(project, List.of(candidate));
+            auditLog.record(AuditLog.Severity.INFO, "DEPLOYMENT", "PRODUCTION_ARTIFACT_PROMOTED",
+                    session.userId(), actorName(session), project.code(), "ARTIFACT",
+                    kind.id() + "/" + input.name(), "SUCCESS", session.sourceIp(), null,
+                    Map.of("version", activeVersion, "files", result.fileCount(),
+                            "databaseObjectsApplied", result.databaseObjectsApplied()));
+            return HTTP.Response.json(200, Map.of(
+                    "success", true, "projectCode", project.code(), "environment", "PRODUCTION",
+                    "kind", kind.id(), "name", input.name(), "version", activeVersion,
+                    "fileCount", result.fileCount(), "databaseObjectsApplied", result.databaseObjectsApplied(),
+                    "message", "The selected active Stage artifact was promoted to Production."));
+        } catch (IllegalArgumentException exception) {
+            return badRequest("invalid_production_promotion", safeMessage(exception));
+        } catch (RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Production artifact promotion failed.", exception);
+            return internalError("production_promotion_failed");
+        }
+    }
+
+    private HTTP.Response handleProductionPromoteAll(HTTP.Request request) {
+        Session session = requireSession(request);
+        if (session == null) return unauthorized();
+        if (session.mustChangePassword()) return passwordChangeRequired();
+        String projectCode = request.pathParam("projectCode");
+        if (!hasPermission(session, projectCode, "deploy:production")) return forbidden();
+
+        ProductionPromoteAllRequest input;
+        try {
+            input = request.json(ProductionPromoteAllRequest.class);
+        } catch (HTTP.HttpException exception) {
+            return badRequest("invalid_full_production_promotion", "A JSON confirmation is required.");
+        }
+        if (input == null || !Objects.equals(projectCode, input.confirmProjectCode())) {
+            return badRequest("production_confirmation_mismatch", "Confirm the exact project code before promoting the entire Stage set.");
+        }
+        try {
+            ProjectInfo project = requireProject(projectCode);
+            DependencyGraph.GraphSnapshot graph = dependencyGraph.analyzeProject(project.code());
+            if (graph.dirtyCount() > 0 || graph.blockedCount() > 0) {
+                return conflict("dependency_conflicts", Map.of(
+                        "dirtyCount", graph.dirtyCount(), "blockedCount", graph.blockedCount(),
+                        "acknowledgedCount", graph.acknowledgedCount(),
+                        "message", "Resolve or acknowledge every dependency conflict before promoting the entire Stage set."));
+            }
+            List<PromotionCandidate> candidates = collectStagePromotionCandidates(project);
+            if (candidates.isEmpty()) return conflict("no_promotable_stage_artifacts", Map.of(
+                    "message", "No active Stage artifacts are available for Production promotion."));
+            List<Map<String, Object>> dependencyMismatches = productionDependencyMismatches(
+                    project, candidates, readProductionActiveManifest(project), true);
+            if (!dependencyMismatches.isEmpty()) return productionDependencyConflict(dependencyMismatches);
+            PromotionResult result = promoteArtifactsToProduction(project, candidates);
+            auditLog.record(AuditLog.Severity.INFO, "DEPLOYMENT", "PRODUCTION_STAGE_SET_PROMOTED",
+                    session.userId(), actorName(session), project.code(), "PROJECT",
+                    project.code(), "SUCCESS", session.sourceIp(), null,
+                    Map.of("artifactCount", candidates.size(), "files", result.fileCount(),
+                            "databaseObjectsApplied", result.databaseObjectsApplied()));
+            return HTTP.Response.json(200, Map.of(
+                    "success", true, "projectCode", project.code(), "environment", "PRODUCTION",
+                    "artifactCount", candidates.size(), "fileCount", result.fileCount(),
+                    "databaseObjectsApplied", result.databaseObjectsApplied(),
+                    "message", "The conflict-free active Stage artifact set was promoted. Database rows were not copied."));
+        } catch (IllegalArgumentException exception) {
+            return badRequest("invalid_full_production_promotion", safeMessage(exception));
+        } catch (RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Full Production promotion failed.", exception);
+            return internalError("production_full_promotion_failed");
+        }
+    }
+
+    private List<Map<String, Object>> productionDependencyMismatches(
+            ProjectInfo project,
+            List<PromotionCandidate> candidates,
+            Map<String, String> productionActive,
+            boolean fullStageSet
+    ) {
+        Map<String, String> candidateVersions = new LinkedHashMap<>();
+        for (PromotionCandidate candidate : candidates) {
+            candidateVersions.put(candidate.kind().id() + "|" + candidate.name(), candidate.version());
+        }
+        List<Map<String, Object>> mismatches = new ArrayList<>();
+        DependencyGraph.GraphSnapshot graph = dependencyGraph.analyzeProject(project.code());
+        for (PromotionCandidate candidate : candidates) {
+            ArtifactStore.ArtifactVersion version = artifactStore.getVersion(
+                    project.code(), candidate.kind(), candidate.name(), candidate.version()).orElse(null);
+            if (version == null) continue;
+            for (ArtifactStore.ArtifactDependency dependency : version.dependencies()) {
+                String key = dependency.kind().id() + "|" + dependency.name();
+                String productionVersion = productionActive.get(key);
+                String targetVersion = fullStageSet ? candidateVersions.get(key) : productionVersion;
+                if (fullStageSet && targetVersion == null) targetVersion = productionVersion;
+                boolean explicitlyAcknowledged = graph.edges().stream().anyMatch(edge ->
+                        edge.sourceKind() == candidate.kind()
+                        && edge.sourceName().equals(candidate.name())
+                        && edge.sourceVersion().equals(candidate.version())
+                        && edge.targetKind() == dependency.kind()
+                        && edge.targetName().equals(dependency.name())
+                        && edge.pinnedVersion().equals(dependency.version())
+                        && edge.status() == DependencyGraph.Status.ACKNOWLEDGED);
+                if (!explicitlyAcknowledged && !Objects.equals(targetVersion, dependency.version())) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("sourceKind", candidate.kind().id());
+                    row.put("sourceName", candidate.name());
+                    row.put("sourceVersion", candidate.version());
+                    row.put("targetKind", dependency.kind().id());
+                    row.put("targetName", dependency.name());
+                    row.put("requiredVersion", dependency.version());
+                    row.put("productionVersion", productionVersion);
+                    row.put("stagePromotionVersion", candidateVersions.get(key));
+                    row.put("message", fullStageSet
+                            ? "The active Stage artifact set does not contain the exact dependency version pinned by this artifact."
+                            : "Promote the exact dependency version to Production before promoting this artifact.");
+                    mismatches.add(row);
+                }
+            }
+        }
+        return mismatches;
+    }
+
+    private HTTP.Response productionDependencyConflict(List<Map<String, Object>> mismatches) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", false);
+        body.put("error", "production_dependency_mismatch");
+        body.put("message", "Production must contain the exact artifact versions pinned by the artifact being promoted.");
+        body.put("dependencies", mismatches);
+        return HTTP.Response.json(409, body);
+    }
+
+    private HTTP.Response productionConflictResponse(List<DependencyGraph.DependencyEdge> blockers) {
+        List<Map<String, Object>> conflicts = blockers.stream().map(edge -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("sourceKind", edge.sourceKind().id());
+            row.put("sourceName", edge.sourceName());
+            row.put("sourceVersion", edge.sourceVersion());
+            row.put("targetKind", edge.targetKind().id());
+            row.put("targetName", edge.targetName());
+            row.put("pinnedVersion", edge.pinnedVersion());
+            row.put("observedActiveVersion", edge.observedActiveVersion());
+            row.put("status", edge.status().name());
+            row.put("reason", edge.reason());
+            return row;
+        }).toList();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", false);
+        body.put("error", "dependency_conflicts");
+        body.put("message", "Resolve or acknowledge the artifact's dependency conflicts before Production promotion.");
+        body.put("conflicts", conflicts);
+        return HTTP.Response.json(409, body);
+    }
+
+    private List<PromotionCandidate> collectStagePromotionCandidates(ProjectInfo project) {
+        List<PromotionCandidate> candidates = new ArrayList<>();
+        for (ArtifactStore.ArtifactKind kind : ArtifactStore.ArtifactKind.values()) {
+            for (String name : artifactStore.listArtifacts(project.code(), kind)) {
+                artifactStore.getActiveVersion(project.code(), kind, name).ifPresent(version ->
+                        candidates.add(new PromotionCandidate(kind, name, version)));
+            }
+        }
+        candidates.sort(Comparator.comparingInt((PromotionCandidate item) -> productionOrder(item.kind()))
+                .thenComparing(item -> item.kind().id())
+                .thenComparing(PromotionCandidate::name, String.CASE_INSENSITIVE_ORDER));
+        return candidates;
+    }
+
+    private static int productionOrder(ArtifactStore.ArtifactKind kind) {
+        return switch (kind) {
+            case DATABASE_SCRIPT -> 0;
+            case TABLE -> 1;
+            case PROCEDURE -> 2;
+            case VIEW -> 3;
+            case FUNCTION -> 4;
+            default -> 10;
+        };
+    }
+
+    private PromotionResult promoteArtifactsToProduction(ProjectInfo project, List<PromotionCandidate> candidates) {
+        Path projectRoot = artifactStore.getProjectsDirectory().resolve(project.code()).toAbsolutePath().normalize();
+        Path productionRoot = projectRoot.resolve("production").normalize();
+        if (!productionRoot.startsWith(projectRoot)) throw new IllegalArgumentException("Invalid Production directory.");
+        try {
+            Files.createDirectories(productionRoot);
+            Map<String, String> currentManifest = readProductionActiveManifest(project);
+            Map<String, String> nextManifest = new LinkedHashMap<>(currentManifest);
+            List<PreparedPromotion> prepared = new ArrayList<>();
+            List<String> sqlBatches = new ArrayList<>();
+            int totalFiles = 0;
+            for (PromotionCandidate candidate : candidates) {
+                String manifestKey = candidate.kind().id() + "|" + candidate.name();
+                if (Objects.equals(currentManifest.get(manifestKey), candidate.version())) {
+                    continue;
+                }
+                ArtifactStore.ArtifactVersion version = artifactStore.getVersion(
+                        project.code(), candidate.kind(), candidate.name(), candidate.version())
+                        .orElseThrow(() -> new IllegalArgumentException("Stage artifact version no longer exists: " + candidate.name()));
+                Map<String, byte[]> files = artifactStore.readFiles(
+                        project.code(), candidate.kind(), candidate.name(), candidate.version());
+                String productionRelative = productionRelativeDirectory(candidate.kind());
+                Path artifactBase = productionRoot.resolve(productionRelative).resolve(candidate.name()).normalize();
+                Path versionDirectory = artifactBase.resolve(candidate.version()).normalize();
+                if (!versionDirectory.startsWith(productionRoot)) throw new IllegalArgumentException("Production artifact path escaped its root.");
+                if (Files.exists(versionDirectory, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IllegalArgumentException("Production already contains this artifact version: "
+                            + candidate.kind().id() + "/" + candidate.name() + "/" + candidate.version());
+                }
+                Path temporary = artifactBase.resolve("." + candidate.version() + ".incoming-" + UUID.randomUUID());
+                Files.createDirectories(temporary);
+                for (Map.Entry<String, byte[]> file : files.entrySet()) {
+                    String relative = file.getKey();
+                    Path relativePath = Path.of(relative);
+                    if (relativePath.isAbsolute() || relative.contains("..") || relativePath.normalize().startsWith("..")) {
+                        throw new IllegalArgumentException("Artifact contains an unsafe relative file path.");
+                    }
+                    Path target = temporary.resolve(relativePath).normalize();
+                    if (!target.startsWith(temporary)) throw new IllegalArgumentException("Artifact file escaped Production staging directory.");
+                    Files.createDirectories(target.getParent());
+                    Files.write(target, file.getValue(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                    totalFiles++;
+                }
+                PreparedPromotion item = new PreparedPromotion(candidate, artifactBase, temporary, versionDirectory, files);
+                prepared.add(item);
+                nextManifest.put(manifestKey, candidate.version());
+                String previousProductionVersion = currentManifest.get(manifestKey);
+                sqlBatches.addAll(databaseBatchesToApply(project, candidate, previousProductionVersion));
+            }
+            if (!sqlBatches.isEmpty()) {
+                database.transactionProject(project.code(), Database.Environment.PRODUCTION, transaction -> {
+                    for (String batch : sqlBatches) transaction.execute(batch);
+                    return null;
+                });
+            }
+            for (PreparedPromotion item : prepared) {
+                Files.createDirectories(item.artifactBase());
+                try {
+                    Files.move(item.temporaryDirectory(), item.versionDirectory(), StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException exception) {
+                    Files.move(item.temporaryDirectory(), item.versionDirectory());
+                }
+            }
+            // The manifest is the single Production activation pointer. Write it
+            // only after every immutable artifact directory has been materialized,
+            // so the UI never observes a partially promoted artifact set.
+            writeProductionActiveManifest(productionRoot, nextManifest);
+            return new PromotionResult(totalFiles, sqlBatches.size());
+        } catch (IOException exception) {
+            throw new IllegalStateException("Unable to materialize the Production artifact set.", exception);
+        }
+    }
+
+    private static String productionRelativeDirectory(ArtifactStore.ArtifactKind kind) {
+        // Preserve the same category folder structure in Stage and Production.
+        // In particular, reusable libraries stay under shared/{java,js,css}.
+        return kind.directory();
+    }
+
+    private List<String> databaseBatchesToApply(
+            ProjectInfo project,
+            PromotionCandidate candidate,
+            String previousProductionVersion
+    ) {
+        ArtifactStore.ArtifactKind kind = candidate.kind();
+        boolean databaseKind = kind == ArtifactStore.ArtifactKind.DATABASE_SCRIPT
+                || kind == ArtifactStore.ArtifactKind.TABLE
+                || kind == ArtifactStore.ArtifactKind.PROCEDURE
+                || kind == ArtifactStore.ArtifactKind.VIEW
+                || kind == ArtifactStore.ArtifactKind.FUNCTION;
+        if (!databaseKind) return List.of();
+        if (Objects.equals(previousProductionVersion, candidate.version())) return List.of();
+
+        List<ArtifactStore.ArtifactVersion> reverseChain = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
+        String cursor = candidate.version();
+        boolean reachedProductionVersion = previousProductionVersion == null;
+        while (cursor != null && !cursor.isBlank() && visited.add(cursor)) {
+            if (Objects.equals(cursor, previousProductionVersion)) {
+                reachedProductionVersion = true;
+                break;
+            }
+            String requiredVersion = cursor;
+            ArtifactStore.ArtifactVersion version = artifactStore.getVersion(
+                    project.code(), kind, candidate.name(), requiredVersion)
+                    .orElseThrow(() -> new IllegalArgumentException("A required historical database artifact version is missing: " + requiredVersion));
+            reverseChain.add(version);
+            cursor = version.parentVersion();
+            if (previousProductionVersion == null && (cursor == null || cursor.isBlank())) {
+                reachedProductionVersion = true;
+                break;
+            }
+        }
+        if (!reachedProductionVersion) {
+            throw new IllegalArgumentException("Production history for " + kind.id() + "/" + candidate.name()
+                    + " does not match the Stage version ancestry. Restore/reconcile the Production artifact before promoting this branch.");
+        }
+        java.util.Collections.reverse(reverseChain);
+        List<String> batches = new ArrayList<>();
+        for (ArtifactStore.ArtifactVersion version : reverseChain) {
+            Map<String, byte[]> versionFiles = artifactStore.readFiles(
+                    project.code(), kind, candidate.name(), version.version());
+            if (kind == ArtifactStore.ArtifactKind.TABLE
+                    && version.parentVersion() != null
+                    && versionFiles.get("execution.sql") == null) {
+                throw new IllegalArgumentException("Table version " + version.version()
+                        + " does not contain its exact historical migration SQL. Recommit the Table through the Database Designer before promoting it; Production will not guess an ALTER from a CREATE snapshot.");
+            }
+            String ddl = productionDdl(kind, versionFiles);
+            if (ddl == null || ddl.isBlank()) {
+                if (kind != ArtifactStore.ArtifactKind.DATABASE_SCRIPT) {
+                    throw new IllegalArgumentException("Historical database artifact " + version.version()
+                            + " has no promotable object definition. Production promotion was stopped before changing the active version.");
+                }
+                continue;
+            }
+            batches.addAll(validateProductionDdl(ddl, kind));
+        }
+        return batches;
+    }
+
+    private String productionDdl(ArtifactStore.ArtifactKind kind, Map<String, byte[]> files) {
+        if (kind == ArtifactStore.ArtifactKind.DATABASE_SCRIPT) {
+            byte[] metadataBytes = files.get("execution.json");
+            if (metadataBytes == null) metadataBytes = files.get("object.json");
+            if (metadataBytes == null) return null;
+            try {
+                Map<String, Object> metadata = MANIFEST_JSON.readValue(metadataBytes,
+                        new TypeReference<Map<String, Object>>() { });
+                String objectType = String.valueOf(metadata.get("objectType"));
+                if (!"SCHEMA".equalsIgnoreCase(objectType)) return null;
+                byte[] script = files.get("script.sql");
+                return script == null ? null : new String(script, StandardCharsets.UTF_8);
+            } catch (IOException exception) {
+                throw new IllegalArgumentException("Schema artifact metadata is unreadable.", exception);
+            }
+        }
+        if (kind == ArtifactStore.ArtifactKind.TABLE || kind == ArtifactStore.ArtifactKind.PROCEDURE
+                || kind == ArtifactStore.ArtifactKind.VIEW || kind == ArtifactStore.ArtifactKind.FUNCTION) {
+            Map<String, Object> metadata = readDatabaseObjectMetadata(files);
+            boolean deleted = Boolean.parseBoolean(String.valueOf(metadata.get("deleted")));
+            if (deleted) {
+                if (kind == ArtifactStore.ArtifactKind.TABLE) {
+                    throw new IllegalArgumentException("Production promotion of a deleted Table is blocked because DROP TABLE would destroy Production rows.");
+                }
+                String schema = Objects.toString(metadata.get("schema"), "");
+                String objectName = Objects.toString(metadata.get("objectName"), "");
+                if (schema.isBlank() || objectName.isBlank()) throw new IllegalArgumentException("Deleted database artifact is missing schema/object metadata.");
+                String type = switch (kind) {
+                    case PROCEDURE -> "PROCEDURE";
+                    case VIEW -> "VIEW";
+                    case FUNCTION -> "FUNCTION";
+                    default -> throw new IllegalArgumentException("Unsupported deleted database artifact.");
+                };
+                return "DROP " + type + " IF EXISTS [" + schema.replace("]", "]]" ) + "].[" + objectName.replace("]", "]]" ) + "]";
+            }
+            byte[] definition;
+            if ("DATABASE_OBJECT_DESIGNER".equalsIgnoreCase(Objects.toString(metadata.get("source"), ""))) {
+                definition = files.get("execution.sql");
+                if (definition == null) throw new IllegalArgumentException("Database designer version is missing its exact execution.sql migration. Recommit this object before Production promotion.");
+            } else {
+                definition = files.get("definition.sql");
+            }
+            if (definition == null) definition = files.get("script.sql");
+            if (definition == null) throw new IllegalArgumentException("Database artifact has no promotable SQL definition: " + kind.id());
+            return new String(definition, StandardCharsets.UTF_8);
+        }
+        return null;
+    }
+
+    private static Map<String, Object> readDatabaseObjectMetadata(Map<String, byte[]> files) {
+        byte[] metadataBytes = files.get("object.json");
+        if (metadataBytes == null) metadataBytes = files.get("execution.json");
+        if (metadataBytes == null) return Map.of();
+        try {
+            return MANIFEST_JSON.readValue(metadataBytes, new TypeReference<Map<String, Object>>() { });
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("Database object metadata is unreadable.", exception);
+        }
+    }
+
+    private static List<String> validateProductionDdl(String sql, ArtifactStore.ArtifactKind kind) {
+        List<String> batches = splitSqlBatches(sql);
+        boolean procedureArtifact = kind == ArtifactStore.ArtifactKind.PROCEDURE;
+        List<String> validated = new ArrayList<>();
+        for (String batch : batches) {
+            String scrubbed = batch.replaceAll("(?s)/\\*.*?\\*/", " ")
+                    .replaceAll("(?m)--.*$", " ")
+                    .replaceAll("'(?:''|[^'])*'", "''").trim();
+            if (scrubbed.isBlank()) continue;
+            if (java.util.regex.Pattern.compile("(?i)\\b(USE|CREATE\\s+DATABASE|ALTER\\s+DATABASE|DROP\\s+DATABASE|BACKUP|RESTORE|TRUNCATE|BULK\\s+INSERT|COMMIT|ROLLBACK|BEGIN\\s+TRAN)\\b")
+                    .matcher(scrubbed).find()) {
+                throw new IllegalArgumentException("Production promotion prohibits database switching, database creation, backup/restore, truncation and transaction control.");
+            }
+            if (java.util.regex.Pattern.compile("(?i)\\bDROP\\s+(TABLE|SCHEMA)\\b").matcher(scrubbed).find()) {
+                throw new IllegalArgumentException("Dropping a table or schema during automatic promotion is blocked because it can destroy Production data.");
+            }
+            if (kind == ArtifactStore.ArtifactKind.TABLE
+                    && (java.util.regex.Pattern.compile("(?i)\\bALTER\\s+TABLE\\b[\\s\\S]*?\\bDROP\\s+COLUMN\\b").matcher(scrubbed).find()
+                    || java.util.regex.Pattern.compile("(?i)\\bALTER\\s+TABLE\\b[\\s\\S]*?\\bALTER\\s+COLUMN\\b").matcher(scrubbed).find())) {
+                throw new IllegalArgumentException("Production promotion blocks DROP COLUMN and ALTER COLUMN because they may destroy or truncate existing Production row data. Review and apply a deliberate migration separately.");
+            }
+            if (java.util.regex.Pattern.compile("(?is)^SET\\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER)\\s+(?:ON|OFF)\\s*;?$")
+                    .matcher(scrubbed).matches()) {
+                validated.add(batch);
+                continue;
+            }
+            java.util.regex.Matcher ddl = java.util.regex.Pattern.compile(
+                    "(?is)^\\s*(CREATE|ALTER|DROP)\\s+(?:OR\\s+ALTER\\s+)?(TABLE|SCHEMA|VIEW|FUNCTION|PROC(?:EDURE)?)\\b")
+                    .matcher(scrubbed);
+            if (!ddl.find()) {
+                throw new IllegalArgumentException("Every promoted Production SQL batch must begin with a CREATE/ALTER schema definition; arbitrary SQL execution is not permitted.");
+            }
+            boolean procedureDefinition = ddl.group(2).equalsIgnoreCase("PROC")
+                    || ddl.group(2).equalsIgnoreCase("PROCEDURE");
+            if (!procedureDefinition
+                    && java.util.regex.Pattern.compile("(?i)\\b(INSERT|UPDATE|DELETE|MERGE|EXEC(?:UTE)?)\\b")
+                    .matcher(scrubbed).find()) {
+                throw new IllegalArgumentException("Production artifact contains a data-changing or execution statement outside a stored procedure definition.");
+            }
+            if (procedureDefinition && !procedureArtifact) {
+                throw new IllegalArgumentException("Only procedure artifacts may contain stored-procedure definitions.");
+            }
+            validated.add(batch);
+        }
+        if (validated.isEmpty()) throw new IllegalArgumentException("Database artifact contains no executable schema DDL batches.");
+        return validated;
+    }
+
+    private static List<String> splitSqlBatches(String sql) {
+        List<String> batches = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String line : sql.split("\\R", -1)) {
+            if (line.trim().matches("(?i)^GO(?:\\s+\\d+)?$")) {
+                if (!current.toString().isBlank()) batches.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(line).append('\n');
+            }
+        }
+        if (!current.toString().isBlank()) batches.add(current.toString());
+        if (batches.isEmpty()) throw new IllegalArgumentException("Database artifact contains no executable DDL batches.");
+        return batches;
+    }
+
+    private Map<String, String> readProductionActiveManifest(ProjectInfo project) {
+        Path root = artifactStore.getProjectsDirectory().resolve(project.code()).resolve("production").normalize();
+        Path file = root.resolve(PRODUCTION_ACTIVE_MANIFEST);
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Map.of();
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("Production active-artifact manifest is unsafe.");
+        }
+        try {
+            Map<String, Object> raw = MANIFEST_JSON.readValue(Files.readAllBytes(file),
+                    new TypeReference<Map<String, Object>>() { });
+            Map<String, String> result = new LinkedHashMap<>();
+            Object artifacts = raw.get("artifacts");
+            if (artifacts instanceof Map<?, ?> map) {
+                map.forEach((key, value) -> {
+                    if (key != null && value != null) result.put(key.toString(), value.toString());
+                });
+            }
+            return result;
+        } catch (IOException exception) {
+            throw new IllegalStateException("Production active-artifact manifest cannot be read.", exception);
+        }
+    }
+
+    private static void writeProductionActiveManifest(Path productionRoot, Map<String, String> artifacts) throws IOException {
+        Map<String, Object> document = new LinkedHashMap<>();
+        document.put("formatVersion", 1);
+        document.put("updatedAt", Instant.now().toString());
+        document.put("artifacts", artifacts);
+        byte[] bytes = MANIFEST_JSON.writeValueAsBytes(document);
+        writeAtomically(productionRoot.resolve(PRODUCTION_ACTIVE_MANIFEST), bytes);
+    }
+
+    private static void writeAtomically(Path target, byte[] bytes) throws IOException {
+        Files.createDirectories(target.getParent());
+        Path temporary = target.resolveSibling(target.getFileName() + ".tmp-" + UUID.randomUUID());
+        Files.write(temporary, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        try {
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.nio.file.AtomicMoveNotSupportedException exception) {
+            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    private record ProductionPromoteRequest(String kind, String name, String version, String justification) { }
+    private record ProductionPromoteAllRequest(String confirmProjectCode, String justification) { }
+    private record PromotionCandidate(ArtifactStore.ArtifactKind kind, String name, String version) { }
+    private record PreparedPromotion(PromotionCandidate candidate, Path artifactBase, Path temporaryDirectory,
+                                     Path versionDirectory, Map<String, byte[]> files) { }
+    private record PromotionResult(int fileCount, int databaseObjectsApplied) { }
 
     // ============================================================
     // STAGE DEPLOYMENT PLANNING

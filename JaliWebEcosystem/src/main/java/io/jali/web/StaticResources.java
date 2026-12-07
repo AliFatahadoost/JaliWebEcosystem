@@ -16,9 +16,10 @@ import java.util.logging.Logger;
 /**
  * Serves the fixed Jali browser application pages and their static assets.
  *
- * <p>Only nine explicitly named classpath resources are exposed:
- * the Database Explorer, Project Manager, and JaliVC pages, together
- * with their CSS and JavaScript assets. Request paths are never converted
+ * <p>Only six explicitly named classpath resources are exposed:
+ * the Database Explorer and Project Manager pages, together with
+ * their CSS and JavaScript assets. Version Control is integrated into
+ * the Workbench and has no separate legacy HTML shell. Request paths are never converted
  * into filesystem paths or arbitrary classpath resource names. This
  * prevents path traversal and accidental exposure of configuration,
  * source files, or control-plane data.</p>
@@ -39,7 +40,6 @@ public final class StaticResources implements Core.Subsystem {
 
     private static final String DATABASE_PAGE_ROUTE = "/database";
     private static final String PROJECTS_PAGE_ROUTE = "/projects";
-    private static final String JALIVC_PAGE_ROUTE = "/vc";
 
     private static final String DATABASE_CSS_ROUTE =
             "/assets/css/database-explorer.css";
@@ -51,17 +51,10 @@ public final class StaticResources implements Core.Subsystem {
     private static final String PROJECTS_JS_ROUTE =
             "/assets/js/project-manager.js";
 
-    private static final String JALIVC_CSS_ROUTE =
-            "/assets/css/jalivc.css";
-    private static final String JALIVC_JS_ROUTE =
-            "/assets/js/jalivc.js";
-
     private static final String DATABASE_PAGE_RESOURCE =
             "/web/database-explorer.html";
     private static final String PROJECTS_PAGE_RESOURCE =
             "/web/project-manager.html";
-    private static final String JALIVC_PAGE_RESOURCE =
-            "/web/jalivc.html";
 
     private static final String DATABASE_CSS_RESOURCE =
             "/assets/css/database-explorer.css";
@@ -72,10 +65,6 @@ public final class StaticResources implements Core.Subsystem {
             "/assets/css/project-manager.css";
     private static final String PROJECTS_JS_RESOURCE =
             "/assets/js/project-manager.js";
-    private static final String JALIVC_CSS_RESOURCE =
-            "/assets/css/jalivc.css";
-    private static final String JALIVC_JS_RESOURCE =
-            "/assets/js/jalivc.js";
 
     private static final String HTML_CONTENT_TYPE =
             "text/html; charset=UTF-8";
@@ -109,10 +98,6 @@ public final class StaticResources implements Core.Subsystem {
     private volatile byte[] projectsCssBytes;
     private volatile byte[] projectsJsBytes;
 
-    private volatile byte[] jalivcPageBytes;
-    private volatile byte[] jalivcCssBytes;
-    private volatile byte[] jalivcJsBytes;
-
     /** Routes successfully registered by this subsystem, in registration order. */
     private volatile List<String> registeredRoutes = List.of();
 
@@ -121,7 +106,7 @@ public final class StaticResources implements Core.Subsystem {
     }
 
     /**
-     * Loads the nine approved resources and registers their exact routes on
+     * Loads the six approved resources and registers their exact routes on
      * the shared Core HTTP server. No additional listener is created.
      *
      * <p>If a route registration fails, only routes successfully registered
@@ -151,10 +136,6 @@ public final class StaticResources implements Core.Subsystem {
             projectsCssBytes = readClasspathResource(PROJECTS_CSS_RESOURCE);
             projectsJsBytes = readClasspathResource(PROJECTS_JS_RESOURCE);
 
-            jalivcPageBytes = readClasspathResource(JALIVC_PAGE_RESOURCE);
-            jalivcCssBytes = readClasspathResource(JALIVC_CSS_RESOURCE);
-            jalivcJsBytes = readClasspathResource(JALIVC_JS_RESOURCE);
-
             // Database Explorer routes.
             registerGet(sharedHttp, newlyRegisteredRoutes,
                     DATABASE_PAGE_ROUTE, this::serveDatabasePage);
@@ -171,14 +152,6 @@ public final class StaticResources implements Core.Subsystem {
             registerGet(sharedHttp, newlyRegisteredRoutes,
                     PROJECTS_JS_ROUTE, this::serveProjectsJavaScript);
 
-            // JaliVC routes. Register /vc once: HTTP normalizes trailing slashes.
-            registerGet(sharedHttp, newlyRegisteredRoutes,
-                    JALIVC_PAGE_ROUTE, this::serveJaliVcPage);
-            registerGet(sharedHttp, newlyRegisteredRoutes,
-                    JALIVC_CSS_ROUTE, this::serveJaliVcCss);
-            registerGet(sharedHttp, newlyRegisteredRoutes,
-                    JALIVC_JS_ROUTE, this::serveJaliVcJavaScript);
-
             this.http = sharedHttp;
             this.registeredRoutes = List.copyOf(newlyRegisteredRoutes);
 
@@ -187,8 +160,6 @@ public final class StaticResources implements Core.Subsystem {
                             + DATABASE_PAGE_ROUTE
                             + "; Project Manager: "
                             + PROJECTS_PAGE_ROUTE
-                            + "; JaliVC: "
-                            + JALIVC_PAGE_ROUTE
             );
 
         } catch (RuntimeException exception) {
@@ -247,10 +218,6 @@ public final class StaticResources implements Core.Subsystem {
         return servePage(request, projectsPageBytes);
     }
 
-    private HTTP.Response serveJaliVcPage(HTTP.Request request) {
-        return servePage(request, jalivcPageBytes);
-    }
-
     private HTTP.Response servePage(HTTP.Request request, byte[] content) {
         if (!isPanelRequest(request)) {
             return notFound();
@@ -279,14 +246,6 @@ public final class StaticResources implements Core.Subsystem {
 
     private HTTP.Response serveProjectsJavaScript(HTTP.Request request) {
         return serveAsset(request, projectsJsBytes, JS_CONTENT_TYPE);
-    }
-
-    private HTTP.Response serveJaliVcCss(HTTP.Request request) {
-        return serveAsset(request, jalivcCssBytes, CSS_CONTENT_TYPE);
-    }
-
-    private HTTP.Response serveJaliVcJavaScript(HTTP.Request request) {
-        return serveAsset(request, jalivcJsBytes, JS_CONTENT_TYPE);
     }
 
     private HTTP.Response serveAsset(
@@ -349,9 +308,6 @@ public final class StaticResources implements Core.Subsystem {
         projectsCssBytes = null;
         projectsJsBytes = null;
 
-        jalivcPageBytes = null;
-        jalivcCssBytes = null;
-        jalivcJsBytes = null;
     }
 
     private static byte[] readClasspathResource(String resourcePath) {

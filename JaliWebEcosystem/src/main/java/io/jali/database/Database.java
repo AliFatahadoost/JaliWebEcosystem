@@ -1035,6 +1035,47 @@ public final class Database implements Core.Subsystem, AutoCloseable {
 
 
     /**
+     * Executes a prepared statement (normally a stored procedure) and returns
+     * the first ResultSet it produces, skipping any update counts that appear
+     * before it. This is the correct path for stored procedures that perform
+     * writes before their first SELECT result.
+     */
+    public List<Map<String, Object>> queryProjectFirstResult(
+            String projectCode,
+            Environment environment,
+            int maxRows,
+            String sql,
+            Object... parameters
+    ) {
+        HikariDataSource pool = getProjectPool(projectCode, environment);
+        validateSql(sql);
+        validateMaxRows(maxRows);
+
+        try (Connection connection = pool.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+            statement.setMaxRows(maxRows);
+            bindParameters(statement, parameters);
+
+            boolean hasResultSet = statement.execute();
+            while (true) {
+                if (hasResultSet) {
+                    try (ResultSet resultSet = statement.getResultSet()) {
+                        if (resultSet != null) return readRows(resultSet);
+                    }
+                } else if (statement.getUpdateCount() == -1) {
+                    break;
+                }
+                hasResultSet = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+            }
+            return List.of();
+        } catch (SQLException exception) {
+            throw new DatabaseException("Project stored-procedure query failed.", exception);
+        }
+    }
+
+
+    /**
      * Executes an UPDATE, INSERT or DELETE operation
      * against the explicitly selected project environment.
      *
@@ -1100,6 +1141,95 @@ public final class Database implements Core.Subsystem, AutoCloseable {
 
 
     /**
+     * Executes one or more GO-separated SQL batches against the explicitly
+     * selected project environment without wrapping user SQL in a Jali-owned
+     * transaction. SQL Server transaction statements inside the script
+     * therefore behave like they do in SSMS and cannot commit Jali's internal
+     * artifact/index bookkeeping transaction.
+     *
+     * The connection is always returned with no open SQL Server transaction.
+     * An unclosed transaction is rolled back and reported to the caller.
+     */
+    public ScriptExecutionResult executeProjectScriptBatches(
+            String projectCode,
+            Environment environment,
+            List<String> sqlBatches,
+            int maxRowsPerResultSet
+    ) {
+        if (sqlBatches == null || sqlBatches.isEmpty()) {
+            throw new IllegalArgumentException("At least one SQL batch is required.");
+        }
+        if (maxRowsPerResultSet < 1 || maxRowsPerResultSet > 2_000) {
+            throw new IllegalArgumentException("The result row limit must be between 1 and 2,000.");
+        }
+
+        HikariDataSource pool = getProjectPool(projectCode, environment);
+        try (Connection connection = pool.getConnection()) {
+            connection.setAutoCommit(true);
+            List<ScriptResultSet> resultSets = new ArrayList<>();
+            List<Integer> updateCounts = new ArrayList<>();
+            try {
+                boolean sessionStateMayBeChanged = sqlBatches.stream()
+                        .filter(batch -> batch != null)
+                        .anyMatch(batch -> Pattern.compile(
+                                "(?i)\\bSET\\s+(?:PARSEONLY|NOEXEC|FMTONLY|IMPLICIT_TRANSACTIONS)\\b")
+                                .matcher(batch).find());
+                for (String batch : sqlBatches) {
+                    if (batch == null || batch.isBlank()) continue;
+                    ScriptExecutionResult execution = executeScriptBatchOnConnection(
+                            connection, batch, maxRowsPerResultSet);
+                    resultSets.addAll(execution.resultSets());
+                    updateCounts.addAll(execution.updateCounts());
+                }
+                if (sessionStateMayBeChanged) {
+                    // These SET options can disable execution or leave an
+                    // implicit transaction on a pooled SQL Server session.
+                    // The statement is permitted, but this connection is
+                    // discarded so its session state cannot leak to another request.
+                    connection.abort(java.util.concurrent.ForkJoinPool.commonPool());
+                } else {
+                    ensureNoOpenSqlServerTransaction(connection);
+                }
+                return new ScriptExecutionResult(resultSets, updateCounts);
+            } catch (RuntimeException | SQLException failure) {
+                rollbackSqlServerTransaction(connection, failure);
+                if (failure instanceof DatabaseException databaseException) throw databaseException;
+                throw new DatabaseException("Stage SQL script execution failed.", failure);
+            }
+        } catch (SQLException exception) {
+            throw new DatabaseException("Unable to execute SQL against "
+                    + projectCode + "/" + environment + ".", exception);
+        }
+    }
+
+    private static void ensureNoOpenSqlServerTransaction(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(
+                     "SELECT @@TRANCOUNT AS TransactionCount, XACT_STATE() AS TransactionState")) {
+            if (!resultSet.next()) throw new SQLException("SQL Server did not return transaction state.");
+            int count = resultSet.getInt("TransactionCount");
+            int state = resultSet.getInt("TransactionState");
+            if (count != 0 || state != 0) {
+                throw new SQLException("The script left an open SQL Server transaction. "
+                        + "Jali rolled it back before returning the connection to the pool.");
+            }
+        }
+    }
+
+    private static void rollbackSqlServerTransaction(Connection connection, Throwable failure) {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION");
+        } catch (SQLException rollbackFailure) {
+            failure.addSuppressed(rollbackFailure);
+            try {
+                connection.abort(java.util.concurrent.ForkJoinPool.commonPool());
+            } catch (SQLException abortFailure) {
+                failure.addSuppressed(abortFailure);
+            }
+        }
+    }
+
+    /**
      * Parses SQL Server syntax without executing the submitted statement.
      *
      * SET PARSEONLY is enabled only on a borrowed connection. The flag is
@@ -1123,10 +1253,9 @@ public final class Database implements Core.Subsystem, AutoCloseable {
             return new SqlValidationResult(false,
                     "The SQL text contains an invalid null character.", 1, 1);
         }
-        if (Pattern.compile("(?is)\\bSET\\s+(PARSEONLY|NOEXEC)\\b").matcher(sql).find()
-                || Pattern.compile("(?im)^\\s*GO(?:\\s+\\d+)?\\s*(?:--.*)?$").matcher(sql).find()) {
+        if (Pattern.compile("(?im)^\\s*GO(?:\\s+\\d+)?\\s*(?:--.*)?$").matcher(sql).find()) {
             return new SqlValidationResult(false,
-                    "SET PARSEONLY, SET NOEXEC and GO batch separators are not allowed in syntax validation.",
+                    "GO batch separators are handled by the Stage SQL editor and must not be embedded in a single batch.",
                     1, 1);
         }
 
@@ -1540,44 +1669,7 @@ public final class Database implements Core.Subsystem, AutoCloseable {
                 int maxRowsPerResultSet
         ) {
             ensureActive();
-            if (sql == null || sql.isBlank()) {
-                throw new IllegalArgumentException("A SQL script batch is required.");
-            }
-            if (maxRowsPerResultSet < 1 || maxRowsPerResultSet > 2_000) {
-                throw new IllegalArgumentException("The result row limit must be between 1 and 2,000.");
-            }
-
-            List<ScriptResultSet> resultSets = new ArrayList<>();
-            List<Integer> updateCounts = new ArrayList<>();
-            try (Statement statement = connection.createStatement()) {
-                statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
-                statement.setMaxRows(maxRowsPerResultSet + 1);
-                boolean hasResultSet = statement.execute(sql);
-                int resultSequence = 0;
-                while (true) {
-                    resultSequence++;
-                    if (resultSequence > 100) {
-                        throw new SQLException("The SQL batch produced too many result sections.");
-                    }
-                    if (hasResultSet) {
-                        try (ResultSet resultSet = statement.getResultSet()) {
-                            if (resultSet != null) {
-                                resultSets.add(readScriptResultSet(resultSet, maxRowsPerResultSet));
-                            }
-                        }
-                    } else {
-                        int updateCount = statement.getUpdateCount();
-                        if (updateCount == -1) {
-                            break;
-                        }
-                        updateCounts.add(updateCount);
-                    }
-                    hasResultSet = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
-                }
-                return new ScriptExecutionResult(resultSets, updateCounts);
-            } catch (SQLException exception) {
-                throw new DatabaseException("Stage SQL script batch execution failed.", exception);
-            }
+            return executeScriptBatchOnConnection(connection, sql, maxRowsPerResultSet);
         }
 
 
@@ -1598,6 +1690,49 @@ public final class Database implements Core.Subsystem, AutoCloseable {
         }
     }
 
+
+    private static ScriptExecutionResult executeScriptBatchOnConnection(
+            Connection connection,
+            String sql,
+            int maxRowsPerResultSet
+    ) {
+        if (sql == null || sql.isBlank()) {
+            throw new IllegalArgumentException("A SQL script batch is required.");
+        }
+        if (maxRowsPerResultSet < 1 || maxRowsPerResultSet > 2_000) {
+            throw new IllegalArgumentException("The result row limit must be between 1 and 2,000.");
+        }
+
+        List<ScriptResultSet> resultSets = new ArrayList<>();
+        List<Integer> updateCounts = new ArrayList<>();
+        try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+            statement.setMaxRows(maxRowsPerResultSet + 1);
+            boolean hasResultSet = statement.execute(sql);
+            int resultSequence = 0;
+            while (true) {
+                resultSequence++;
+                if (resultSequence > 100) {
+                    throw new SQLException("The SQL batch produced too many result sections.");
+                }
+                if (hasResultSet) {
+                    try (ResultSet resultSet = statement.getResultSet()) {
+                        if (resultSet != null) {
+                            resultSets.add(readScriptResultSet(resultSet, maxRowsPerResultSet));
+                        }
+                    }
+                } else {
+                    int updateCount = statement.getUpdateCount();
+                    if (updateCount == -1) break;
+                    updateCounts.add(updateCount);
+                }
+                hasResultSet = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+            }
+            return new ScriptExecutionResult(resultSets, updateCounts);
+        } catch (SQLException exception) {
+            throw new DatabaseException("Stage SQL script batch execution failed.", exception);
+        }
+    }
 
     // ========================================================
     // INTERNAL QUERY EXECUTION

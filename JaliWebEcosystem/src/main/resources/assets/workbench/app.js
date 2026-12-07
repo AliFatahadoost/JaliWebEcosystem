@@ -8,9 +8,10 @@
   const state = {
     view: 'login', previousView: 'dashboard', project: '', env: 'STAGE', dbEnv: 'STAGE', locale: localStorage.getItem('jali-locale') || 'en',
     theme: localStorage.getItem('jali-theme') === 'light' ? 'light' : 'dark', activeEditor: 'page', editorTab: 'Home.page', editorEditable: false, serviceEditable: false,
-    activeDbTab: 'query', dbObjectFilter: 'all', serviceTab: 'easy', serviceKind: 'Easy Web Services',
-    filePath: ['JALITEST', 'stage'], fileHistory: [], fileFuture: [], fileMode: 'grid', selectedFile: null,
-    docsSection: 'overview', vcArtifact: 'Dashboard', user: 'mainadmin', bottomPanel: false,
+    activeDbTab: 'query', dbObjectFilter: 'all', serviceTab: 'easy', serviceKind: 'Easy Web Services', javaPackageVersions: {},
+    libraryTab: 'java', libraryEditable: false, sharedImportTarget: '', sharedImportKind: '', sharedImportCandidates: [],
+    filePath: [], fileHistory: [], fileFuture: [], fileMode: 'grid', selectedFile: null, fileEntries: [], fileLoading: false, fileError: '', filePreviewObjectUrl: null,
+    docsSection: 'overview', docsMode: 'ecosystem', docsSearch: '', ecosystemMarkdown: '', ecosystemMarkdownLocale: '', docsLoading: false, projectDocs: null, projectDocsProject: '', projectDocsLoading: false, projectDocsError: '', settingsSection: 'General', settingsConfig: null, settingsError: '', accent: localStorage.getItem('jali-accent') || 'blue', fontScale: Math.min(1.25, Math.max(0.85, Number(localStorage.getItem('jali-font-scale') || 1))), navbarSide: localStorage.getItem('jali-navbar-side') === 'right' ? 'right' : 'left', workspaceSearch: '', workspaceResults: [], workspaceSearchRunId: 0, searchFilter: 'All', searchLoading: false, searchTruncated: false, searchSourceCache: {}, commandSearchTimer: null, vcArtifact: 'Dashboard', vcCategory: 'frontend', vcDetailTab: 'versions', vcOpenTabs: [], vcCodeVersion: null, vcCodeFiles: {}, vcCodePath: null, vcSearch: '', deployEnvironment: 'STAGE', deployCategory: 'frontend', deploySelected: null, productionArtifacts: [], user: 'mainadmin', bottomPanel: false,
     installed: true, suggestionsOpen: false, depSearch: '', depCandidate: null, pendingDepVersion: null,
     dependencies: [], queryCode: null, queryResult: null, queryError: '', queryRunning: false,
     dbQueryTabs: null, activeDbQueryTabId: '', nextDbQueryId: 1,
@@ -22,12 +23,17 @@
     installStep: 1, installMigrationStatus: null, installAdminUsername: '', projectInfo: null, dbSchemas: [], dbActualName: '', dbEnvironment: 'STAGE',
     dbSelectedObject: null, dependencyGraph: null, deployments: [],
     vcVersions: [], activeArtifact: null, activeFiles: {}, activeFilePaths: [],
-    activeFilePath: null, builderKind: 'page', editorDirty: false,
+    activeFilePath: null, builderKind: 'page', builderSearch: '', editorDirty: false,
     sourceLoaded: false, selectedServiceKind: 'ws.easy', serviceFiles: {},
+    serviceProcedures: [], serviceCompatibility: [], serviceMetadataError: '', serviceTestResult: null,
     dbLoadError: null, liveError: null, projectPermissions: [],
     adminUsers: [], adminRoles: [], permissionCatalog: [], accessLoaded: false,
-    accessTab: 'users', selectedAccessUser: null, signingOut: false, templateMode: 'template'
+    accessTab: 'users', selectedAccessUser: null, signingOut: false, templateMode: 'PRODUCTION', templateFile: null,
+    serverLogs: [], serverLogsError: '', serverLogsHealthy: null, serverLogsQueueSize: 0, serverLogsLastWriteError: '',
+    serverLogSeverity: 'ALL', serverLogSearch: '',
+    templateProjectCode: 'NEW_PROJECT', templateProjectName: '', templateProdPort: '9101', templateStagePort: '9102', templateProdContext: '/new-project/', templateStageContext: '/stage/new-project/', templateRootPage: 'Home'
   };
+  let serverLogsPollTimer = null;
   document.documentElement.dataset.theme = state.theme;
 
   const icons = {
@@ -76,8 +82,8 @@
   const ico = (name, size=16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.file}</svg>`;
 
   const fa = {
-    dashboard:'داشبورد', projects:'پروژه‌ها', templates:'قالب‌های پروژه', database:'مدیریت پایگاه داده', ui:'صفحات و کامپوننت‌ها', vc:'کنترل نسخه', deploy:'مرحله و پروداکشن', files:'مدیریت فایل‌ها', services:'وب‌سرویس‌ها', docs:'مستندات', users:'کاربران و دسترسی‌ها', security:'امنیت', servers:'سرورها', settings:'تنظیمات Jali',
-    workspace:'فضای کاری', project:'پروژه', stage:'مرحله', production:'پروداکشن', overview:'نمای کلی', objects:'اشیای پایگاه داده', query:'ویرایشگر Query', easy:'وب‌سرویس آسان', java:'ماژول‌های Java', pages:'صفحات', components:'کامپوننت‌ها', editor:'ویرایشگر کد', dependencies:'وابستگی‌ها', history:'تاریخچه', folders:'ساختار پوشه‌ها', documentation:'مستندات', appearance:'ظاهر', language:'زبان', theme:'پوسته', light:'روشن', dark:'تیره', save:'ذخیره', cancel:'لغو', connect:'اتصال', search:'جستجو', version:'نسخه', close:'بستن', open:'باز کردن', refresh:'بازخوانی', upload:'بارگذاری فایل', newFolder:'پوشه جدید', moveToProd:'انتقال به Production', moveStageToProd:'انتقال کل Stage به Production', takeStage:'باز کردن Stage', takeProd:'باز کردن Production', addDependency:'افزودن وابستگی', selected:'انتخاب‌شده', noResults:'موردی پیدا نشد', signIn:'ورود', username:'نام کاربری', password:'گذرواژه'
+    dashboard:'داشبورد', projects:'پروژه‌ها', templates:'قالب‌های پروژه', database:'مدیریت پایگاه داده', ui:'صفحات و کامپوننت‌ها', vc:'کنترل نسخه', deploy:'مرحله و پروداکشن', files:'مدیریت فایل‌ها', services:'وب‌سرویس‌ها', libraries:'بسته‌ها و کتابخانه‌ها', docs:'مستندات', users:'کاربران و دسترسی‌ها', security:'امنیت', servers:'سرورها', settings:'تنظیمات Jali', logs:'گزارش‌های سرور',
+    workspace:'فضای کاری', project:'پروژه', stage:'مرحله', production:'پروداکشن', overview:'نمای کلی', objects:'اشیای پایگاه داده', query:'ویرایشگر Query', easy:'وب‌سرویس آسان', java:'ماژول‌های Java', javaPackages:'بسته‌های Java', javascriptLib:'کتابخانه JavaScript', cssLib:'کتابخانه CSS', pages:'صفحات', components:'کامپوننت‌ها', editor:'ویرایشگر کد', dependencies:'وابستگی‌ها', history:'تاریخچه', folders:'ساختار پوشه‌ها', documentation:'مستندات', appearance:'ظاهر', language:'زبان', theme:'پوسته', light:'روشن', dark:'تیره', save:'ذخیره', cancel:'لغو', connect:'اتصال', search:'جستجو', version:'نسخه', close:'بستن', open:'باز کردن', refresh:'بازخوانی', upload:'بارگذاری فایل', newFolder:'پوشه جدید', moveToProd:'انتقال به Production', moveStageToProd:'انتقال کل Stage به Production', takeStage:'باز کردن Stage', takeProd:'باز کردن Production', addDependency:'افزودن وابستگی', selected:'انتخاب‌شده', noResults:'موردی پیدا نشد', signIn:'ورود', username:'نام کاربری', password:'گذرواژه'
   };
   const tr = (key, en) => state.locale === 'fa' ? `<span class="fa-text" lang="fa">${esc(fa[key] || en || key)}</span>` : esc(en || key);
   const userInitials = () => String(state.userInfo?.displayName || state.userInfo?.username || 'JU').trim().split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase() || 'JU';
@@ -85,9 +91,9 @@
 
   const nav = [
     {group:'WORKBENCH',groupFa:'محیط کار',items:[['dashboard','Dashboard','dashboard'],['projects','Projects','projects'],['templates','Project Templates','folder']]},
-    {group:'DEVELOPMENT',groupFa:'توسعه',items:[['database','Database','database'],['ui','UI Builder','code'],['services','Web Services','web'],['vc','Version Control','source'],['deploy','Stage / Production','deploy'],['files','File Explorer','folder']]},
+    {group:'DEVELOPMENT',groupFa:'توسعه',items:[['database','Database','database'],['ui','UI Builder','code'],['services','Web Services','web'],['libraries','Custom Packages & Libs','grid'],['vc','Version Control','source'],['deploy','Stage / Production','deploy'],['files','File Explorer','folder']]},
     {group:'REFERENCE',groupFa:'مستندات',items:[['docs','Documentation','docs']]},
-    {group:'ADMINISTRATION',groupFa:'مدیریت',items:[['users','Users & Access','users'],['security','Security','shield'],['servers','Servers','server'],['settings','Jali Engine Settings','settings']]}
+    {group:'ADMINISTRATION',groupFa:'مدیریت',items:[['users','Users & Access','users'],['security','Security','shield'],['servers','Servers','server'],['logs','Server Logs','terminal'],['settings','Jali Engine Settings','settings']]}
   ];
 
   const projects = [];
@@ -98,8 +104,8 @@
     page:`<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>Dashboard</title>\n</head>\n<body>\n  <SiteHeader title="Dashboard" />\n  <main class="page-layout">\n    <h1>Welcome to Jali</h1>\n    <p>Your workspace is ready.</p>\n  </main>\n  <Footer />\n</body>\n</html>`,
     component:`export default function SiteHeader({ title = "Jali" }) {\n  return (\n    <header className="site-header">\n      <a className="brand" href="/">{title}</a>\n      <nav aria-label="Main navigation">\n        <a href="/dashboard">Dashboard</a>\n        <a href="/documentation">Docs</a>\n      </nav>\n    </header>\n  );\n}`, 
     sql:`-- Stage query · JALITESTDB\nSELECT\n    TABLE_SCHEMA,\n    TABLE_NAME,\n    TABLE_TYPE\nFROM INFORMATION_SCHEMA.TABLES\nWHERE TABLE_TYPE = 'BASE TABLE'\nORDER BY TABLE_SCHEMA, TABLE_NAME;`,
-    easy:`{\n  "name": "GetCustomerSummary",\n  "method": "GET",\n  "route": "/api/customers/{customerId}/summary",\n  "authentication": "required",\n  "procedure": {\n    "schema": "dbo",\n    "name": "P_GET_CUSTOMER_SUMMARY",\n    "version": "v.0.0.0.0.4"\n  },\n  "response": {\n    "contentType": "application/json",\n    "status": 200\n  }\n}`,
-    java:`package io.jali.modules;\n\nimport io.jali.JaliUtils;\nimport java.util.Map;\n\npublic final class CustomerSummary {\n\n    public Map<String, Object> execute(\n            JaliUtils.Context context,\n            Map<String, String> parameters\n    ) {\n        String customerId = parameters.get("customerId");\n        return context.database().queryOne(\n                "SELECT CustomerId, Name FROM dbo.Customer WHERE CustomerId = ?",\n                customerId\n        );\n    }\n}`,
+    easy:`{\n  "name": "GetCustomerSummary",\n  "purpose": "Returns a customer summary",\n  "method": "GET",\n  "path": "/api/getCustomerSummary",\n  "enabled": false,\n  "authenticationRequired": true,\n  "procedure": {\n    "schema": "dbo",\n    "name": "P_GET_CUSTOMER_SUMMARY",\n    "artifactName": "db_dbo_P_GET_CUSTOMER_SUMMARY_xxxxxxxx",\n    "version": "v.0.0.0.0.4"\n  },\n  "inputs": [{"parameter":"@CustomerId","name":"customerId","type":"bigint","source":"URL","required":true}]\n}`,
+    java:`package io.jali.project.modules;\n\nimport io.jali.utils.JaliContext;\nimport io.jali.utils.JaliModule;\nimport io.jali.utils.JaliUtils;\n\npublic final class CustomerSummary extends JaliModule {\n\n    // >>> JALI:GENERATED QUERY - DO NOT EDIT\n    public static final String Query = "SELECT CustomerId, Name FROM dbo.Customer WHERE CustomerId = #customerId";\n    // <<< JALI:GENERATED QUERY\n\n    public CustomerSummary(JaliContext context) {\n        super(context);\n    }\n\n    @Override\n    public Object execute(JaliContext context) throws Exception {\n        return JaliUtils.runQuery(Query);\n    }\n}`,
     procedure:`CREATE OR ALTER PROCEDURE dbo.P_GET_CUSTOMER_SUMMARY\n    @CustomerId BIGINT\nAS\nBEGIN\n    SET NOCOUNT ON;\n\n    SELECT\n        CustomerId,\n        CustomerName,\n        CustomerType\n    FROM dbo.Customer\n    WHERE CustomerId = @CustomerId;\nEND;`,
   };
 
@@ -138,15 +144,7 @@
     })
   };
 
-  const docs = [
-    {id:'overview',title:'Jali Ecosystem Overview',category:'Jali Platform',kind:'platform',updated:'2026-12-06',body:'Jali is a self-hosted development and operations workbench. The management plane coordinates installation, projects, developer access, source artifacts, Stage deployments, database connections and runtime operations. The filesystem is authoritative for artifact content; SQL Server stores control-plane metadata and indexes.'},
-    {id:'architecture',title:'Architecture & Lifecycle',category:'Jali Platform',kind:'platform',updated:'2026-12-06',body:'The current platform uses a shared Java HTTP server for the management panel, a Core subsystem lifecycle, SQL Server through JDBC, a configuration-backed local administrator and database-backed developer identities. Projects own separate Stage and Production filesystem trees and application databases. Stage releases are immutable snapshots addressed by deployment code.'},
-    {id:'install',title:'Installation & Recovery',category:'Jali Platform',kind:'platform',updated:'2026-12-06',body:'Installation connects to a SQL Server instance, selects or creates JaliSystemDB, validates the control schema through migrations, creates the local main administrator and completes setup. When installed, the installer is closed and the browser enters the normal login flow. Recovery tools reconcile interrupted Stage deployments after verifying release integrity.'},
-    {id:'rbac',title:'Users, Projects & RBAC',category:'Jali Platform',kind:'platform',updated:'2026-12-06',body:'Developer users are stored in SQL Server. Project membership and permission codes govern which project workspaces and actions a user can access. The browser may hide unavailable tabs for clarity, but every protected API must independently verify authentication, membership and permission.'},
-    {id:'project-active',title:'JALITEST — Active Build Notes',category:'JALITEST',kind:'project',updated:'2026-12-06',body:'Current Stage release: STG-20261205-211922-129936C4. The captured snapshot contains SiteHeader component v.0.0.0.0.2, Dashboard page v.0.0.0.0.1 and Home page v.0.0.0.0.2. Integrity verification passed with 3 artifacts, 3 files, 931 bytes and zero issues.'},
-    {id:'commits',title:'JALITEST — Commit History Summary',category:'JALITEST',kind:'project',updated:'2026-12-06',body:'The current sample project has Home versions 1 and 2, SiteHeader versions 1 and 2, and Dashboard version 1. Dashboard declares a pinned dependency on SiteHeader v.0.0.0.0.1. The dependency became dirty when SiteHeader v2 became active and was subsequently acknowledged.'},
-    {id:'runtime',title:'Stage Runtime Security',category:'Jali Platform',kind:'platform',updated:'2026-12-06',body:'The Stage preview is served from the active immutable release. It verifies the manifest and content hashes before serving. It uses a restrictive Content Security Policy with sandbox isolation and connect-src none. This first runtime milestone does not execute Java modules, SQL or compile components.'}
-  ];
+
 
   function renderLogin() {
     return `<div class="login-screen"><div class="login-brand">${ico('logo',30)}<div><b>JALI</b><small>ECOSYSTEM WORKBENCH</small></div></div><div class="login-window"><div class="login-tabs"><span class="active">${tr('signIn','Sign in')}</span><span class="quiet">Self-hosted development workspace</span></div><div class="login-content"><div class="login-heading"><div class="login-mark">J</div><div><h1>Welcome back</h1><p>Sign in to your Jali workspace.</p></div></div><label>${tr('username','Username')}<input id="login-user" value="" autocomplete="username"></label><label>${tr('password','Password')}<div class="password-wrap"><input id="login-pass" type="password" value="" autocomplete="current-password"><button class="icon-btn" data-action="toggle-password">${ico('eye')}</button></div></label><div class="login-options"><span class="login-hint">Your session is protected by the Jali session policy.</span><a href="#" data-action="forgot-password">Forgot password?</a></div><button class="primary wide" data-action="login">Sign in <span>↵</span></button><div class="login-footer"><span class="status-dot"></span> Jali control plane <b>Local</b><span>·</span><a href="#" data-action="installation">Installation</a></div></div></div><div class="login-foot">Jali Ecosystem <span>·</span> Self-hosted development platform <span>·</span> Workbench</div></div>`;
@@ -185,17 +183,19 @@
     database:'db:read',
     ui:'component:read',
     services:'webservice:read',
+    libraries:'component:read',
     vc:'vc:read',
     deploy:'deploy:read',
-    files:'config:read',
+    files:'files:read',
     docs:'config:read',
     servers:'server:read'
   };
-  const adminOnlyViews = new Set(['templates','users','security','settings']);
+  const adminOnlyViews = new Set(['templates','users','security','settings','logs']);
   function artifactReadPermission(kind) {
     if (['page','component'].includes(String(kind).toLowerCase())) return 'component:read';
     if (['table','procedure','view'].includes(String(kind).toLowerCase())) return 'db:read';
-    if (['ws.easy','ws.java'].includes(String(kind).toLowerCase())) return 'webservice:read';
+    if (['ws.easy','ws.java','ws.package'].includes(String(kind).toLowerCase())) return 'webservice:read';
+    if (['shared.js','shared.css'].includes(String(kind).toLowerCase())) return 'component:read';
     return null;
   }
   function permissionAllows(required) {
@@ -216,6 +216,7 @@
     if (state.userInfo?.administrator) return true;
     if (adminOnlyViews.has(view)) return false;
     if (view === 'dashboard' || view === 'projects' || view === 'search') return true;
+    if (view === 'libraries') return permissionAllows('component:read') || permissionAllows('webservice:read');
     return permissionAllows(viewPermission[view]);
   }
   function renderNav() {
@@ -226,14 +227,14 @@
   }
 
   function renderTopbar() {
-    return `<header class="titlebar"><div class="titlebar-left"><span class="window-dot red"></span><span class="window-dot yellow"></span><span class="window-dot green"></span><nav class="menubar"><button data-action="menu-file">File</button><button data-action="menu-edit">Edit</button><button data-action="menu-view">View</button><button data-action="menu-go">Go</button><button data-action="menu-run">Run</button><button data-action="menu-help">Help</button></nav></div><div class="command-center"><span>⌕</span><input aria-label="Command Center" placeholder="Search files, commands, projects...  (Ctrl+P)" id="command-search"><kbd>Ctrl P</kbd></div><div class="titlebar-right"><span class="panel-live"><i></i> PANEL ONLINE</span><button class="icon-btn" data-action="theme" title="Toggle theme">${ico(state.theme==='dark'?'sun':'moon')}</button><button class="lang-toggle" data-action="language">${state.locale==='en'?'FA':'EN'}</button><button class="user-menu" data-action="profile"><span class="avatar-mini">${esc(userInitials())}</span><span>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</span>⌄</button></div></header>`;
+    return `<header class="titlebar"><div class="titlebar-left"><span class="window-dot red"></span><span class="window-dot yellow"></span><span class="window-dot green"></span><nav class="menubar"><button data-action="menu-file">File</button><button data-action="menu-edit">Edit</button><button data-action="menu-view">View</button><button data-action="menu-go">Go</button><button data-action="menu-run">Run</button><button data-action="menu-help">Help</button></nav></div><div class="command-center"><span>⌕</span><input aria-label="Command Center" placeholder="Search files, commands, projects...  (Ctrl+P)" id="command-search" autocomplete="off"><kbd>Ctrl P</kbd><div id="command-results" class="command-results hidden"></div></div><div class="titlebar-right"><span class="panel-live"><i></i> PANEL ONLINE</span><button class="icon-btn" data-action="theme" title="Toggle theme">${ico(state.theme==='dark'?'sun':'moon')}</button><button class="lang-toggle" data-action="language">${state.locale==='en'?'FA':'EN'}</button><button class="user-menu" data-action="profile"><span class="avatar-mini">${esc(userInitials())}</span><span>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</span>⌄</button></div></header>`;
   }
 
   function renderStatus() {
     const projectLabel = state.project ? `Project: ${esc(state.project)}` : 'No project selected';
-    const environmentLabel = state.view === 'deploy' || state.view === 'files'
+    const environmentLabel = state.view === 'deploy'
       ? (state.env === 'PRODUCTION' ? 'Production view' : 'Stage workspace')
-      : 'Management workspace';
+      : state.view === 'files' ? 'Project filesystem · writable folder protected' : 'Management workspace';
     const sessionLabel = state.authenticated ? 'Session active' : 'Signed out';
     return `<footer class="statusbar" aria-label="Jali workspace status">
       <div class="status-left"><span class="status-brand">${ico('logo',12)} JALI</span><span class="status-connection"><i></i>${sessionLabel}</span></div>
@@ -243,7 +244,7 @@
 
   const pageTitlesFa = {
     'Dashboard':'داشبورد', 'Projects':'پروژه‌ها', 'Database':'مدیریت پایگاه داده',
-    'UI Builder':'طراحی صفحات و کامپوننت‌ها', 'Web Services':'وب‌سرویس‌ها',
+    'UI Builder':'طراحی صفحات و کامپوننت‌ها', 'Web Services':'وب‌سرویس‌ها', 'Custom Packages & Libs':'بسته‌ها و کتابخانه‌ها',
     'Version Control':'کنترل نسخه', 'Stage / Production':'محیط Stage و Production',
     'File Explorer':'مدیریت فایل‌ها', 'Documentation':'مستندات', 'Users & Access':'کاربران و سطح دسترسی',
     'Security':'امنیت', 'Servers':'سرورها', 'Jali Engine Settings':'تنظیمات موتور Jali', 'Project Templates':'قالب‌های پروژه', 'Search':'جستجو'
@@ -314,14 +315,31 @@
     return state.dbEnv === 'STAGE' ? `stage_${configured}` : configured;
   }
 
-  function applyTheme(theme) {
-    state.theme = theme === 'light' ? 'light' : 'dark';
-    localStorage.setItem('jali-theme', state.theme);
+  function applyAppearance() {
+    state.accent = ['blue','orange','purple','green','cyan'].includes(state.accent) ? state.accent : 'blue';
+    state.fontScale = Math.min(1.25, Math.max(0.85, Number(state.fontScale) || 1));
+    state.navbarSide = state.navbarSide === 'right' ? 'right' : 'left';
     document.documentElement.dataset.theme = state.theme;
+    document.documentElement.dataset.accent = state.accent;
+    document.documentElement.lang = state.locale;
+    document.documentElement.dir = state.locale === 'fa' ? 'rtl' : 'ltr';
     document.documentElement.style.colorScheme = state.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.style.setProperty('--font-scale', String(state.fontScale));
+    const shell = $('.workbench');
+    if (shell) {
+      shell.dataset.navbarSide = state.navbarSide;
+      shell.dir = state.locale === 'fa' ? 'rtl' : 'ltr';
+    }
     const themeButton = $('[data-action="theme"]');
     if (themeButton) themeButton.innerHTML = ico(state.theme === 'dark' ? 'sun' : 'moon');
     $$('[data-action="set-theme"]').forEach(button => button.classList.toggle('selected', button.dataset.theme === state.theme));
+    $$('[data-action="set-accent"]').forEach(button => button.classList.toggle('selected', button.dataset.accent === state.accent));
+  }
+
+  function applyTheme(theme) {
+    state.theme = theme === 'light' ? 'light' : 'dark';
+    localStorage.setItem('jali-theme', state.theme);
+    applyAppearance();
   }
 
   function objectExplorer() {
@@ -644,13 +662,15 @@
 
   function editorSurface(kind='page',view='ui') {
     const key = kind==='sql'?'sql':kind;
-    const sample = (view==='ui' || view==='services') ? (state.activeFiles?.[state.activeFilePath] ?? '')
+    const sample = (view==='ui' || view==='services' || view==='libraries') ? (state.activeFiles?.[state.activeFilePath] ?? '')
       : view==='db-code' ? (state.dbObjectDefinitionText || '')
       : (key==='sql' && state.queryCode ? state.queryCode : (codeSamples[key] || codeSamples.page));
-    const moduleWritePermission = view==='ui' ? 'component:write' : view==='services' ? 'webservice:write' : null;
+    const libraryWritePermission = state.activeArtifact?.kind === 'ws.package' ? 'webservice:write' : 'component:write';
+    const moduleWritePermission = view==='ui' ? 'component:write' : view==='services' ? 'webservice:write' : view==='libraries' ? libraryWritePermission : null;
     const lacksModuleWrite = moduleWritePermission && !permissionAllows(moduleWritePermission);
     const readOnly = (view==='ui' && (!state.editorEditable || lacksModuleWrite))
       || (view==='services' && (!state.serviceEditable || lacksModuleWrite))
+      || (view==='libraries' && (!state.libraryEditable || lacksModuleWrite))
       || (view==='db-code' && (!state.dbCodeEditable || state.dbEnv!=='STAGE' || !permissionAllows('db:write') || !permissionAllows('db:execute')));
     return `<div class="editor-canvas" data-kind="${kind}"><div class="line-gutter" id="editor-gutter"></div><pre class="syntax-layer" id="syntax-layer" aria-hidden="true"></pre><textarea id="code-input" ${readOnly?'readonly':''} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Code editor">${esc(sample)}</textarea><div id="suggestion-list" class="suggestion-list hidden"></div></div>`;
   }
@@ -674,175 +694,1206 @@
     const kind = state.builderKind || 'page';
     const canWrite = permissionAllows('component:write');
     const editing = canWrite && state.editorEditable;
-    const selected = (state.activeArtifact?.kind === kind ? state.activeArtifact : null) || artifacts.find(a => a.kind === kind && a.name === state.vcArtifact) || artifacts.find(a => a.kind === kind);
-    const kindItems = artifacts.filter(a => a.kind === kind);
-    const paths = state.activeFilePaths || [];
-    const html = paths.filter(p => p.toLowerCase().endsWith('.html'));
+    const selected = (state.activeArtifact?.kind === kind ? state.activeArtifact : null)
+      || artifacts.find(a => a.kind === kind && a.name === state.vcArtifact)
+      || artifacts.find(a => a.kind === kind);
+    const allKindItems = artifacts.filter(a => a.kind === kind);
+    const search = String(state.builderSearch || '').trim().toLowerCase();
+    const kindItems = allKindItems.filter(a => !search || a.name.toLowerCase().includes(search)
+      || String(a.activeVersion || '').toLowerCase().includes(search));
+    const allPaths = state.activeFilePaths || [];
+    const paths = allPaths.filter(path => !search || path.toLowerCase().includes(search));
+    const html = paths.filter(p => p.toLowerCase().endsWith('.html') || p.toLowerCase().endsWith('.htm'));
     const css = paths.filter(p => p.toLowerCase().endsWith('.css'));
-    const js = paths.filter(p => p.toLowerCase().endsWith('.js'));
-    const other = paths.filter(p => !/\.(html|css|js)$/i.test(p));
-    const activePath = state.activeFilePath || html[0] || paths[0] || '';
+    const js = paths.filter(p => p.toLowerCase().endsWith('.js') || p.toLowerCase().endsWith('.mjs'));
+    const other = paths.filter(p => !/\.(html|htm|css|js|mjs)$/i.test(p));
+    const activePath = state.activeFilePath || html[0] || allPaths[0] || '';
+    let pageMeta = {};
+    let componentMeta = {};
+    try { pageMeta = JSON.parse(state.activeFiles?.['page.json'] || '{}'); } catch (_) { pageMeta = {}; }
+    try { componentMeta = JSON.parse(state.activeFiles?.['component.json'] || '{}'); } catch (_) { componentMeta = {}; }
     const fileButton = (path, ext) => `<button class="builder-file ${activePath===path?'active':''}" data-action="select-source-file" data-path="${esc(path)}"><span class="file-ext ${ext}">${ext==='html'?'H':ext==='css'?'{}':ext==='js'?'JS':'•'}</span>${esc(path)}</button>`;
-    return `${pageHead('UI Builder','Each Page or Component is a source folder with one HTML entry point and referenced CSS / JavaScript files.',
+    const isRoot = kind === 'page' && String(state.projectInfo?.rootPage || '').toLowerCase() === String(selected?.name || '').toLowerCase();
+    const pageConfiguration = selected && kind === 'page' ? `<section class="builder-config-card">
+      <div class="service-card-heading"><div><b>Page configuration</b><small>Defines the public URL context and request gates for this Page.</small></div>${isRoot ? chip('PROJECT ROOT','success') : (editing && selected.activeVersion ? btn('Set as project root','set-root-page','secondary','home') : '')}</div>
+      <div class="service-config-grid">
+        <label>Page context<input id="page-context" value="${esc(pageMeta.context || '/'+selected.name.toLowerCase())}" ${editing?'':'disabled'} placeholder="/about"><small>Use / for the selected project root, or one simple path such as /about.</small></label>
+        <div class="builder-checkboxes">
+          <label class="service-toggle"><input type="checkbox" id="page-authentication-required" ${pageMeta.requiredAuthentication !== false?'checked':''} ${editing?'':'disabled'}> Required to be authenticated</label>
+          <label class="service-toggle"><input type="checkbox" id="page-authorization-required" ${pageMeta.requiredAuthorization !== false?'checked':''} ${editing?'':'disabled'}> Required to be authorized</label>
+        </div>
+      </div>
+      <div class="notice-line">When both checkboxes are off, the Page is public. Otherwise, Jali runs the corresponding request hook. The authorization hook receives the composed HTML and this context before access-code filtering.</div>
+    </section>` : '';
+    const componentConfiguration = selected && kind === 'component' ? `<section class="builder-config-card">
+      <div class="service-card-heading"><div><b>Component configuration</b><small>Project-wide reusable custom HTML tag.</small></div>${chip(componentMeta.accessCode === null || componentMeta.accessCode === undefined || componentMeta.accessCode === '' ? 'NO ACCESS CODE' : 'ACCESS CODE '+componentMeta.accessCode, 'info')}</div>
+      <div class="service-config-grid">
+        <label>Custom tag name<input id="component-tag-name" value="${esc(componentMeta.tagName || selected.name.toLowerCase().replace(/_/g,'-'))}" ${editing?'':'disabled'} placeholder="card"></label>
+        <label>Custom attributes<input id="component-attributes" value="${esc(Array.isArray(componentMeta.attributes)?componentMeta.attributes.join(', '):'')}" ${editing?'':'disabled'} placeholder="something, color, imageUrl"><small>Reference values inside the template as #attribute-something#.</small></label>
+        <label>Optional access code<input id="component-access-code" inputmode="numeric" value="${esc(componentMeta.accessCode ?? '')}" ${editing?'':'disabled'} placeholder="Leave empty to allow always"></label>
+      </div>
+      <div class="notice-line">Every HTML element produced by this Component receives the same access code. Do not define access-code as a custom Component attribute. Components are available to every Page in this project without imports.</div>
+    </section>` : '';
+    const importLabel = activePath.toLowerCase().endsWith('.js') || activePath.toLowerCase().endsWith('.mjs')
+      ? 'Import JS Lib' : (activePath.toLowerCase().endsWith('.css') || activePath.toLowerCase().endsWith('.html') || activePath.toLowerCase().endsWith('.htm'))
+        ? 'Import CSS Lib' : '';
+    return `${pageHead('UI Builder','Create Pages with one HTML entry point, multiple CSS / JavaScript files, shared CSS libraries and reusable project Components.',
       `<span class="env-label stage-label">● STAGE SOURCE</span>${canWrite?btn('New '+(kind==='page'?'page':'component'),'new-artifact','primary','plus'):chip('READ ONLY','muted')}`)}
       <div class="builder-layout">
         <aside class="builder-explorer">
           <div class="builder-explorer-head"><b>${esc(state.project)}</b><button class="icon-btn tiny" data-action="builder-refresh">${ico('refresh',13)}</button></div>
           <div class="builder-tabs"><button class="${kind==='page'?'active':''}" data-action="builder-kind" data-kind="page">Pages</button><button class="${kind==='component'?'active':''}" data-action="builder-kind" data-kind="component">Components</button></div>
-          <div class="builder-explorer-section"><span>${kind==='page'?'PAGES':'COMPONENTS'} · ${kindItems.length}</span>
-            ${kindItems.map(a=>`<button class="builder-folder-entry ${selected?.name===a.name?'active':''}" data-action="open-artifact" data-kind="${esc(a.kind)}" data-name="${esc(a.name)}">${ico('folder',14)} <span>${esc(a.name)}</span><small>${esc(a.activeVersion || 'No active version')}</small></button>`).join('') || '<div class="dep-empty">No artifacts of this type yet.</div>'}
+          <div class="builder-search"><input id="builder-search" type="search" value="${esc(state.builderSearch || '')}" placeholder="Search pages and source files…"></div>
+          <div class="builder-explorer-section"><span>${kind==='page'?'PAGES':'COMPONENTS'} · ${kindItems.length}${kindItems.length!==allKindItems.length?' / '+allKindItems.length:''}</span>
+            ${kindItems.map(a=>`<button class="builder-folder-entry ${selected?.name===a.name?'active':''}" data-action="open-artifact" data-kind="${esc(a.kind)}" data-name="${esc(a.name)}">${ico('folder',14)} <span>${esc(a.name)}</span><small>${esc(a.activeVersion || 'No active version')}</small></button>`).join('') || '<div class="dep-empty">No matching artifacts.</div>'}
           </div>
           <div class="builder-explorer-section file-groups"><span>${selected ? esc(selected.name) + ' FILES' : 'SOURCE FILES'}</span>
             ${html.length ? `<small class="file-group-label">HTML · ENTRY POINT</small>${html.map(p=>fileButton(p,'html')).join('')}` : ''}
             ${css.length ? `<small class="file-group-label">CSS</small>${css.map(p=>fileButton(p,'css')).join('')}` : ''}
             ${js.length ? `<small class="file-group-label">JAVASCRIPT</small>${js.map(p=>fileButton(p,'js')).join('')}` : ''}
-            ${other.length ? `<small class="file-group-label">OTHER</small>${other.map(p=>fileButton(p,'other')).join('')}` : ''}
+            ${other.length ? `<small class="file-group-label">METADATA / OTHER</small>${other.map(p=>fileButton(p,'other')).join('')}` : ''}
             ${selected && canWrite ? `<button class="tool-btn" data-action="new-source-file" data-ext="css">Add CSS file</button><button class="tool-btn" data-action="new-source-file" data-ext="js">Add JS file</button>` : ''}
           </div>
-          <div class="builder-explorer-foot"><span>ARTIFACT FOLDER</span><span>${paths.length} source file(s)</span></div>
+          <div class="builder-explorer-foot"><span>ARTIFACT FOLDER</span><span>${allPaths.length} source file(s)</span></div>
         </aside>
         <section class="builder-main">
           <div class="builder-tabs"><button class="${kind==='page'?'active':''}" data-action="builder-kind" data-kind="page">Pages</button><button class="${kind==='component'?'active':''}" data-action="builder-kind" data-kind="component">Components</button><span class="flex-spacer"></span>${selected&&canWrite?btn('Dependencies','open-deps','secondary','branch'):''}${selected ? (editing ? btn('Discard','discard-artifact','secondary','close')+btn('Commit','commit-artifact','primary','check') : (canWrite ? btn('Edit Code','edit-artifact','primary','edit') : chip('READ ONLY','muted'))) : ''}</div>
+          ${pageConfiguration}${componentConfiguration}
           <div class="editor-tabs-row"><div class="open-file-tab active"><span class="file-ext ${activePath.endsWith('.html')?'html':activePath.endsWith('.css')?'css':'js'}">${activePath.endsWith('.html')?'H':activePath.endsWith('.css')?'{}':'JS'}</span>${esc(activePath || 'No file selected')}<span class="tab-unsaved">${state.editorDirty&&editing?'●':''}</span></div><div class="editor-crumbs">${esc(state.project)} <span>›</span> ${kind==='page'?'pages':'components'} <span>›</span> ${esc(selected?.name || '—')} <span>›</span> ${esc(activePath)}</div></div>
-          <div class="editor-toolbar"><span class="file-title"><b>${esc(selected?.name || 'Select a Page or Component')}</b><small>${kind.toUpperCase()} FOLDER · ${esc(state.project)} · STAGE</small></span><div class="toolbar-right">${btn('Suggestions','show-suggestions','tool-btn')}${btn('Format','format-code','tool-btn')}${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}<span class="editor-lock-label">${editing?'● EDITING':'⌑ READ ONLY'}</span></div></div>
-          <div class="main-editor-area">${selected && activePath ? editorSurface(activePath.endsWith('.css')?'component':activePath.endsWith('.js')?'component':'page','ui') : `<div class="empty-object"><div class="empty-icon">${ico('code',28)}</div><h2>Select a source folder</h2><p>Choose a Page or Component. Each folder contains exactly one HTML entry point and may contain multiple CSS and JavaScript files.</p></div>`}</div>
-          ${selected && html.length!==1 ? `<div class="notice-box warning">This source folder currently has ${html.length} HTML files. Jali Pages and Components require exactly one HTML entry point before a new version can be committed.</div>` : ''}<div class="editor-bottom-meta"><span class="success-text">${state.editorDirty&&editing?'● Unsaved changes':'● Source loaded'}</span><span>One HTML entry point · Multiple referenced CSS / JS files</span><span class="flex-spacer"></span><span>UTF-8</span></div>
+          <div class="editor-toolbar"><span class="file-title"><b>${esc(selected?.name || 'Select a Page or Component')}</b><small>${kind.toUpperCase()} FOLDER · ${esc(state.project)} · STAGE</small></span><div class="toolbar-right">${btn('Suggestions','show-suggestions','tool-btn')}${editing && importLabel?btn(importLabel,'suggest-shared-import','tool-btn'):''}${btn('Format','format-code','tool-btn')}${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}<span class="editor-lock-label">${editing?'● EDITING':'⌑ READ ONLY'}</span></div></div>
+          <div class="main-editor-area">${selected && activePath ? editorSurface(activePath.endsWith('.css')?'component':activePath.endsWith('.js')||activePath.endsWith('.mjs')?'component':'page','ui') : `<div class="empty-object"><div class="empty-icon">${ico('code',28)}</div><h2>Select a source folder</h2><p>Choose a Page or Component. Each contains one HTML entry point and any number of CSS / JavaScript files.</p></div>`}</div>
+          ${selected && html.length!==1 ? `<div class="notice-box warning">This source folder currently has ${html.length} HTML files. Jali Pages and Components require exactly one HTML entry point before a new version can be committed.</div>` : ''}<div class="editor-bottom-meta"><span class="success-text">${state.editorDirty&&editing?'● Unsaved changes':'● Source loaded'}</span><span>Components are expanded before authorization filtering · access-code attributes are never sent to the browser</span><span class="flex-spacer"></span><span>UTF-8</span></div>
         </section>${state.showDeps?renderDependencyPanel(!canWrite):''}
       </div>`;
   }
 
+  function serviceDefinition(kind = state.activeArtifact?.kind) {
+    const path = kind === 'ws.easy' ? 'service.json' : kind === 'ws.package' ? 'package.json' : 'module.json';
+    try { return JSON.parse(state.activeFiles?.[path] || '{}'); }
+    catch (_) { return {}; }
+  }
+
+  function serviceCompatibility(name) {
+    return (state.serviceCompatibility || []).find(item => item.name === name) || null;
+  }
+
+  function renderServiceInputRows(inputs, editable, prefix = 'ws') {
+    const rows = Array.isArray(inputs) ? inputs : [];
+    if (!rows.length) return '<div class="service-empty-inputs">No request inputs are declared. Add a Java input or select a procedure with parameters.</div>';
+    return rows.map((input, index) => {
+      const source = String(input.source || 'BODY').toUpperCase();
+      const sourceOptions = ['BODY','URL','DEFAULT'].map(v => `<option value="${v}" ${source===v?'selected':''}>${v}</option>`).join('');
+      const name = input.name || String(input.parameter || '').replace(/^@/,'');
+      return `<div class="service-input-row" data-${prefix}-input-row data-index="${index}" data-parameter="${esc(input.parameter || '')}" data-type="${esc(input.type || 'string')}">
+        <div class="service-input-identity"><b>${esc(input.parameter || name)}</b><small>${esc(input.type || 'string')}</small></div>
+        <label>Request name<input data-${prefix}-name value="${esc(name)}" ${editable?'':'disabled'} placeholder="${esc(name)}"></label>
+        ${prefix==='java' ? `<label>Type<select data-java-type ${editable?'':'disabled'}>${['string','int','long','boolean','decimal','date','datetime','uuid','json'].map(type=>`<option value="${type}" ${String(input.type||'string').toLowerCase()===type?'selected':''}>${type}</option>`).join('')}</select></label>` : ''}
+        <label>Source<select data-${prefix}-source ${editable?'':'disabled'}>${sourceOptions}</select></label>
+        <label class="service-default-value">Default value<input data-${prefix}-default value="${esc(input.defaultValue ?? '')}" ${editable?'':'disabled'} placeholder="Default value"></label>
+        <label class="service-required"><input type="checkbox" data-${prefix}-required ${input.required===false?'':'checked'} ${editable?'':'disabled'}> Required</label>
+        ${prefix==='java' && editable ? `<button type="button" class="icon-btn danger" data-action="remove-java-input" data-index="${index}" title="Remove input">×</button>` : ''}
+      </div>`;
+    }).join('');
+  }
+
   function renderServices() {
     const kind = state.serviceTab === 'easy' ? 'ws.easy' : 'ws.java';
+    const isPackageTab = false;
     const canWrite = permissionAllows('webservice:write');
     const editing = canWrite && state.serviceEditable;
     const services = artifacts.filter(a => a.kind === kind);
     const selected = state.activeArtifact?.kind === kind ? state.activeArtifact : null;
-    return `${pageHead('Web Services','Manage Easy Web Services and Java Modules as versioned source folders.',canWrite?btn(state.serviceTab==='easy'?'New Easy Web Service':'New Java Module','new-service','primary','plus'):chip('READ ONLY','muted'))}
-      <div class="services-workspace"><aside class="service-list"><div class="service-tabs"><button class="${state.serviceTab==='easy'?'active':''}" data-service-tab="easy">Easy Web Services</button><button class="${state.serviceTab==='java'?'active':''}" data-service-tab="java">Java Modules</button></div>
-        <div class="service-search"><input placeholder="Search ${state.serviceTab==='easy'?'Easy Web Services':'Java Modules'}..." id="service-search"></div><div class="service-list-title">${state.serviceTab==='easy'?'EASY SERVICES':'JAVA MODULES'}</div>
-        ${services.map(a=>`<button class="service-entry ${selected?.name===a.name?'active':''}" data-action="open-service-artifact" data-kind="${kind}" data-name="${esc(a.name)}"><span class="service-glyph ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':'J'}</span><span><b>${esc(a.name)}</b><small>${esc(a.activeVersion || 'No active version')}</small></span></button>`).join('') || '<div class="dep-empty">No Web Service artifacts have been created in this project.</div>'}
-        <div class="service-list-foot">${chip('VERSIONED SOURCE','info')} <span>Runtime execution is not enabled yet.</span></div>
-      </aside><section class="service-editor"><div class="service-editor-header"><div class="service-title"><span class="service-glyph large ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':'J'}</span><div><h2>${esc(selected?.name || 'Select a service')}</h2><small>${state.serviceTab==='easy'?'Easy Web Services':'Java Modules'} · ${esc(state.project)}</small></div></div><div class="toolbar-right">${selected ? (editing ? btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check') : (canWrite ? btn('Edit Code','edit-service','primary','edit') : chip('READ ONLY','muted'))) : ''}</div></div>
-        <div class="editor-tabs-row"><div class="open-file-tab active">${state.serviceTab==='easy'?'{}':'J'} ${esc(state.activeFilePath || 'No file selected')}</div></div>
-        <div class="main-editor-area service-code">${selected && state.activeFilePath ? editorSurface(state.serviceTab==='easy'?'easy':'java','services') : `<div class="empty-object"><h2>Select a ${state.serviceTab==='easy'?'service':'module'}</h2><p>Source is stored as a versioned artifact. Runtime invocation will be connected in a later milestone.</p></div>`}</div>
-        <div class="service-bottom"><span>Source: <b class="success-text">${selected?'Loaded':'Waiting'}</b></span><span>Service runtime and test runner are not connected in this build.</span></div>
+    const definition = selected ? serviceDefinition(kind) : {};
+    const compatibility = state.serviceTab === 'easy' && selected ? serviceCompatibility(selected.name) : null;
+    const status = compatibility?.status || 'clean';
+    const selectedProcedure = state.serviceProcedures.find(p => p.artifactName === definition.procedure?.artifactName)
+      || state.serviceProcedures.find(p => p.schema === definition.procedure?.schema && p.name === definition.procedure?.name);
+    const procedureOptions = state.serviceProcedures.map(proc => {
+      const value = `${proc.schema}.${proc.name}`;
+      const current = proc.artifactName === definition.procedure?.artifactName;
+      const disabled = !proc.versioned || !proc.activeVersion;
+      return `<option value="${esc(proc.artifactName)}" ${current?'selected':''} ${disabled?'disabled':''}>${esc(value)}${disabled?' · commit procedure first':''}</option>`;
+    }).join('');
+    const methodOptions = ['GET','POST','PUT','PATCH','DELETE'].map(method => `<option ${String(definition.method||'GET').toUpperCase()===method?'selected':''}>${method}</option>`).join('');
+    const statusPanel = compatibility ? `<div class="service-compatibility ${status}"><div><b>${status==='error'?'Procedure mapping error':status==='warning'?'Procedure changed':'Procedure compatible'}</b><small>Pinned ${esc(compatibility.pinnedProcedureVersion || '—')} · Stage active ${esc(compatibility.activeProcedureVersion || 'missing')}</small></div><ul>${[...(compatibility.removedParameters||[]),...(compatibility.addedParameters||[]),...(compatibility.changedParameters||[])].map(item=>`<li>${esc(item)}</li>`).join('') || (compatibility.procedureVersionChanged?'<li>The procedure version changed. Review and test this endpoint.</li>':'')}</ul>${editing && status!=='clean' && selectedProcedure ? btn('Rebuild mappings from active procedure','review-procedure-change','secondary','refresh') : ''}</div>` : '';
+    const metadataWarning = !isPackageTab && state.serviceMetadataError ? `<div class="notice-box warning">Could not load the Stage procedure catalogue or compatibility status: ${esc(state.serviceMetadataError)} <button class="tool-btn" data-action="refresh-service-metadata">Retry</button></div>` : '';
+    const easyConfig = selected && state.serviceTab === 'easy' ? `<section class="service-config-card">
+      <div class="service-card-heading"><div><b>Endpoint configuration</b><small>Choose the HTTP contract and bind it to a Stage stored procedure.</small></div>${chip(definition.enabled===true?'ENABLED':'DISABLED',definition.enabled===true?'success':'muted')}</div>
+      <div class="service-config-grid">
+        <label>HTTP method<select id="service-method" ${editing?'':'disabled'}>${methodOptions}</select></label>
+        <label>Endpoint path<input id="service-path" value="${esc(definition.path || '/api/'+selected.name)}" ${editing?'':'disabled'} placeholder="/api/getCustomers"></label>
+        <label class="service-procedure-field">Stage stored procedure<select id="service-procedure" ${editing?'':'disabled'}><option value="">Select a procedure…</option>${procedureOptions}</select></label>
+        <label class="service-toggle"><input type="checkbox" id="service-enabled" ${definition.enabled===true?'checked':''} ${editing?'':'disabled'}> Endpoint enabled on Stage</label>
+        <label class="service-toggle"><input type="checkbox" id="service-auth-required" ${definition.authenticationRequired!==false?'checked':''} ${editing?'':'disabled'}> Require a request token</label>
+      </div>
+      ${selectedProcedure ? `<div class="service-procedure-meta"><span>${esc(selectedProcedure.parameters.filter(p=>!p.output).length)} input parameter(s)</span><span>Schema: ${esc(selectedProcedure.schema)}</span><span>Version: ${esc(selectedProcedure.activeVersion || 'not committed')}</span></div>` : '<div class="notice-box warning">Select a committed stored procedure. Procedures are chosen from the Stage database catalogue, never typed as free text.</div>'}
+      <div class="service-card-heading service-input-heading"><div><b>Input mapping</b><small>Each procedure parameter comes from the JSON body, URL query string, or a fixed default value.</small></div></div>
+      <div class="service-input-grid service-input-grid-easy">${renderServiceInputRows(definition.inputs || [], editing, 'ws')}</div>
+      ${statusPanel}
+    </section>` : '';
+    const packageArtifacts = artifacts.filter(a => a.kind === 'ws.package');
+    const chosenPackages = new Map((Array.isArray(definition.packages) ? definition.packages : []).map(item => [String(item.name||'').toLowerCase(), item]));
+    const packageOptions = packageArtifacts.map(item => {
+      const pinned = chosenPackages.get(item.name.toLowerCase());
+      const activeVersion = item.activeVersion || '';
+      const checked = !!pinned;
+      const usable = !!(pinned?.version || activeVersion);
+      const versions = [...new Set([...(state.javaPackageVersions?.[item.name] || []), pinned?.version, activeVersion].filter(Boolean))]
+        .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).reverse();
+      return `<div class="java-package-option"><label><input type="checkbox" data-java-package="${esc(item.name)}" ${checked?'checked':''} ${editing && usable?'':'disabled'}><span><b>${esc(item.name)}</b><small>${esc(pinned?.version ? `Pinned ${pinned.version}` : `Active ${activeVersion || 'not committed'}`)}${pinned && activeVersion && pinned.version!==activeVersion?' · newer version available':''}</small></span></label><select data-java-package-version ${editing?'':'disabled'} title="Package version">${versions.map(version=>`<option value="${esc(version)}" ${version===(pinned?.version || activeVersion)?'selected':''}>${esc(version)}${version===activeVersion?' · active':''}</option>`).join('')}</select></div>`;
+    }).join('');
+    const javaConfig = selected && state.serviceTab === 'java' && String(definition.type||'endpoint')==='endpoint' ? `<section class="service-config-card">
+      <div class="service-card-heading"><div><b>Java endpoint configuration</b><small>Declare validated request inputs before using them in your module.</small></div>${chip(definition.enabled===true?'ENABLED':'DISABLED',definition.enabled===true?'success':'muted')}</div>
+      <div class="service-config-grid">
+        <label>HTTP method<select id="service-method" ${editing?'':'disabled'}>${methodOptions}</select></label>
+        <label>Endpoint path<input id="service-path" value="${esc(definition.path || '/api/'+selected.name)}" ${editing?'':'disabled'}></label>
+        <label class="service-toggle"><input type="checkbox" id="service-enabled" ${definition.enabled===true?'checked':''} ${editing?'':'disabled'}> Endpoint enabled on Stage</label>
+        <label class="service-toggle"><input type="checkbox" id="service-auth-required" ${definition.authenticationRequired!==false?'checked':''} ${editing?'':'disabled'}> Require a request token</label>
+      </div>
+      <label class="service-query-field">Generated SQL Query<textarea id="service-query" rows="4" ${editing?'':'disabled'} spellcheck="false">${esc(definition.query || 'SELECT 1 AS ready')}</textarea><small>Use #inputName placeholders. Jali generates the protected final String Query constant and binds values with PreparedStatement.</small></label>
+      <div class="service-card-heading service-input-heading"><div><b>Declared inputs</b><small>Read from body, URL query string, or a default value.</small></div>${editing?btn('Add input','add-java-input','secondary','plus'):''}</div>
+      <div class="service-input-grid">${renderServiceInputRows(definition.inputs || [], editing, 'java')}</div>
+    </section>` : '';
+    const javaPackageDependencies = selected && state.serviceTab === 'java' ? `<section class="service-config-card">
+      <div class="service-card-heading service-input-heading"><div><b>Custom package dependencies</b><small>Select reusable Java package artifacts for this module, including request hooks. The commit pins their exact versions and records dependency edges in JaliVC.</small></div><button class="secondary" data-action="suggest-java-package-imports">Suggest imports</button></div>
+      <div class="java-package-options">${packageOptions || '<div class="service-empty-inputs">No custom packages yet. Create one in Custom Packages & Libs → Java Packages.</div>'}</div>
+    </section>` : '';
+    const javaFiles = (state.activeFilePaths || []).filter(path => path.toLowerCase().endsWith('.java'));
+    const activePackageFile = state.activeFilePath || javaFiles[0] || '';
+    const packageConfig = selected && isPackageTab ? `<section class="service-config-card">
+      <div class="service-card-heading"><div><b>Custom Java package</b><small>A reusable, versioned library. It is not an HTTP endpoint and cannot be called directly.</small></div>${chip(selected.activeVersion ? `ACTIVE ${selected.activeVersion}` : 'NOT COMMITTED',selected.activeVersion?'success':'warning')}</div>
+      <div class="service-config-grid">
+        <label>Java package name<input id="package-name" value="${esc(definition.packageName || '')}" ${editing && !selected.activeVersion?'':'disabled'} placeholder="com.myapp.shared"></label>
+        <label>Purpose<input id="package-purpose" value="${esc(definition.purpose || '')}" ${editing?'':'disabled'} placeholder="Reusable business and utility classes"></label>
+      </div>
+      <div class="notice-line">Source files must declare this package name or a subpackage, and each file path must match its package declaration. The namespace is immutable after the first commit; create a new package artifact to use a different namespace. Select this artifact under Custom package dependencies in Java Modules or request hooks.</div>
+    </section>` : '';
+    const isHook = state.serviceTab === 'java' && definition.type === 'hook';
+    const isPageAuthorizationHook = isHook && selected?.name === 'authorizationAccessPage';
+    const editorPath = state.activeFilePath || (state.serviceTab==='easy'?'service.json':state.serviceTab==='packages'?javaFiles[0] || 'src/Example.java':`src/${selected?.name || 'Module'}.java`);
+    const artifactStatus = selected ? (selected.activeVersion ? chip(`ACTIVE ${selected.activeVersion}`,'success') : chip('NOT COMMITTED','warning')) : '';
+    const tabTitle = state.serviceTab==='easy'?'Easy Web Services':'Java Modules';
+    const createLabel = state.serviceTab==='easy'?'New Easy Web Service':'New Java Module';
+    const emptyText = state.serviceTab==='easy'?'Select a committed Stage stored procedure to define a JSON/URL endpoint.':'Open a Java module to edit its endpoint logic or the three default request hooks.';
+    const packageFilePanel = selected && isPackageTab ? `<div class="service-package-files"><div class="service-package-files-head"><b>PACKAGE SOURCE FILES</b>${editing?btn('Add Java class','add-java-class','secondary','plus'):''}</div>${javaFiles.map(path=>`<div class="service-package-file-row"><button class="${activePackageFile===path?'active':''}" data-action="select-package-file" data-path="${esc(path)}">${ico('file',13)}<span>${esc(path)}</span></button>${editing?`<button class="icon-btn tiny danger" data-action="remove-package-file" data-path="${esc(path)}" title="Remove file">×</button>`:''}</div>`).join('') || '<div class="service-empty-inputs">No Java source files yet.</div>'}</div>` : '';
+    return `${pageHead('Web Services','Build and test Stage HTTP endpoints and Java Modules for your project.',canWrite?btn(createLabel,'new-service','primary','plus'):chip('READ ONLY','muted'))}
+      <div class="services-workspace"><aside class="service-list"><div class="service-tabs service-tabs-two"><button class="${state.serviceTab==='easy'?'active':''}" data-service-tab="easy">Easy Web Services</button><button class="${state.serviceTab==='java'?'active':''}" data-service-tab="java">Java Modules</button></div>
+        <div class="service-search"><input placeholder="Search ${esc(tabTitle)}..." id="service-search"></div><div class="service-list-title">${isPackageTab?'CUSTOM PACKAGES':state.serviceTab==='easy'?'EASY SERVICES':'JAVA MODULES'} · ${services.length}</div>
+        ${services.map(a=>{const c=state.serviceTab==='easy'?serviceCompatibility(a.name):null;return `<button class="service-entry ${selected?.name===a.name?'active':''}" data-action="open-service-artifact" data-kind="${kind}" data-name="${esc(a.name)}"><span class="service-glyph ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':isPackageTab?'{}':'J'}</span><span><b>${esc(a.name)}</b><small>${esc(a.activeVersion || 'No active version')}</small></span>${c?.status==='error'?'<i class="service-status-dot error" title="Procedure mapping error"></i>':c?.status==='warning'?'<i class="service-status-dot warning" title="Procedure changed"></i>':''}</button>`;}).join('') || `<div class="dep-empty">No ${isPackageTab?'custom packages':state.serviceTab==='easy'?'Easy Web Services':'Java Modules'} have been created in this project.</div>`}
+        <div class="service-list-foot">${chip('STAGE ONLY','info')} <span>Changes are versioned in Stage.</span></div>
+      </aside><section class="service-editor"><div class="service-editor-header"><div class="service-title"><span class="service-glyph large ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':isPackageTab?'{}':'J'}</span><div><h2>${esc(selected?.name || (isPackageTab?'Select a package':'Select a service'))}</h2><small>${tabTitle} · ${esc(state.project)}</small></div></div><div class="toolbar-right">${artifactStatus}${selected ? (editing ? (isPackageTab?btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check')+btn('Add class','add-java-class','secondary','plus'):btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check')) : (canWrite ? btn(isHook?'Edit Code':'Edit Configuration','edit-service','primary','edit') : chip('READ ONLY','muted'))) : ''}${selected?.activeVersion&&!editing&&!isHook&&!isPackageTab?btn('Test','test-service','secondary','run'):''}${!isPackageTab?`<button class="icon-btn" data-action="refresh-service-metadata" title="Refresh procedure catalogue">${ico('refresh',14)}</button>`:''}</div></div>
+        ${metadataWarning}
+        ${easyConfig}${javaConfig}${javaPackageDependencies}${packageConfig}
+        ${isHook?`<div class="notice-box info"><b>Default request hook</b><br>This module runs on requests that have its corresponding gate enabled. The caller token is injected as the inherited <code>REQUEST_TOKEN</code> field. Return <code>true</code> to allow the request and <code>false</code> to reject it.</div>`:''}
+        ${isPageAuthorizationHook?`<section class="service-config-card page-hook-help"><div class="service-card-heading"><div><b>Page HTML and context are injected</b><small>These values are supplied for each request before the response is sent to the browser.</small></div></div><div class="notice-line"><b>JaliUtils.pageHtml()</b> returns the fully composed Page HTML after Components have expanded. <b>JaliUtils.pageContext()</b> returns the Page's declared context, such as <code>/account</code>. The same values are available through <code>context.pageHtml()</code> and <code>context.pageContext()</code>.</div><pre class="hook-example">String pageContext = JaliUtils.pageContext();
+String html = JaliUtils.pageHtml();
+
+// Hide all elements marked access-code="1".
+JaliUtils.disableElement(1);
+
+// Optional: replace the complete HTML that will be sent.
+// html = html.replace("old text", "new text");
+// JaliUtils.setPageHtml(html);
+
+// Return false to reject the whole Page with HTTP 403.
+return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>access-code</code> remain visible when the Page is allowed. All <code>access-code</code> attributes are removed before HTML reaches the browser.</div></section>`:''}
+        ${packageFilePanel}
+        <div class="editor-tabs-row"><div class="open-file-tab active">${state.serviceTab==='easy'?'{}':isPackageTab?'J+':'J'} ${esc(editorPath)}</div><span class="flex-spacer"></span>${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}</div>
+        <div class="main-editor-area service-code">${selected && state.serviceTab==='easy' ? `<div class="service-definition-preview"><div class="service-card-heading"><div><b>Generated service manifest</b><small>Managed by the form above. This JSON is read-only; no scripting is needed for an Easy Web Service.</small></div></div><pre>${esc(JSON.stringify(definition,null,2))}</pre></div>` : selected && editorPath ? editorSurface('java','services') : `<div class="empty-object"><h2>Select a ${isPackageTab?'package':state.serviceTab==='easy'?'service':'module'}</h2><p>${emptyText}</p></div>`}</div>
+        <div class="service-bottom"><span>Source: <b class="success-text">${selected?'Loaded':'Waiting'}</b></span><span>${isPackageTab?'Custom packages are compiled with the modules that import them.':'All endpoints and Java modules execute in Stage only.'}</span></div>
       </section></div>`;
   }
 
+  function renderSharedLibraries() {
+    const tab = ['java','js','css'].includes(state.libraryTab) ? state.libraryTab : 'java';
+    const kind = tab === 'java' ? 'ws.package' : tab === 'js' ? 'shared.js' : 'shared.css';
+    const canRead = permissionAllows(tab === 'java' ? 'webservice:read' : 'component:read');
+    const canWrite = permissionAllows(tab === 'java' ? 'webservice:write' : 'component:write');
+    const items = canRead ? artifacts.filter(item => item.kind === kind) : [];
+    const selected = canRead ? (state.activeArtifact?.kind === kind
+      ? state.activeArtifact
+      : items.find(item => item.name === state.vcArtifact) || items.find(item => item.activeVersion) || items[0] || null) : null;
+    const editing = !!(state.libraryEditable && canWrite && selected);
+    const manifestFile = tab === 'java' ? 'package.json' : 'library.json';
+    let definition = {};
+    try { definition = JSON.parse(state.activeFiles?.[manifestFile] || '{}'); } catch (_) { }
+    const paths = state.activeFilePaths || [];
+    const sourcePaths = paths.filter(path => path.toLowerCase().endsWith(tab === 'java' ? '.java' : tab === 'js' ? '.js' : '.css'));
+    const activePath = state.activeFilePath || sourcePaths[0] || manifestFile;
+    const targetKind = activePath.toLowerCase().endsWith('.js') ? 'shared.js'
+      : activePath.toLowerCase().endsWith('.css') ? 'shared.css' : '';
+    const createLabel = tab === 'java' ? 'New Java Package' : tab === 'js' ? 'New JavaScript Library' : 'New CSS Library';
+    const title = tab === 'java' ? 'Java Packages' : tab === 'js' ? 'JavaScript Libraries' : 'CSS Libraries';
+    const subtitle = tab === 'java'
+      ? 'Reusable Java source packages shared by Java Modules and request hooks.'
+      : tab === 'js'
+        ? 'Reusable browser-side JavaScript modules. Import them from Page or Component JavaScript files.'
+        : 'Reusable stylesheets. Import them from HTML or CSS files.';
+    const fileButtons = sourcePaths.map(path => `<div class="service-package-file-row"><button class="${activePath===path?'active':''}" data-action="select-shared-file" data-path="${esc(path)}">${ico('file',13)}<span>${esc(path)}</span></button>${editing?`<button class="icon-btn tiny danger" data-action="remove-shared-file" data-path="${esc(path)}" title="Remove file">×</button>`:''}</div>`).join('');
+    const config = selected && tab === 'java' ? `<section class="service-config-card">
+      <div class="service-card-heading"><div><b>Java package definition</b><small>Compiled with consuming Java Modules at the exact pinned version.</small></div>${chip(selected.activeVersion ? `ACTIVE ${selected.activeVersion}` : 'NOT COMMITTED',selected.activeVersion?'success':'warning')}</div>
+      <div class="service-config-grid"><label>Java namespace<input id="package-name" value="${esc(definition.packageName || '')}" ${editing && !selected.activeVersion?'':'disabled'} placeholder="com.myapp.shared"></label><label>Purpose<input id="package-purpose" value="${esc(definition.purpose || '')}" ${editing?'':'disabled'} placeholder="Reusable domain models and utilities"></label></div>
+      <div class="notice-line">Source paths must match their Java package declarations. The namespace becomes immutable after the first commit.</div></section>` : selected ? `<section class="service-config-card">
+      <div class="service-card-heading"><div><b>${tab==='js'?'JavaScript library definition':'CSS library definition'}</b><small>Stored in the project shared folder and versioned like other Stage artifacts.</small></div>${chip(selected.activeVersion ? `ACTIVE ${selected.activeVersion}` : 'NOT COMMITTED',selected.activeVersion?'success':'warning')}</div>
+      <div class="service-config-grid"><label>Library name<input value="${esc(selected.name)}" disabled></label><label>Purpose<input id="shared-library-purpose" value="${esc(definition.purpose || '')}" ${editing?'':'disabled'} placeholder="What does this library provide?"></label><label class="full">Entry file<select id="shared-library-entry" ${editing?'':'disabled'}>${sourcePaths.map(path=>`<option value="${esc(path)}" ${String(definition.entryFile||'')===path?'selected':''}>${esc(path)}</option>`).join('')}</select></label></div>
+      <div class="notice-line">Libraries are served from the active Stage release. Imports pin an exact library version; deploying a different version requires updating or resolving dependent artifacts.</div></section>` : '';
+    const addFile = selected && editing ? (tab === 'java' ? btn('Add Java class','add-java-class','secondary','plus') : btn(tab==='js'?'Add JS file':'Add CSS file','add-shared-file','secondary','plus')) : '';
+    const suggestButton = selected && editing && (targetKind || activePath.toLowerCase().endsWith('.html'))
+      ? `<button class="secondary" data-action="suggest-shared-import">Suggest import</button>` : '';
+    const actions = selected ? (editing
+      ? `${btn('Discard','discard-shared-artifact','secondary','close')}${btn('Commit','commit-shared-artifact','primary','check')}${suggestButton}`
+      : `${canWrite?btn('Edit','edit-shared-artifact','primary','edit'):chip('READ ONLY','muted')}${suggestButton}`) : '';
+    const newButton = !canRead ? chip('NO ACCESS','danger') : canWrite ? `<button class="primary" data-action="new-shared-artifact">${ico('plus',14)} ${createLabel}</button>` : chip('READ ONLY','muted');
+    return `${pageHead('Custom Packages & Libs','Manage reusable Java, JavaScript and CSS libraries for this project.',newButton)}
+      <div class="services-workspace library-workspace"><aside class="service-list">
+        <div class="service-tabs library-tabs"><button class="${tab==='java'?'active':''}" data-library-tab="java" ${!permissionAllows('webservice:read')?'disabled title="Web Services read permission required"':''}>${tr('javaPackages','Java Packages')}</button><button class="${tab==='js'?'active':''}" data-library-tab="js" ${!permissionAllows('component:read')?'disabled title="Component read permission required"':''}>${tr('javascriptLib','JavaScript Lib')}</button><button class="${tab==='css'?'active':''}" data-library-tab="css" ${!permissionAllows('component:read')?'disabled title="Component read permission required"':''}>${tr('cssLib','CSS Lib')}</button></div>
+        <div class="service-search"><input placeholder="Search ${title}..." id="library-search"></div><div class="service-list-title">${title.toUpperCase()} · ${items.length}</div>
+        ${items.map(item=>`<button class="service-entry ${selected?.name===item.name?'active':''}" data-action="open-shared-artifact" data-kind="${kind}" data-name="${esc(item.name)}"><span class="service-glyph ${tab}">${tab==='java'?'J':tab==='js'?'JS':'{}'}</span><span><b>${esc(item.name)}</b><small>${esc(item.activeVersion || 'No committed version')}</small></span></button>`).join('') || `<div class="dep-empty">No ${title.toLowerCase()} have been created yet.</div>`}
+        <div class="service-list-foot">${chip('STAGE ONLY','info')} <span>Changes are committed as immutable versions.</span></div>
+      </aside><section class="service-editor"><div class="service-editor-header"><div class="service-title"><span class="service-glyph large ${tab}">${tab==='java'?'J':tab==='js'?'JS':'{}'}</span><div><h2>${esc(selected?.name || `Select a ${tab==='java'?'Java package':tab==='js'?'JavaScript library':'CSS library'}`)}</h2><small>${title} · ${esc(state.project)}</small></div></div><div class="toolbar-right">${selected?.activeVersion?chip(`ACTIVE ${selected.activeVersion}`,'success'):selected?chip('NOT COMMITTED','warning'):''}${actions}</div></div>
+        ${!canRead?'<div class="notice-box warning">Your project role does not grant access to this library type.</div>':''}${selected?config:''}
+        ${selected?`<div class="service-package-files"><div class="service-package-files-head"><b>${tab==='java'?'JAVA SOURCE FILES':tab==='js'?'JAVASCRIPT SOURCE FILES':'CSS SOURCE FILES'}</b>${addFile}</div>${fileButtons||'<div class="service-empty-inputs">No source files found.</div>'}</div>`:''}
+        <div class="editor-tabs-row"><div class="open-file-tab active">${tab==='java'?'J':tab==='js'?'JS':'{}'} ${esc(activePath)}</div><span class="flex-spacer"></span>${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}</div>
+        <div class="main-editor-area service-code">${selected&&activePath?editorSurface(tab==='java'?'java':tab==='js'?'component':'component','libraries'):`<div class="empty-object"><h2>${selected?'No source file selected':'Select a library'}</h2><p>${selected?'Add a source file to this library.':subtitle}</p></div>`}</div>
+        <div class="service-bottom"><span>Storage: <b class="success-text">stage/shared/${tab==='java'?'java':tab}</b></span><span>${tab==='java'?'Imported by Java Modules and request hooks.':tab==='js'?'Imported by JavaScript source files using native ES module syntax.':'Imported by HTML or CSS using native stylesheet references.'}</span></div>
+      </section></div>`;
+  }
+
+  const vcCategories = [
+    {id:'database',label:'Database',icon:'db'},
+    {id:'backend',label:'BackEnd',icon:'code'},
+    {id:'frontend',label:'FrontEnd',icon:'web'},
+    {id:'libraries',label:'Libraries',icon:'grid'}
+  ];
+  const vcGroups = {
+    database:[['db.script','Schemas & DDL Scripts','SQL'],['table','Tables','DB'],['procedure','Procedures','PROC'],['view','Views','VIEW'],['function','Functions','FN']],
+    backend:[['ws.easy','Easy WebServices','API'],['ws.java','Java Modules','J']],
+    frontend:[['page','Pages','H'],['component','Components','<>']],
+    libraries:[['ws.package','Java Packages','PKG'],['shared.js','JavaScript Libraries','JS'],['shared.css','CSS Libraries','CSS']]
+  };
+  function vcArtifactConflicts(kind,name) {
+    const edges = Array.isArray(state.dependencyGraph?.edges) ? state.dependencyGraph.edges : [];
+    return edges.filter(edge => {
+      const status = String(edge.status || '').toUpperCase();
+      // Acknowledged dependencies remain visible in the dependency detail
+      // history, but they are resolved and must never produce a warning badge.
+      if (!['DIRTY','BLOCKED'].includes(status)) return false;
+      const sourceMatch = String(edge.sourceKind || '').toLowerCase()===kind && String(edge.sourceName||'')===name;
+      const targetMatch = String(edge.targetKind || '').toLowerCase()===kind && String(edge.targetName||'')===name;
+      return sourceMatch || targetMatch;
+    });
+  }
+  function vcStatus(kind,name) {
+    const edges = vcArtifactConflicts(kind,name);
+    if (edges.some(edge=>String(edge.status||'').toUpperCase()==='BLOCKED')) return 'blocked';
+    if (edges.some(edge=>String(edge.status||'').toUpperCase()==='DIRTY')) return 'dirty';
+    return 'clean';
+  }
+  function vcBadge(kind,name) {
+    const status=vcStatus(kind,name);
+    if(status==='blocked') return '<i class="vc-conflict-badge blocked" title="Unresolved dependency is missing or blocked">!</i>';
+    if(status==='dirty') return '<i class="vc-conflict-badge dirty" title="Unresolved dependency conflict">!</i>';
+    return '';
+  }
+  function selectVcCategory(category) {
+    return vcCategories.some(item=>item.id===category) ? category : 'frontend';
+  }
+  function renderVcTree() {
+    const category=selectVcCategory(state.vcCategory);
+    const groups=vcGroups[category] || [];
+    const query=String(state.vcSearch||'').trim().toLowerCase();
+    return groups.map(([kind,label,glyph])=>{
+      const items=artifacts.filter(item=>item.kind===kind && (!query || `${item.name} ${kind} ${label}`.toLowerCase().includes(query)));
+      const groupStatuses=items.map(item=>vcStatus(item.kind,item.name));
+      const groupBadge=groupStatuses.includes('blocked')?'blocked':groupStatuses.includes('dirty')?'dirty':null;
+      return `<section class="vc-tree-group"><button class="vc-tree-folder" type="button" data-action="toggle-vc-folder" data-kind="${esc(kind)}"><span class="vc-folder-chevron">⌄</span>${ico('folder',14)}<b>${esc(label)}</b><small>${items.length}</small>${groupBadge?`<i class="vc-conflict-badge ${groupBadge}" title="Contains ${groupBadge} dependency items">!</i>`:''}</button><div class="vc-tree-children">${items.map(item=>{
+        const selected=state.activeArtifact?.kind===item.kind && state.activeArtifact?.name===item.name;
+        const status=vcStatus(item.kind,item.name);
+        return `<button class="vc-tree-item ${selected?'active':''} ${status==='blocked'?'has-blocked':status==='dirty'?'has-conflict':''}" data-action="select-vc-artifact" data-kind="${esc(item.kind)}" data-name="${esc(item.name)}"><span class="file-ext ${['page','component'].includes(item.kind)?'html':item.kind==='procedure'?'sql':item.kind.startsWith('shared.')?'css':item.kind==='ws.java'?'java':'json'}">${esc(glyph)}</span><span class="vc-tree-item-name">${esc(item.name)}</span><small>${esc(item.activeVersion||'—')}</small>${vcBadge(item.kind,item.name)}</button>`;
+      }).join('') || '<div class="vc-tree-empty">No artifacts</div>'}</div></section>`;
+    }).join('');
+  }
+  function renderVcVersioning(active,versions,canActivate) {
+    const tableRestoreNotice=active.kind==='table'?'<div class="notice-box warning">Historical Table activation is currently blocked when it would require changing the live SQL Server table. Jali will not guess a rollback that could destroy rows. Use a forward migration; data-preserving historical schema restore will be added with the Database migration planner.</div>':'';
+    return `<div class="vc-version-panel"><div class="vc-section-heading"><div><b>Version history</b><small>Immutable committed versions. A successful activation is reflected in Stage automatically.</small></div><span>${versions.length} version(s)</span></div>${tableRestoreNotice}${versions.map(version=>`<article class="version-row ${version.active?'current':''}"><div class="version-marker">${version.active?ico('check',13):ico('clock',13)}</div><div class="version-info"><b>${esc(version.version)} ${version.active?chip('ACTIVE IN STAGE','success'):''}</b><small>${esc(version.createdAt||'')} · ${esc(version.authorName||version.authorId||'Unknown author')}</small><p>${esc(version.message||'No commit message')}</p><small>${esc(version.purpose||'No purpose provided')} · Parent: ${esc(version.parentVersion||'—')}</small></div><div class="version-actions"><button class="tool-btn" data-action="vc-view-code" data-version="${esc(version.version)}">View code</button>${!version.active&&canActivate?`<button class="secondary" data-action="activate-stage-version" data-version="${esc(version.version)}">Set active</button>`:''}</div></article>`).join('')||'<div class="dep-empty">No committed versions are available.</div>'}</div>`;
+  }
+  function renderVcDependencies(active) {
+    const edges=(state.dependencyGraph?.edges||[]).filter(edge =>
+      (String(edge.sourceKind||'').toLowerCase()===active.kind && edge.sourceName===active.name)
+      || (String(edge.targetKind||'').toLowerCase()===active.kind && edge.targetName===active.name));
+    if(!edges.length) return '<div class="dep-empty">This artifact has no declared dependencies and no active dependents.</div>';
+    return `<div class="vc-dependency-list">${edges.map(edge=>{
+      const status=String(edge.status||'CLEAN').toUpperCase();
+      const isSource=String(edge.sourceKind||'').toLowerCase()===active.kind && edge.sourceName===active.name;
+      const counterpart=isSource?{kind:String(edge.targetKind||'').toLowerCase(),name:edge.targetName}:{kind:String(edge.sourceKind||'').toLowerCase(),name:edge.sourceName};
+      const reviewed=status==='ACKNOWLEDGED';
+      const displayStatus=reviewed?'REVIEWED':status;
+      const pillClass=reviewed?'reviewed':status.toLowerCase();
+      return `<article class="vc-dependency-item ${reviewed?'reviewed':status.toLowerCase()}"><div><b>${isSource?'Depends on':'Used by'} · ${esc(counterpart.kind)} / ${esc(counterpart.name)}</b><small>${isSource?'Pinned':'Dependent'} version: ${esc(isSource?edge.pinnedVersion:edge.sourceVersion)} · Active target: ${esc(edge.observedActiveVersion||'missing')}</small><p>${esc(reviewed?'This version mismatch was explicitly acknowledged.':edge.reason||status)}</p></div><div class="vc-dependency-actions"><span class="status-pill ${pillClass}">${esc(displayStatus)}</span><button class="tool-btn" data-action="select-vc-artifact" data-kind="${esc(counterpart.kind)}" data-name="${esc(counterpart.name)}">Open</button>${status==='DIRTY'?`<button class="tool-btn" data-action="acknowledge-dependency" data-source-kind="${esc(String(edge.sourceKind).toLowerCase())}" data-source-name="${esc(edge.sourceName)}" data-source-version="${esc(edge.sourceVersion)}" data-target-kind="${esc(String(edge.targetKind).toLowerCase())}" data-target-name="${esc(edge.targetName)}" data-pinned-version="${esc(edge.pinnedVersion)}">Acknowledge</button>`:''}</div></article>`;
+    }).join('')}</div>`;
+  }
+  function renderVcCode(active) {
+    const files=state.vcCodeFiles||{};
+    const paths=Object.keys(files);
+    if(!state.vcCodeVersion || !paths.length) return `<div class="empty-object"><h2>View source code</h2><p>Select View code beside any historical version to inspect its exact committed files.</p></div>`;
+    const current=state.vcCodePath&&files[state.vcCodePath]!=null?state.vcCodePath:paths[0];
+    return `<div class="vc-code-view"><div class="vc-code-header"><b>${esc(active.name)} · ${esc(state.vcCodeVersion)}</b><span>${paths.length} file(s)</span><button class="tool-btn" data-action="select-vc-detail-tab" data-tab="versions">Back to versions</button></div><div class="vc-code-layout"><aside class="vc-code-files">${paths.map(path=>`<button class="${path===current?'active':''}" data-action="select-vc-code-file" data-path="${esc(path)}">${ico('file',13)} ${esc(path)}</button>`).join('')}</aside><pre class="vc-code-source">${esc(files[current]||'')}</pre></div></div>`;
+  }
   function renderVc() {
-    const active = artifacts.find(a => a.kind === state.activeArtifact?.kind && a.name === state.activeArtifact?.name) || artifacts.find(a => a.name === state.vcArtifact) || artifacts[0];
-    const versions = state.vcVersions || [];
-    const graph = state.dependencyGraph;
-    const canActivate = permissionAllows('vc:activate');
-    const canReadActiveSource = active ? permissionAllows(artifactReadPermission(active.kind)) : false;
-    const canOpenActiveInUi = active && ['page','component'].includes(active.kind) && canReadActiveSource;
-    const dirty = graph?.dirtyCount || 0;
-    const blocked = graph?.blockedCount || 0;
-    const ack = graph?.acknowledgedCount || 0;
-    return `${pageHead('Version Control','Browse Pages and Components, inspect history and resolve dependency conflicts.',btn('Refresh','refresh-artifacts','secondary','refresh'))}
-      <div class="vc-layout"><aside class="vc-tree"><div class="vc-tree-head"><b>${esc(state.project)}</b><span>STAGE</span></div>
-        <div class="vc-tree-group"><div class="vc-tree-label">PAGES</div>${artifacts.filter(a=>a.kind==='page').map(a=>`<button class="vc-tree-item ${state.vcArtifact===a.name?'active':''}" data-action="select-vc-artifact" data-kind="page" data-name="${esc(a.name)}"><span class="file-ext html">H</span>${esc(a.name)} <small>${esc(a.activeVersion||'—')}</small></button>`).join('')}</div>
-        <div class="vc-tree-group"><div class="vc-tree-label">COMPONENTS</div>${artifacts.filter(a=>a.kind==='component').map(a=>`<button class="vc-tree-item ${state.vcArtifact===a.name?'active':''}" data-action="select-vc-artifact" data-kind="component" data-name="${esc(a.name)}"><span class="file-ext js">JS</span>${esc(a.name)} <small>${esc(a.activeVersion||'—')}</small></button>`).join('')}</div>
-        <div class="vc-tree-group"><div class="vc-tree-label">DEPENDENCY STATUS</div><div class="vc-dep-status"><i class="warning-dot"></i><span>${dirty} dirty · ${blocked} blocked · ${ack} acknowledged</span></div><button class="tool-btn" data-action="show-dependency-graph">Open dependency guidance</button></div>
-      </aside><section class="vc-detail">${active ? `<div class="vc-detail-header"><div><div class="breadcrumbs">${esc(state.project)} <span>/</span> ${active.kind}s <span>/</span> ${esc(active.name)}</div><h2>${esc(active.name)}.${esc(active.kind)}</h2><p>Active Stage version ${esc(active.activeVersion || 'No active version')}</p></div><div class="toolbar-right">${canOpenActiveInUi?btn('Open in UI Builder','open-vc-source','secondary','code'):''}</div></div>${!canReadActiveSource?'<div class="notice-box">Version metadata is available through Version Control. Reading source files requires the corresponding Database, UI Builder or Web Services read permission.</div>':''}
-        <div class="vc-subtabs"><button class="active">Versions</button><button data-action="show-dependency-graph">Dependencies</button><button data-action="ack-log">Acknowledgements</button></div>
-        <div class="version-list">${versions.map((v,i)=>`<div class="version-row ${v.active?'current':''}"><div class="version-marker">${v.active?ico('check',13):ico('clock',13)}</div><div class="version-info"><b>${esc(v.version)} ${v.active?chip('ACTIVE','success'):''}</b><small>${esc(v.createdAt || '')} · ${esc(v.authorName || v.authorId || 'Unknown author')}</small><p>${esc(v.message || '')}</p></div><div class="version-actions">${btn('Inspect','inspect-version','tool-btn')}${!v.active&&canActivate?btn('Activate in Stage','activate-stage-version','tool-btn'):''}</div></div>`).join('') || '<div class="dep-empty">No version history is available for this artifact.</div>'}</div>
-        <div class="vc-dependency-card"><div><b>Dependencies</b><small>Exact version references declared by this artifact</small></div>${(active.dependencies || []).map(d=>`<div class="dependency-row"><span class="type-mini">${esc(d.kind)}</span><span><b>${esc(d.name)}</b><small>${esc(d.version)}</small></span></div>`).join('') || '<div class="dep-empty">No dependencies are declared.</div>'}</div>` : '<div class="empty-object"><h2>No versioned Pages or Components</h2><p>Create your first source folder in UI Builder.</p></div>'}</section></div>`;
-  }
-
-  function renderDeploy() {
-    const rows = (state.deployments || []).map(d => `<tr><td class="mono">${esc(d.deploymentCode)}</td><td>${esc(d.targetEnvironment || 'STAGE')}</td><td>${chip(d.status || 'UNKNOWN', d.status==='SUCCEEDED'?'success':d.status==='FAILED'?'danger':'warning')}</td><td>${esc(d.targetVersion || '—')}</td><td>${esc(d.requestedAt || d.createdAt || '—')}</td><td>${String(d.status||'').toUpperCase()==='PENDING'?(permissionAllows('deploy:stage')?`<button class="primary small" data-action="execute-stage-deployment" data-code="${esc(d.deploymentCode)}">Execute Stage</button>`:''):`<button class="tool-btn" data-action="verify-deployment" data-code="${esc(d.deploymentCode)}">Verify</button>`}</td></tr>`).join('');
-    const project = state.projectInfo || {};
-    return `${pageHead('Stage / Production','Review Stage deployments. Production promotion is not yet enabled by the current deployment API.',permissionAllows('deploy:stage')?btn('Plan Stage deployment','stage-plan','primary','plus'):chip('READ ONLY','muted'))}
-      <div class="environment-cards"><section class="environment-card stage-env"><div class="environment-head"><div><span class="env-label stage-label">● STAGE</span><h2>Development environment</h2><p>${esc(state.project)} · Port ${esc(project.stagePort || '—')} · ${esc(project.stageContext || '/stage/'+state.project)}</p></div><div class="env-actions">${btn('Take me to Stage','open-stage','secondary','eye')}</div></div><div class="env-stats"><div><small>ACTIVE RELEASE</small><b class="mono">${esc(state.deployments?.find(d=>d.status==='SUCCEEDED')?.targetVersion || 'Not available')}</b></div><div><small>DEPLOYMENTS</small><b>${state.deployments?.length || 0}</b></div><div><small>STATUS</small><b class="success-text">Managed by Jali</b></div></div></section>
-      <section class="environment-card prod-env"><div class="environment-head"><div><span class="env-label prod-label">● PRODUCTION</span><h2>Live environment</h2><p>${esc(state.project)} · Port ${esc(project.prodPort || '—')} · ${esc(project.prodContext || '—')}</p></div><div class="env-actions">${btn('Take me to Production','open-prod','secondary','eye')}</div></div><div class="env-stats"><div><small>ACTIVE RELEASE</small><b>Production promotion API not connected</b></div><div><small>MODE</small><b class="muted-text">Read-only</b></div><div><small>STATUS</small><b class="muted-text">Not modified</b></div></div></section></div>
-      <section class="workbench-panel table-panel"><div class="table-toolbar"><div><b>Deployment history</b><small>Live deployment records for ${esc(state.project)}</small></div>${btn('Refresh','refresh-deployments','secondary','refresh')}</div><table class="data-table"><thead><tr><th>DEPLOYMENT</th><th>ENV</th><th>STATUS</th><th>VERSION</th><th>REQUESTED</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No deployments found for the selected project.</td></tr>'}</tbody></table></section>
-      <div class="notice-box warning">Stage planning, execution and integrity verification are connected. Moving an individual artifact or a complete Stage release to Production requires a dedicated, separately authorized Production deployment service and is not enabled yet.</div>`;
-  }
-
-  function resolveFs(pathParts) {
-    let node = fs;
-    for (const part of (Array.isArray(pathParts) ? pathParts : [])) {
-      node = node?.[part] || node?.children?.[part] || null;
-      if (!node) return null;
+    const active=state.activeArtifact;
+    const versions=state.vcVersions||[];
+    const graph=state.dependencyGraph||{};
+    const canActivate=permissionAllows('vc:activate');
+    const category=selectVcCategory(state.vcCategory);
+    const tabs=(state.vcOpenTabs||[]);
+    const status=active?vcStatus(active.kind,active.name):'clean';
+    let detail='';
+    if(active) {
+      const detailTab=state.vcDetailTab||'versions';
+      const sourcePermission=permissionAllows(artifactReadPermission(active.kind));
+      const tabBody=detailTab==='dependencies'?renderVcDependencies(active):detailTab==='code'?renderVcCode(active):renderVcVersioning(active,versions,canActivate);
+      detail=`<div class="vc-open-tabs">${tabs.map(tab=>{const [kind,name]=tab.split('|');return `<div class="vc-open-tab ${active.kind===kind&&active.name===name?'active':''}"><button type="button" data-action="select-vc-artifact" data-kind="${esc(kind)}" data-name="${esc(name)}"><span>${esc(name)}</span><small>${esc(kind)}</small></button><button type="button" class="vc-open-tab-close" data-action="close-vc-tab" data-kind="${esc(kind)}" data-name="${esc(name)}" aria-label="Close ${esc(name)}">×</button></div>`;}).join('')}</div><div class="vc-detail-header"><div><div class="breadcrumbs">${esc(state.project)} <span>/</span> ${esc(category)} <span>/</span> ${esc(active.kind)} <span>/</span> ${esc(active.name)}</div><h2>${esc(active.name)} ${status==='blocked'?'<i class="vc-conflict-badge blocked" title="Blocked dependency">!</i>':status==='dirty'?'<i class="vc-conflict-badge dirty" title="Unresolved dependency">!</i>':''}</h2><p>Stage active version <b>${esc(active.activeVersion||'No active version')}</b> · ${esc(active.kind)}</p></div><div class="toolbar-right">${active.kind==='page'||active.kind==='component'?btn('Open UI Builder','open-vc-source','secondary','code'):['ws.easy','ws.java'].includes(active.kind)?btn('Open Web Services','open-vc-service','secondary','code'):['ws.package','shared.js','shared.css'].includes(active.kind)?btn('Open Libraries','open-vc-library','secondary','code'):''}</div></div>${!sourcePermission?'<div class="notice-box warning">You can view version metadata, but your role does not grant source-code access for this artifact.</div>':''}<div class="vc-subtabs"><button class="${state.vcDetailTab==='versions'?'active':''}" data-action="select-vc-detail-tab" data-tab="versions">Versioning</button><button class="${state.vcDetailTab==='dependencies'?'active':''}" data-action="select-vc-detail-tab" data-tab="dependencies">Dependencies ${vcArtifactConflicts(active.kind,active.name).length?`<i class="vc-conflict-mini">${vcArtifactConflicts(active.kind,active.name).length}</i>`:''}</button><button class="${state.vcDetailTab==='code'?'active':''}" data-action="select-vc-detail-tab" data-tab="code">Code</button></div>${tabBody}`;
     }
-    return node;
+    const conflictCount=(graph.dirtyCount||0)+(graph.blockedCount||0);
+    return `${pageHead('Version Control','Select an artifact family, browse its file explorer, then inspect versions, dependencies and source code.',btn('Refresh','refresh-artifacts','secondary','refresh'))}<div class="vc-category-tabs">${vcCategories.map(item=>`<button class="${category===item.id?'active':''}" data-action="select-vc-category" data-category="${item.id}">${ico(item.icon,15)} ${item.label}</button>`).join('')}<span class="flex-spacer"></span><span class="vc-health-summary"><i class="${conflictCount?'warning-dot':'success-dot'}"></i>${conflictCount} unresolved</span></div><div class="vc-workspace"><aside class="vc-tree"><div class="vc-tree-head"><div><b>${esc(state.project)}</b><small>PROJECT ARTIFACTS</small></div><button class="icon-btn tiny" data-action="refresh-artifacts" title="Refresh">${ico('refresh',13)}</button></div><div class="vc-tree-search"><input id="vc-search" type="search" value="${esc(state.vcSearch||'')}" placeholder="Filter this explorer..."></div>${renderVcTree()}<div class="vc-tree-footer">${chip('STAGE · LIVE','success')}<small>Active versions appear in Stage automatically.</small></div></aside><section class="vc-detail">${detail||'<div class="empty-object"><div class="empty-icon">'+ico('source',28)+'</div><h2>Select an artifact</h2><p>Choose an item from the explorer. Each artifact opens a versioning workspace with history, dependencies and read-only source inspection.</p></div>'}</section></div>`;
+  }
+
+  function deployArtifactList() {
+    if (state.deployEnvironment === 'PRODUCTION') return state.productionArtifacts || [];
+    return artifacts.filter(item => item.activeVersion).map(item => ({
+      kind:item.kind, name:item.name, version:item.activeVersion,
+      stageVersion:item.activeVersion,
+      productionVersion:(state.productionArtifacts||[]).find(prod=>prod.kind===item.kind&&prod.name===item.name)?.version||null
+    }));
+  }
+  function renderDeployTree() {
+    const category=selectVcCategory(state.deployCategory);
+    const rows=deployArtifactList();
+    const query=String(state.deploySearch||'').trim().toLowerCase();
+    return (vcGroups[category]||[]).map(([kind,label,glyph])=>{
+      const entries=rows.filter(item=>item.kind===kind&&(!query||`${item.name} ${kind} ${label}`.toLowerCase().includes(query)));
+      const groupStatuses=entries.map(item=>vcStatus(item.kind,item.name));
+      const groupBadge=groupStatuses.includes('blocked')?'blocked':groupStatuses.includes('dirty')?'dirty':null;
+      return `<section class="vc-tree-group"><button class="vc-tree-folder" type="button" data-action="toggle-vc-folder"><span class="vc-folder-chevron">⌄</span>${ico('folder',14)}<b>${esc(label)}</b><small>${entries.length}</small>${groupBadge?`<i class="vc-conflict-badge ${groupBadge}">!</i>`:''}</button><div class="vc-tree-children">${entries.map(item=>{
+        const selected=state.deploySelected?.kind===item.kind&&state.deploySelected?.name===item.name;
+        const v=state.deployEnvironment==='STAGE'?item.stageVersion||item.version:item.version;
+        const status=vcStatus(item.kind,item.name);
+        return `<button class="vc-tree-item ${selected?'active':''}" data-action="select-deploy-artifact" data-kind="${esc(item.kind)}" data-name="${esc(item.name)}"><span class="file-ext">${esc(glyph)}</span><span class="vc-tree-item-name">${esc(item.name)}</span><small>${esc(v||'—')}</small>${vcBadge(item.kind,item.name)}</button>`;
+      }).join('')||'<div class="vc-tree-empty">No artifacts</div>'}</div></section>`;
+    }).join('');
+  }
+  function renderDeployDetail() {
+    const selected=state.deploySelected;
+    if(!selected) return '<div class="empty-object"><h2>Select an artifact</h2><p>Browse the Stage or Production artifact tree. Stage reflects the current ACTIVE versions automatically.</p></div>';
+    const row=deployArtifactList().find(item=>item.kind===selected.kind&&item.name===selected.name);
+    if(!row) return '<div class="empty-object"><h2>Artifact is not present</h2><p>Refresh the environment inventory.</p></div>';
+    const stageVersion=row.stageVersion||(state.deployEnvironment==='STAGE'?row.version:null);
+    const prodVersion=row.productionVersion||(state.deployEnvironment==='PRODUCTION'?row.version:null);
+    const conflict=vcStatus(selected.kind,selected.name);
+    const canPromote=permissionAllows('deploy:production')&&state.deployEnvironment==='STAGE'&&!!stageVersion&&stageVersion!==prodVersion&&conflict==='clean';
+    return `<div class="vc-detail-header"><div><div class="breadcrumbs">${esc(state.project)} <span>/</span> ${state.deployEnvironment} <span>/</span> ${esc(selected.kind)}</div><h2>${esc(selected.name)} ${vcBadge(selected.kind,selected.name)}</h2><p>Stage: <b>${esc(stageVersion||'Not committed')}</b> · Production: <b>${esc(prodVersion||'Not promoted')}</b></p></div><div class="toolbar-right">${canPromote?`<button class="primary" data-action="promote-production-artifact" data-kind="${esc(selected.kind)}" data-name="${esc(selected.name)}" data-version="${esc(stageVersion)}">Promote to Production</button>`:''}</div></div><div class="environment-artifact-summary"><div><small>SELECTED ENVIRONMENT</small><b>${esc(state.deployEnvironment)}</b></div><div><small>VERSION</small><b class="mono">${esc(row.version||'—')}</b></div><div><small>STAGE / PROD</small><b>${esc(stageVersion||'—')} / ${esc(prodVersion||'—')}</b></div><div><small>DEPENDENCY STATUS</small>${chip(conflict.toUpperCase(),conflict==='clean'?'success':'danger')}</div></div>${conflict==='dirty'||conflict==='blocked'?`<div class="notice-box warning">This artifact is not eligible for Production promotion until its dependency conflicts are resolved or acknowledged. Open Version Control for details.</div>`:state.deployEnvironment==='PRODUCTION'?'<div class="notice-box">Production contains the promoted immutable artifact version. Promoting source files does not copy database rows.</div>':'<div class="notice-box success">Stage is live. A successful commit or version activation is reflected automatically; no Stage deployment plan is required.</div>'}`;
+  }
+  function renderDeploy() {
+    const rows=(state.deployments||[]).map(d=>`<tr><td class="mono">${esc(d.deploymentCode)}</td><td>${esc(d.targetEnvironment||'STAGE')}</td><td>${chip(d.status||'UNKNOWN',d.status==='SUCCEEDED'?'success':d.status==='FAILED'?'danger':'warning')}</td><td>${esc(d.targetVersion||'—')}</td><td>${esc(d.requestedAt||d.createdAt||'—')}</td><td><button class="tool-btn" data-action="verify-deployment" data-code="${esc(d.deploymentCode)}">Verify</button></td></tr>`).join('');
+    const project=state.projectInfo||{};
+    const graph=state.dependencyGraph||{};
+    const canPromoteAll=permissionAllows('deploy:production')&&state.deployEnvironment==='STAGE'&&(graph.dirtyCount||0)===0&&(graph.blockedCount||0)===0;
+    return `${pageHead('Stage / Production','Stage follows committed ACTIVE versions automatically. Production changes only through explicit promotion.',btn('Refresh','refresh-environments','secondary','refresh'))}<div class="environment-switcher"><button class="${state.deployEnvironment==='STAGE'?'active':''}" data-action="select-deploy-environment" data-environment="STAGE"><span class="env-label stage-label">● STAGE</span><small>Live active versions</small></button><button class="${state.deployEnvironment==='PRODUCTION'?'active':''}" data-action="select-deploy-environment" data-environment="PRODUCTION"><span class="env-label prod-label">● PRODUCTION</span><small>Explicitly promoted artifact set</small></button><span class="flex-spacer"></span>${state.deployEnvironment==='STAGE'&&permissionAllows('deploy:production')?`<button class="primary" data-action="promote-production-all" ${canPromoteAll?'':'disabled title="Resolve or acknowledge all conflicts first"'}>Promote entire Stage to Production</button>`:''}</div><div class="environment-cards compact"><section class="environment-card stage-env"><div class="environment-head"><div><span class="env-label stage-label">● STAGE</span><h2>Development</h2><p>${esc(state.project)} · ${esc(project.stageContext||'/stage/'+state.project)}</p></div><div class="env-actions">${btn('Open Stage','open-stage','secondary','eye')}</div></div><div class="env-stats"><div><small>ACTIVE ARTIFACTS</small><b>${artifacts.filter(a=>a.activeVersion).length}</b></div><div><small>UPDATE MODE</small><b class="success-text">Automatic</b></div><div><small>DATABASE</small><b>Stage schema</b></div></div></section><section class="environment-card prod-env"><div class="environment-head"><div><span class="env-label prod-label">● PRODUCTION</span><h2>Promoted release</h2><p>${esc(state.project)} · ${esc(project.prodContext||'—')}</p></div><div class="env-actions">${Number(project.prodPort||project.ProdPort||0)>0?btn('Open Production','open-prod','secondary','external'):'<button class="secondary" disabled title="Configure a Production port in Projects first.">Production port not configured</button>'}</div></div><div class="env-stats"><div><small>PROMOTED ARTIFACTS</small><b>${state.productionArtifacts?.length||0}</b></div><div><small>UPDATE MODE</small><b>Explicit promotion</b></div><div><small>DATABASE</small><b>Schema only</b></div></div></section></div><div class="vc-category-tabs deploy-category-tabs">${vcCategories.map(item=>`<button class="${state.deployCategory===item.id?'active':''}" data-action="select-deploy-category" data-category="${item.id}">${ico(item.icon,15)} ${item.label}</button>`).join('')}</div><div class="vc-workspace deploy-workspace"><aside class="vc-tree"><div class="vc-tree-head"><div><b>${esc(state.project)}</b><small>${state.deployEnvironment} ARTIFACTS</small></div><button class="icon-btn tiny" data-action="refresh-environments">${ico('refresh',13)}</button></div><div class="vc-tree-search"><input id="deploy-search" type="search" value="${esc(state.deploySearch||'')}" placeholder="Filter artifacts..."></div>${renderDeployTree()}<div class="vc-tree-footer">${chip(state.deployEnvironment==='STAGE'?'LIVE · AUTOMATIC':'PROMOTED · EXPLICIT',state.deployEnvironment==='STAGE'?'success':'info')}<small>${state.deployEnvironment==='STAGE'?'ACTIVE versions are served immediately.':'Production keeps its separately promoted version set.'}</small></div></aside><section class="vc-detail">${renderDeployDetail()}</section></div><section class="workbench-panel table-panel deploy-history"><div class="table-toolbar"><div><b>Deployment history</b><small>Historical Stage snapshots and integrity records. Stage serving no longer depends on these snapshots.</small></div>${btn('Refresh history','refresh-deployments','secondary','refresh')}</div><table class="data-table"><thead><tr><th>DEPLOYMENT</th><th>ENV</th><th>STATUS</th><th>VERSION</th><th>REQUESTED</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="6">No historical deployment snapshots.</td></tr>'}</tbody></table></section><div class="notice-box warning">Production promotion copies versioned application artifacts and applies approved database schema DDL to the Production database. It never copies table rows. Database scripts that cannot be identified as schema definitions are stored as artifacts but are not executed in Production.</div>`;
   }
 
   function renderFiles() {
-    const node=resolveFs(state.filePath) || fs.JALITEST;
-    const entries=Object.entries(node.children||{});
-    const fullPath=state.filePath.join('/');
-    const writableFolder = state.env==='STAGE' && state.filePath.includes('writable');
-    const fileActions = `<div class="env-switch"><button class="${state.env==='STAGE'?'selected':''}" data-action="file-env" data-env="STAGE">Stage</button><button class="${state.env==='PRODUCTION'?'selected':''}" data-action="file-env" data-env="PRODUCTION">Production</button></div>${chip('FILESYSTEM API PENDING','warning')}`;
-    return `${pageHead('File Explorer','Desktop-style folder navigation for the selected project. Live filesystem access and uploads are awaiting the protected filesystem API.',fileActions)}<div class="notice-box warning">Preview data only — the current backend does not expose a project filesystem browsing or writable upload API. No file operation in this view changes the project filesystem.</div><div class="file-manager"><div class="file-manager-toolbar"><div class="file-nav-buttons"><button class="icon-btn" data-action="file-back" title="Back">${ico('back')}</button><button class="icon-btn" data-action="file-forward" title="Forward">${ico('forward')}</button><button class="icon-btn" data-action="file-up" title="Parent folder">${ico('up')}</button><button class="icon-btn" data-action="file-refresh" title="Refresh">${ico('refresh')}</button></div><div class="file-address">${state.filePath.map((p,i)=>`<button data-action="file-breadcrumb" data-index="${i}">${esc(p)}</button>${i<state.filePath.length-1?'<span>›</span>':''}`).join('')}</div><div class="file-layout-toggle"><button class="icon-btn ${state.fileMode==='grid'?'active':''}" data-action="file-mode" data-mode="grid">${ico('grid')}</button><button class="icon-btn ${state.fileMode==='list'?'active':''}" data-action="file-mode" data-mode="list">${ico('list')}</button></div><input class="file-search" id="file-search" placeholder="Search this folder..."></div><div class="file-manager-body"><div class="file-content"><div class="file-content-head"><b>${esc(state.filePath[state.filePath.length-1])}</b><span>${entries.length} items · ${state.env==='STAGE'?'Writable workspace':'Read-only snapshot'}</span></div><div class="file-items ${state.fileMode==='list'?'as-list':''}" id="file-items">${entries.map(([name,item])=>`<button class="file-item ${state.selectedFile===name?'selected':''}" data-action="file-select" data-name="${esc(name)}" data-type="${item.type}" data-size="${item.size||''}" data-double="${item.type==='folder'?'folder':'file'}"><span class="file-item-icon ${item.type==='folder'?'folder-icon':'file-icon'}">${item.type==='folder'?ico('folder',26):ico('file',25)}</span><span class="file-item-name">${esc(name)}</span><small>${item.type==='folder'?'Folder':item.size||'File'}</small></button>`).join('')||'<div class="file-empty">This folder is empty.</div>'}</div></div><aside class="file-info"><div class="file-info-head">DETAILS</div>${state.selectedFile&&node.children?.[state.selectedFile]?`<div class="file-info-icon">${ico(node.children[state.selectedFile].type==='folder'?'folder':'file',34)}</div><h3>${esc(state.selectedFile)}</h3><span>${node.children[state.selectedFile].type==='folder'?'Folder':node.children[state.selectedFile].size}</span><div class="file-info-rule"></div><p>${state.env==='STAGE'?'Stage workspace':'Production snapshot'}</p><p>${node.children[state.selectedFile].type==='folder'?'Double-click to open this folder.':'Double-click to preview this file.'}</p>${btn('Open','file-open-selected','secondary','eye')}`:`<div class="file-info-empty"><div>${ico('file',30)}</div><b>No item selected</b><span>Select a file or folder to see its details.</span></div>`}</aside></div><div class="file-manager-status"><span>${fullPath}</span><span>${state.env==='STAGE'?'Writable area':'Read only'}</span></div></div>`;
+    const path = state.filePath.join('/');
+    const entries = Array.isArray(state.fileEntries) ? state.fileEntries : [];
+    const selected = entries.find(item => item.path === state.selectedFile) || null;
+    const writableFolder = path === 'writable' || path.startsWith('writable/');
+    const canWrite = writableFolder && permissionAllows('files:write');
+    const breadcrumbs = [
+      `<button data-action="file-breadcrumb" data-index="-1">${esc(state.project || 'Project')}</button>`,
+      ...state.filePath.map((segment, index) => `<span>›</span><button data-action="file-breadcrumb" data-index="${index}">${esc(segment)}</button>`)
+    ].join('');
+    const rows = entries.map(item => `
+      <button class="file-item ${state.selectedFile===item.path?'selected':''}" data-action="file-select" data-path="${esc(item.path)}" data-type="${item.type}" title="${esc(item.path)}">
+        <span class="file-item-icon ${item.type==='folder'?'folder-icon':'file-icon'}">${item.type==='folder'?ico('folder',26):ico('file',25)}</span>
+        <span class="file-item-name">${esc(item.name)}</span>
+        <small>${item.type==='folder'?'Folder':esc(item.size || humanFileSize(item.sizeBytes))}</small>
+      </button>`).join('');
+    const selectedDetails = renderFileDetails(selected);
+    const actions = `${btn('Refresh','file-refresh','secondary','refresh')}${path===''?btn('Open writable/','file-open-writable','secondary','folder'):''}${canWrite?`${btn('New folder','file-new-folder','secondary','plus')}<button class="primary" data-action="file-upload">${ico('upload',14)} Upload file</button>`:''}`;
+    return `${pageHead('File Explorer','Browse project files. All project content is read-only except the writable/ folder.',actions)}
+      <div class="file-explorer-note">${ico('shield',14)} <span><b>Protected filesystem:</b> you can inspect project source and runtime files. Only <code>writable/</code> accepts uploads, folder creation, rename and delete. Symbolic links and paths outside this project are blocked.</span></div>
+      ${state.fileError?`<div class="notice-box warning">${esc(state.fileError)}</div>`:''}
+      <div class="file-manager live-file-manager">
+        <div class="file-manager-toolbar">
+          <div class="file-nav-buttons">
+            <button class="icon-btn" data-action="file-back" title="Back" ${state.fileHistory.length?'':'disabled'}>${ico('back')}</button>
+            <button class="icon-btn" data-action="file-forward" title="Forward" ${state.fileFuture.length?'':'disabled'}>${ico('forward')}</button>
+            <button class="icon-btn" data-action="file-up" title="Parent folder" ${state.filePath.length?'':'disabled'}>${ico('up')}</button>
+            <button class="icon-btn" data-action="file-refresh" title="Refresh">${ico('refresh')}</button>
+          </div>
+          <div class="file-address">${breadcrumbs}</div>
+          <div class="file-layout-toggle"><button class="icon-btn ${state.fileMode==='grid'?'active':''}" data-action="file-mode" data-mode="grid">${ico('grid')}</button><button class="icon-btn ${state.fileMode==='list'?'active':''}" data-action="file-mode" data-mode="list">${ico('list')}</button></div>
+          <input class="file-search" id="file-search" placeholder="Search this folder...">
+        </div>
+        <div class="file-manager-body">
+          <div class="file-content">
+            <div class="file-content-head"><b>${esc(path ? state.filePath.at(-1) : (state.project || 'Project root'))}</b><span>${entries.length} items · ${writableFolder?'Writable folder':'Read-only view'}</span></div>
+            <div class="file-items ${state.fileMode==='list'?'as-list':''}" id="file-items">${state.fileLoading?'<div class="file-empty">Loading project files…</div>':rows||'<div class="file-empty">This folder is empty.</div>'}</div>
+          </div>
+          <aside class="file-info"><div class="file-info-head">DETAILS</div>${selectedDetails}</aside>
+        </div>
+        <div class="file-manager-status"><span>${esc(state.project || 'No project')} / ${esc(path || '')}</span><span>${canWrite?'READ / WRITE · writable/':'READ ONLY'} · ${entries.length} entries</span></div>
+      </div>
+      <input id="file-upload-input" type="file" multiple hidden>`;
+  }
+
+  function renderFileDetails(selected) {
+    if (!selected) return `<div class="file-info-empty"><div>${ico('file',30)}</div><b>No item selected</b><span>Select a file or folder to inspect it.</span></div>`;
+    return `<div class="file-info-icon">${ico(selected.type==='folder'?'folder':'file',34)}</div><h3>${esc(selected.name)}</h3><span>${selected.type==='folder'?'Folder':esc(selected.size || humanFileSize(selected.sizeBytes))}</span><div class="file-info-rule"></div><p class="mono">${esc(selected.path)}</p><p>${selected.canWrite?'Writable project area':'Read-only project content'}</p><p>Modified ${esc(selected.modifiedAt ? new Date(selected.modifiedAt).toLocaleString() : '—')}</p><div class="file-info-actions">${btn(selected.type==='folder'?'Open folder':'Preview','file-open-selected','secondary','eye')}${selected.type==='file'?btn('Download','file-download-selected','secondary','download'):''}${selected.canWrite?`${btn('Rename','file-rename-selected','secondary','edit')}${btn('Delete','file-delete-selected','danger','close')}`:''}</div>`;
+  }
+
+  function updateFileSelection(path) {
+    state.selectedFile = path;
+    $$('.file-item').forEach(item => item.classList.toggle('selected', item.dataset.path === path));
+    const selected = state.fileEntries.find(item => item.path === path) || null;
+    const details = $('#workspace-view .file-info');
+    if (details) details.innerHTML = `<div class="file-info-head">DETAILS</div>${renderFileDetails(selected)}`;
+  }
+
+  function humanFileSize(bytes) {
+    const size = Number(bytes || 0);
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function currentFilePath() { return state.filePath.join('/'); }
+
+  async function loadFileDirectory() {
+    if (!state.project) {
+      state.fileEntries = [];
+      state.fileError = 'Select a project to browse its filesystem.';
+      return;
+    }
+    state.fileLoading = true;
+    state.fileError = '';
+    try {
+      const query = new URLSearchParams({path: currentFilePath()});
+      const result = await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/files?${query}`);
+      state.fileEntries = Array.isArray(result.entries) ? result.entries : [];
+      if (state.selectedFile && !state.fileEntries.some(item => item.path === state.selectedFile)) state.selectedFile = null;
+    } catch (error) {
+      state.fileEntries = [];
+      state.fileError = error.message || 'Could not load this project folder.';
+      throw error;
+    } finally {
+      state.fileLoading = false;
+    }
+  }
+
+  function navigateFilePath(nextPath) {
+    state.fileHistory.push([...state.filePath]);
+    state.fileFuture = [];
+    state.filePath = nextPath;
+    state.selectedFile = null;
+    loadFileDirectory().then(render).catch(() => render());
+  }
+
+  async function openFileItem(item) {
+    if (!item) return;
+    if (item.type === 'folder') {
+      navigateFilePath(item.path.split('/').filter(Boolean));
+      return;
+    }
+    state.selectedFile = item.path;
+    render();
+    try {
+      const query = new URLSearchParams({path: item.path});
+      const preview = await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/files/content?${query}`);
+      const ext = String(item.extension || '').toLowerCase();
+      const content = String(preview.content || '');
+      const language = ['html','htm','xml','svg'].includes(ext) ? 'HTML / XML'
+        : ['js','mjs','cjs'].includes(ext) ? 'JavaScript'
+        : ext==='css' ? 'CSS' : ext==='java' ? 'Java' : ext==='sql' ? 'SQL'
+        : ext==='json' ? 'JSON' : 'Text';
+      openModal(`${esc(item.name)} · ${language}`,
+        `<div class="file-preview-meta">${chip('READ ONLY','info')} <span>${esc(item.path)} · ${esc(preview.sizeBytes)} bytes</span></div><pre class="file-preview">${esc(content)}</pre>`,
+        `${btn('Close','close-modal','secondary')}<button class="primary" data-action="file-download-selected" data-path="${esc(item.path)}">${ico('download',14)} Download</button>`);
+    } catch (error) {
+      if (error.status === 415) {
+        openModal(esc(item.name), `<div class="file-preview-meta">${chip('BINARY FILE','info')} <span>${esc(item.path)}</span></div><p class="muted-note">This file cannot be shown as text. Download it to inspect it with the appropriate application.</p>`,
+          `${btn('Close','close-modal','secondary')}<button class="primary" data-action="file-download-selected" data-path="${esc(item.path)}">${ico('download',14)} Download</button>`);
+      } else {
+        toast(`Preview failed: ${error.message}`,'error');
+      }
+    }
+  }
+
+  async function downloadProjectFile(relativePath) {
+    const query = new URLSearchParams({path: relativePath});
+    const response = await fetch(`/api/projects/${encodeURIComponent(state.project)}/files/download?${query}`, {credentials:'same-origin'});
+    if (!response.ok) {
+      let payload = null; try { payload = await response.json(); } catch (_) { }
+      throw new Error(payload?.message || payload?.error || `Download failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = relativePath.split('/').at(-1) || 'download';
+    document.body.appendChild(anchor); anchor.click(); anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  function openNewProjectFolderDialog() {
+    if (!(currentFilePath()==='writable' || currentFilePath().startsWith('writable/'))) return;
+    openModal('Create folder', `<label>Folder name<input id="file-new-folder-name" maxlength="160" placeholder="product-images"></label><p class="muted-note">The new folder will be created beneath <code>${esc(currentFilePath())}</code>.</p>`,
+      `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="file-create-folder">Create folder</button>`);
+  }
+
+  function openRenameProjectFileDialog() {
+    const selected = state.fileEntries.find(item => item.path === state.selectedFile);
+    if (!selected || !selected.canWrite) return;
+    openModal('Rename entry', `<label>New name<input id="file-rename-name" maxlength="160" value="${esc(selected.name)}"></label>`,
+      `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="file-rename-selected-confirm" data-path="${esc(selected.path)}">Rename</button>`);
   }
 
   function renderTemplates() {
     const selectedProject=projects.find(project=>project.code===state.project);
     const selectedName=selectedProject?.name || state.project || 'No project selected';
-    const mode=state.templateMode || 'template';
-    return `${pageHead('Project Templates','Create a reusable Production template or preserve the full Stage development state.',chip('ARCHIVE API NOT CONNECTED','warning'))}
+    const mode=state.templateMode || 'PRODUCTION';
+    const selectedFile=state.templateFile?.name || 'No ZIP archive selected';
+    return `${pageHead('Project Templates','Export a portable project skeleton from Stage or Production and recreate it on another Jali instance.',chip('PORTABLE ZIP','success'))}
       <div class="template-page">
         <section class="template-context-bar">
           <div class="template-context-icon">${ico('folder',18)}</div>
           <div class="template-context-copy"><small>ACTIVE SOURCE PROJECT</small><b>${esc(selectedName)}</b><span>${esc(state.project||'Select a project first')}</span></div>
           <span class="flex-spacer"></span>${chip(state.project?'PROJECT SELECTED':'NO PROJECT','info')}
         </section>
-
         <div class="template-workspace">
           <section class="template-card export-template-card">
             <div class="template-card-top"><div class="template-icon export-icon">${ico('download',22)}</div><span class="template-step-number">01 · EXPORT</span></div>
-            <div class="template-card-heading"><div><h2>Export project</h2><p>Choose what the archive should preserve.</p></div><span class="template-status">ZIP ARCHIVE</span></div>
+            <div class="template-card-heading"><div><h2>Export project skeleton</h2><p>Select which environment defines the exported application.</p></div><span class="template-status">ZIP ARCHIVE</span></div>
             <div class="template-mode-options">
-              <label class="template-mode-option ${mode==='template'?'selected':''}">
-                <input type="radio" name="template-export-mode" value="template" ${mode==='template'?'checked':''}>
-                <span><b>Production template</b><small>Published versions only, Production configuration and database schema. Best for cloning a proven project.</small></span>
+              <label class="template-mode-option ${mode==='PRODUCTION'?'selected':''}">
+                <input type="radio" name="template-export-mode" value="PRODUCTION" ${mode==='PRODUCTION'?'checked':''}>
+                <span><b>Production</b><small>Export the artifacts currently published in Production, their required version history and the Production database schema.</small></span>
               </label>
-              <label class="template-mode-option ${mode==='development'?'selected':''}">
-                <input type="radio" name="template-export-mode" value="development" ${mode==='development'?'checked':''}>
-                <span><b>Development backup</b><small>Complete Stage history, project configuration, writable files, manifests and version metadata. Best for protecting ongoing work.</small></span>
+              <label class="template-mode-option ${mode==='STAGE'?'selected':''}">
+                <input type="radio" name="template-export-mode" value="STAGE" ${mode==='STAGE'?'checked':''}>
+                <span><b>Stage</b><small>Export the Stage active artifacts, their version history and the Stage database schema. Unreleased work stays in Stage after import.</small></span>
               </label>
             </div>
             <div class="template-includes">
-              <span>ARCHIVE CONTENTS</span>
-              ${mode==='template'
-                ? '<div><i>✓</i> Active Production Pages and Components</div><div><i>✓</i> Published database definitions</div><div><i>✓</i> Production Web Service definitions</div><div><i>✓</i> Project settings and documentation metadata</div>'
-                : '<div><i>✓</i> All Stage versions and commit history</div><div><i>✓</i> Pages, Components and Web Services</div><div><i>✓</i> Stage database definitions and configuration</div><div><i>✓</i> Writable files and project documentation</div>'}
-              <div class="template-exclusion"><i>${ico('shield',12)}</i> Passwords, tokens and connection secrets are excluded</div>
+              <span>WHAT THE ARCHIVE CONTAINS</span>
+              <div><i>✓</i> Pages, components, WebServices, Java modules and shared libraries</div>
+              <div><i>✓</i> Artifact versions, commit messages, purposes and dependency pins</div>
+              <div><i>✓</i> Database schemas, tables, procedures, views and functions (definitions only)</div>
+              <div><i>✓</i> Root page and source environment metadata</div>
+              <div class="template-exclusion"><i>${ico('shield',12)}</i> No DB rows, writable uploads, credentials, JDBC URLs, project config, keys, logs or backups</div>
             </div>
             <div class="template-card-actions">
-              <button class="primary" data-action="template-export" disabled ${!state.project?'title="Select a project first"':'title="Export API is not implemented yet"'}>${ico('download',14)} Export ${mode==='template'?'Production template':'Development backup'}</button>
-              <small>Export remains disabled until the archive service is integrated. Selecting a mode only changes the planned archive scope.</small>
+              <button class="primary" data-action="template-export" ${!state.project?'disabled title="Select a project first"':''}>${ico('download',14)} Export ${mode==='PRODUCTION'?'Production':'Stage'} ZIP</button>
+              <small>Production imports initialize both databases from the published schema. Stage imports initialize Stage only; Production remains empty and unpublished.</small>
             </div>
           </section>
-
           <section class="template-card import-template-card">
             <div class="template-card-top"><div class="template-icon import-icon">${ico('upload',22)}</div><span class="template-step-number">02 · IMPORT</span></div>
-            <div class="template-card-heading"><div><h2>Import project</h2><p>Validate an archive and create a new project from it.</p></div><span class="template-status">SAFE RESTORE</span></div>
-            <div class="template-dropzone is-disabled" aria-disabled="true">
+            <div class="template-card-heading"><div><h2>Import as a new project</h2><p>Create fresh Stage and Production databases and restore the selected project skeleton.</p></div><span class="template-status">SAFE CLONE</span></div>
+            <div class="template-dropzone" aria-label="Choose a Jali template ZIP">
               <div class="template-drop-icon">${ico('archive',28)}</div>
-              <b>Choose a Jali archive</b>
-              <span>Development backup or Production template · .zip</span>
-              <button class="secondary" disabled title="Archive inspection API is not implemented yet">Browse archives</button>
+              <b>${esc(selectedFile)}</b>
+              <span>Jali project template · .zip · maximum 16 MiB</span>
+              <input id="template-file-input" type="file" accept=".zip,application/zip,application/octet-stream" hidden>
+              <button class="secondary" data-action="template-browse">Browse ZIP</button>
             </div>
             <div class="template-import-fields">
-              <label>New project code<input type="text" placeholder="NEW_PROJECT" disabled></label>
-              <label>New project name<input type="text" placeholder="Project name" disabled></label>
+              <label>New project code<input id="template-project-code" type="text" maxlength="31" placeholder="NEW_PROJECT" value="${esc(state.templateProjectCode)}"></label>
+              <label>New project name<input id="template-project-name" type="text" maxlength="120" placeholder="Project name" value="${esc(state.templateProjectName)}"></label>
+              <label>Production port<input id="template-prod-port" type="number" min="1" max="65535" value="${esc(state.templateProdPort)}"></label>
+              <label>Stage port<input id="template-stage-port" type="number" min="1" max="65535" value="${esc(state.templateStagePort)}"></label>
+              <label>Production context<input id="template-prod-context" type="text" value="${esc(state.templateProdContext)}"></label>
+              <label>Stage context<input id="template-stage-context" type="text" value="${esc(state.templateStageContext)}"></label>
+              <label class="full">Root page<input id="template-root-page" type="text" value="${esc(state.templateRootPage)}"></label>
             </div>
             <div class="template-card-actions">
-              <button class="primary" data-action="template-import" disabled title="Import API is not implemented yet">${ico('upload',14)} Validate and create project</button>
-              <small>Imports create a new project. Existing projects are never overwritten silently.</small>
+              <button class="primary" data-action="template-import" ${!state.templateFile?'disabled title="Choose a ZIP archive first"':''}>${ico('upload',14)} Validate and create project</button>
+              <small>Import never overwrites an existing project. Database row data is never restored.</small>
             </div>
           </section>
         </div>
-        <div class="template-safety-footer"><span class="template-safety-icon">${ico('shield',16)}</span><div><b>Archive safety checks</b><p>Before enabling archive operations, Jali will validate the manifest and checksums, reject traversal paths and symlinks, exclude credentials, provision the new project's Stage and Production databases, and audit the result.</p></div></div>
+        <div class="template-safety-footer"><span class="template-safety-icon">${ico('shield',16)}</span><div><b>Portable by design</b><p>Jali recreates the project folder, version histories, active Stage artifacts and database object structure. The new project receives newly provisioned databases and clean project configuration. Passwords, JDBC connection details, tokens, private keys, environment values, server settings, database rows, writable files and backups are not copied. Review source code for any credentials that may have been hard-coded by a developer before sharing a template.</p></div></div>
       </div>`;
   }
 
+  function renderServerLogEntries() {
+    const query=String(state.serverLogSearch||'').trim().toLowerCase();
+    const level=state.serverLogSeverity||'ALL';
+    const rows=(state.serverLogs||[]).filter(entry=>{
+      if(level!=='ALL' && String(entry.severity||'INFO').toUpperCase()!==level) return false;
+      if(!query) return true;
+      const exception=entry.exception||{};
+      return `${entry.logger||''} ${entry.sourceClass||''} ${entry.sourceMethod||''} ${entry.message||''} ${exception.type||''} ${exception.message||''} ${exception.stackTrace||''}`.toLowerCase().includes(query);
+    });
+    if(!rows.length) return `<div class="server-log-empty">${state.serverLogsError?esc(state.serverLogsError):'No server log entries match the current filters.'}</div>`;
+    return rows.map((entry,index)=>{
+      const severity=String(entry.severity||'INFO').toLowerCase();
+      const source=entry.sourceClass ? `${entry.sourceClass}${entry.sourceMethod?' · '+entry.sourceMethod:''}` : (entry.logger||'Jali');
+      const exception=entry.exception||{};
+      return `<article class="server-log-entry severity-${esc(severity)}"><div class="server-log-main"><time>${esc(entry.displayTime||entry.timestamp||'')}</time><span class="server-log-level">${esc(String(entry.severity||'INFO').toUpperCase())}</span><b class="server-log-source" title="${esc(source)}">${esc(source)}</b><span class="server-log-message">${esc(entry.message||'')}</span>${exception.stackTrace?`<details class="server-log-exception"><summary>${esc(exception.type||'Exception')}${exception.message?': '+esc(exception.message):''}</summary><pre>${esc(exception.stackTrace)}</pre></details>`:''}</div><div class="server-log-meta"><span>${esc(entry.thread||'')}</span><span>${esc(entry.event||'')}</span></div></article>`;
+    }).join('');
+  }
+
+  function renderServerLogs() {
+    const healthy=state.serverLogsHealthy===null?null:!!state.serverLogsHealthy;
+    return `${pageHead('Server Logs','Live Jali process log. Includes startup information, JUL logger entries, warnings, failures and exception stack traces.',`<button class="secondary" data-action="refresh-server-logs">${ico('refresh',14)} Refresh</button>`)}
+      <section class="workbench-panel server-log-status-panel"><div class="server-log-status"><div><small>LOGGER</small><b>${healthy===null?'UNAVAILABLE':healthy?'HEALTHY':'WRITE ERROR'}</b></div><div><small>PENDING QUEUE</small><b>${Number(state.serverLogsQueueSize||0)}</b></div><div><small>ENTRIES LOADED</small><b>${(state.serverLogs||[]).length}</b></div><span class="flex-spacer"></span><span class="server-log-live-dot"></span><span class="server-log-live-label">LIVE · 2.5s refresh</span></div>${state.serverLogsLastWriteError?`<div class="notice-box warning">Logging write error: ${esc(state.serverLogsLastWriteError)}</div>`:''}</section>
+      <section class="workbench-panel server-log-console"><div class="server-log-toolbar"><label>Severity<select id="server-log-severity"><option value="ALL" ${state.serverLogSeverity==='ALL'?'selected':''}>All levels</option>${['SEVERE','WARNING','INFO','FINE'].map(level=>`<option value="${level}" ${state.serverLogSeverity===level?'selected':''}>${level}</option>`).join('')}</select></label><label class="server-log-search">Filter log text<input id="server-log-search" type="search" value="${esc(state.serverLogSearch)}" placeholder="Logger, method, message or exception..."></label><span class="flex-spacer"></span><span id="server-log-updated">Updated ${esc(new Date().toLocaleTimeString())}</span></div><div class="server-log-feed" id="server-log-feed">${renderServerLogEntries()}</div></section>`;
+  }
+
+  async function exportProjectTemplate() {
+    if(!state.project) throw new Error('Select a project before exporting a template.');
+    const environment=state.templateMode==='STAGE'?'STAGE':'PRODUCTION';
+    const response=await fetch(`/api/projects/${encodeURIComponent(state.project)}/templates/export?environment=${environment}`,{method:'GET',credentials:'same-origin',headers:{'Accept':'application/zip'}});
+    if(!response.ok){let payload=null;try{payload=await response.json();}catch(_){}throw new Error(payload?.message||payload?.error||`Export failed (HTTP ${response.status}).`);}
+    const blob=await response.blob();
+    const disposition=response.headers.get('Content-Disposition')||'';
+    const filename=disposition.match(/filename="?([^";]+)"?/i)?.[1]||`${state.project.toLowerCase()}-${environment.toLowerCase()}-template.zip`;
+    const url=URL.createObjectURL(blob);
+    const anchor=document.createElement('a');anchor.href=url;anchor.download=filename;document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast(`${environment} project template exported (${(blob.size/1024/1024).toFixed(2)} MiB).`,'success');
+  }
+
+  async function importProjectTemplate() {
+    if(!state.templateFile) throw new Error('Choose a Jali template ZIP first.');
+    const value=id=>document.getElementById(id)?.value?.trim()||'';
+    const fields={code:value('template-project-code'),name:value('template-project-name'),prodPort:value('template-prod-port'),stagePort:value('template-stage-port'),prodContext:value('template-prod-context'),stageContext:value('template-stage-context'),rootPage:value('template-root-page')||'Home'};
+    if(!fields.code||!fields.name||!fields.prodPort||!fields.stagePort||!fields.prodContext||!fields.stageContext) throw new Error('Complete the project identity, both ports and both contexts.');
+    if(!window.confirm(`Create ${fields.code} as a new project from this ZIP? Jali will create two new empty databases and restore only the schema and selected artifact versions. No existing project will be overwritten.`)) return;
+    const query=new URLSearchParams(fields);
+    const response=await fetch(`/api/project-templates/import?${query}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/zip','Accept':'application/json'},body:state.templateFile});
+    const raw=await response.text();let payload=null;try{payload=raw?JSON.parse(raw):null;}catch(_){}
+    if(!response.ok) throw new Error(payload?.message||payload?.error||`Import failed (HTTP ${response.status}).`);
+    const createdCode=payload?.project?.code||fields.code;
+    state.project=createdCode;state.templateFile=null;
+    await refreshWorkspace();
+    state.view='templates';render();
+    toast(payload?.message||`Project ${createdCode} imported successfully.`,'success');
+  }
+
+  function stopServerLogsPolling() {
+    if(serverLogsPollTimer!==null){clearInterval(serverLogsPollTimer);serverLogsPollTimer=null;}
+  }
+
+  function startServerLogsPolling() {
+    stopServerLogsPolling();
+    serverLogsPollTimer=setInterval(()=>{if(state.view==='logs')loadServerLogs(true);else stopServerLogsPolling();},2500);
+  }
+
+  async function loadServerLogs(silent=false) {
+    try {
+      const response=await jaliApi('/api/system/logs?limit=500');
+      state.serverLogs=Array.isArray(response?.entries)?response.entries:[];
+      state.serverLogsHealthy=!!response?.loggingHealthy;
+      state.serverLogsQueueSize=Number(response?.queueSize||0);
+      state.serverLogsLastWriteError=response?.lastWriteError||'';
+      state.serverLogsError='';
+    } catch(error) {
+      state.serverLogsError=error.message||'Could not load server logs.';
+      if(!silent) toast(`Could not load server logs: ${state.serverLogsError}`,'error');
+    }
+    if(state.view==='logs'){
+      const feed=$('#server-log-feed');if(feed){const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;const previousScroll=feed.scrollTop;feed.innerHTML=renderServerLogEntries();feed.scrollTop=nearBottom?feed.scrollHeight:previousScroll;}
+      const updated=$('#server-log-updated');if(updated)updated.textContent=`Updated ${new Date().toLocaleTimeString()}`;
+      const status=$('.server-log-status-panel .server-log-status');
+      if(status){const blocks=status.querySelectorAll('div b');if(blocks[0])blocks[0].textContent=state.serverLogsHealthy===null?'UNAVAILABLE':state.serverLogsHealthy?'HEALTHY':'WRITE ERROR';if(blocks[1])blocks[1].textContent=String(state.serverLogsQueueSize);if(blocks[2])blocks[2].textContent=String(state.serverLogs.length);}
+      const errorBox=$('.server-log-status-panel .notice-box');
+      if(state.serverLogsLastWriteError && !errorBox){const panel=$('.server-log-status-panel');if(panel)panel.insertAdjacentHTML('beforeend',`<div class="notice-box warning">Logging write error: ${esc(state.serverLogsLastWriteError)}</div>`);}
+      else if(!state.serverLogsLastWriteError&&errorBox)errorBox.remove();
+    }
+    return state.serverLogs;
+  }
+
+  const DOC_GUIDE_URL = {
+    en: '/assets/docs/jali-ecosystem.en.md',
+    fa: '/assets/docs/jali-ecosystem.fa.md'
+  };
+
+  function docsSlug(value) {
+    return String(value || '').toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-').replace(/-+/g, '-');
+  }
+
+  function inlineMarkdown(value) {
+    let html = esc(value);
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return html;
+  }
+
+  function markdownTableCells(line) {
+    return String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+  }
+
+  function markdownToHtml(markdown) {
+    const lines = String(markdown || '').replace(/\r/g, '').split('\n');
+    const out = [];
+    let listType = null;
+    let inCode = false;
+    let codeLines = [];
+    let inQuote = false;
+    let headingCount = new Map();
+    const closeList = () => { if (listType) { out.push(listType === 'ol' ? '</ol>' : '</ul>'); listType = null; } };
+    const closeQuote = () => { if (inQuote) { out.push('</blockquote>'); inQuote = false; } };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {
+        closeList(); closeQuote();
+        if (inCode) { out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`); codeLines = []; inCode = false; }
+        else inCode = true;
+        continue;
+      }
+      if (inCode) { codeLines.push(line); continue; }
+      if (!line.trim()) { closeList(); closeQuote(); continue; }
+      const heading = line.match(/^(#{1,4})\s+(.+)$/);
+      if (heading) {
+        closeList(); closeQuote();
+        const level = heading[1].length;
+        const title = heading[2].replace(/\s+#+\s*$/, '');
+        const baseId = `doc-${docsSlug(title) || 'section'}`;
+        const occurrence = (headingCount.get(baseId) || 0) + 1;
+        headingCount.set(baseId, occurrence);
+        out.push(`<h${level} id="${esc(occurrence === 1 ? baseId : `${baseId}-${occurrence}`)}">${inlineMarkdown(title)}</h${level}>`);
+        continue;
+      }
+      // GitHub-style Markdown tables are common in the helper references.
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1]) && lines[i + 1].includes('|')) {
+        closeList(); closeQuote();
+        const headers = markdownTableCells(line);
+        i += 1; // skip the --- alignment row
+        const rows = [];
+        while (i + 1 < lines.length && lines[i + 1].includes('|') && lines[i + 1].trim()) {
+          rows.push(markdownTableCells(lines[++i]));
+        }
+        out.push(`<div class="markdown-table-wrap"><table class="markdown-table"><thead><tr>${headers.map(cell=>`<th>${inlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${headers.map((_,index)=>`<td>${inlineMarkdown(row[index] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+        continue;
+      }
+      if (/^>\s?/.test(line)) {
+        closeList();
+        if (!inQuote) { out.push('<blockquote>'); inQuote = true; }
+        out.push(`<p>${inlineMarkdown(line.replace(/^>\s?/, ''))}</p>`);
+        continue;
+      }
+      const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
+      const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+      if (unordered || ordered) {
+        closeQuote();
+        const type = ordered ? 'ol' : 'ul';
+        if (listType !== type) { closeList(); out.push(type === 'ol' ? '<ol>' : '<ul>'); listType = type; }
+        out.push(`<li>${inlineMarkdown((unordered || ordered)[1])}</li>`);
+        continue;
+      }
+      closeList(); closeQuote();
+      if (/^---+$/.test(line.trim())) { out.push('<hr>'); continue; }
+      out.push(`<p>${inlineMarkdown(line)}</p>`);
+    }
+    closeList(); closeQuote();
+    if (inCode) out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+    return out.join('\n');
+  }
+
+  async function loadEcosystemGuide(force = false) {
+    const locale = state.locale === 'fa' ? 'fa' : 'en';
+    if (!force && state.ecosystemMarkdown && state.ecosystemMarkdownLocale === locale) return state.ecosystemMarkdown;
+    const response = await fetch(DOC_GUIDE_URL[locale], { credentials: 'same-origin', headers: { Accept: 'text/markdown, text/plain' } });
+    if (!response.ok) throw new Error(`Could not load the Jali handbook (HTTP ${response.status}).`);
+    state.ecosystemMarkdown = await response.text();
+    state.ecosystemMarkdownLocale = locale;
+    return state.ecosystemMarkdown;
+  }
+
+  async function mapWithLimit(items, limit, worker) {
+    const input = Array.from(items || []);
+    const results = new Array(input.length);
+    let next = 0;
+    const runners = Array.from({ length: Math.min(Math.max(1, limit), input.length) }, async () => {
+      while (true) {
+        const index = next++;
+        if (index >= input.length) break;
+        try { results[index] = await worker(input[index], index); }
+        catch (error) { results[index] = { __error: error?.message || String(error) }; }
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
+  function artifactDocumentationCategory(kind) {
+    if (kind === 'page') return 'Pages';
+    if (kind === 'component') return 'Components';
+    if (['table','procedure','view','function','database-script'].includes(kind)) return 'Database objects';
+    if (kind === 'ws.easy') return 'Easy Web Services';
+    if (kind === 'ws.java') return 'Java Modules';
+    if (['ws.package','shared.js','shared.css'].includes(kind)) return 'Libraries';
+    return 'Other';
+  }
+
+  function normalizeDbObjectKind(kind) {
+    const value = String(kind || '').toUpperCase();
+    if (value.includes('TABLE')) return 'table';
+    if (value.includes('VIEW')) return 'view';
+    if (value.includes('PROCEDURE')) return 'procedure';
+    if (value.includes('FUNCTION')) return 'function';
+    return 'other';
+  }
+
+  async function fetchAllArtifactIndex(projectCode) {
+    const all = [];
+    const limit = 200;
+    let offset = 0;
+    while (true) {
+      const result = await jaliApi(`/api/projects/${encodeURIComponent(projectCode)}/vc/artifacts?limit=${limit}&offset=${offset}`);
+      const batch = Array.isArray(result?.artifacts) ? result.artifacts : [];
+      all.push(...batch);
+      if (!result?.hasMore || batch.length === 0) break;
+      offset += batch.length;
+      if (offset > 100000) throw new Error('Artifact listing exceeded the supported pagination limit.');
+    }
+    return all;
+  }
+
+  async function fetchVersionDocumentation(artifact, projectCode = state.project) {
+    const base = `/api/projects/${encodeURIComponent(projectCode)}/vc/artifacts/${encodeURIComponent(artifact.kind)}/${encodeURIComponent(artifact.name)}/versions`;
+    const all = [];
+    const limit = 200;
+    let offset = 0;
+    while (true) {
+      const result = await jaliApi(`${base}?limit=${limit}&offset=${offset}`);
+      const batch = Array.isArray(result?.versions) ? result.versions : [];
+      all.push(...batch);
+      if (!result?.hasMore || batch.length === 0) break;
+      offset += batch.length;
+      if (offset > 1000000) throw new Error(`Version history for ${artifact.name} exceeded the supported pagination limit.`);
+    }
+    return all;
+  }
+
+  async function fetchProjectDatabaseDocumentation(projectCode, environment = 'STAGE') {
+    const env = String(environment || 'STAGE').toUpperCase();
+    const result = await jaliApi(`/api/projects/${encodeURIComponent(projectCode)}/database/${env}/schemas`);
+    const schemaRows = result?.schemas || [];
+    const schemas = await Promise.all(schemaRows.map(async schema => {
+      const name = readField(schema,'SchemaName','name');
+      const objectsResult = await jaliApi(`/api/projects/${encodeURIComponent(projectCode)}/database/${env}/objects?schema=${encodeURIComponent(name)}&type=ALL`);
+      const items = (objectsResult?.objects || []).map(obj => {
+        const type = String(readField(obj,'ObjectType','type') || '').toUpperCase();
+        const kind = type === 'TABLE' ? 'table' : type === 'VIEW' ? 'view' : type === 'PROCEDURE' ? 'procedure' : type.includes('FUNCTION') ? 'function' : 'other';
+        return [kind, readField(obj,'ObjectName','name'), readField(obj,'ObjectType','type')];
+      });
+      return { name, items };
+    }));
+    return { databaseName: String(result?.databaseName || '').trim(), schemas };
+  }
+
+  async function fetchDatabaseObjectDocumentation(object, projectCode = state.project, environment = 'STAGE') {
+    const env = String(environment || 'STAGE').toUpperCase();
+    const base = `/api/projects/${encodeURIComponent(projectCode)}/database/${env}/objects/${encodeURIComponent(object.schema)}/${encodeURIComponent(object.name)}`;
+    const detail = { ...object, columns: [], definition: '' };
+    if (object.kind === 'table' || object.kind === 'view') {
+      try {
+        const columns = await jaliApi(`${base}/columns`);
+        detail.columns = columns?.columns || [];
+      } catch (error) { detail.columnsError = error.message; }
+    }
+    if (['procedure','view','function'].includes(object.kind)) {
+      try {
+        const definition = await jaliApi(`${base}/definition`);
+        detail.definition = definition?.definition || '';
+        detail.definitionAvailable = definition?.definitionAvailable !== false;
+      } catch (error) { detail.definitionError = error.message; }
+    }
+    return detail;
+  }
+
+  async function loadProjectDocumentation(force = false) {
+    if (!state.project) {
+      state.projectDocs = null;
+      state.projectDocsProject = '';
+      return null;
+    }
+    if (!force && state.projectDocs && state.projectDocsProject === state.project) return state.projectDocs;
+    const projectCode = state.project;
+    state.projectDocsLoading = true;
+    state.projectDocsError = '';
+    try {
+      const [artifactResult, databaseResult] = await Promise.allSettled([
+        fetchAllArtifactIndex(projectCode),
+        fetchProjectDatabaseDocumentation(projectCode, 'STAGE')
+      ]);
+      if (artifactResult.status === 'rejected') throw artifactResult.reason;
+      if (state.project !== projectCode) return null;
+      const artifactRows = artifactResult.value;
+      const databaseMetadata = databaseResult.status === 'fulfilled'
+        ? databaseResult.value
+        : { databaseName:'', schemas:[], error:databaseResult.reason?.message || 'Database metadata is not available to this account.' };
+      const versionRows = await mapWithLimit(artifactRows, 6, async artifact => ({
+        kind: artifact.kind,
+        name: artifact.name,
+        activeVersion: artifact.activeVersion,
+        versions: await fetchVersionDocumentation(artifact, projectCode)
+      }));
+      const artifactDocs = versionRows.filter(item => item && !item.__error);
+      const objects = (databaseMetadata.schemas || []).flatMap(schema => (schema.items || []).map(item => ({
+        schema: schema.name,
+        kind: item[0] || normalizeDbObjectKind(item[2]),
+        name: item[1],
+        sourceType: item[2] || item[0]
+      }))).filter(item => item.name && item.kind !== 'other');
+      const objectDocs = await mapWithLimit(objects, 8, object => fetchDatabaseObjectDocumentation(object, projectCode, 'STAGE'));
+      if (state.project !== projectCode) return null;
+      const dbObjectMap = {};
+      objectDocs.filter(item => item && !item.__error).forEach(item => {
+        dbObjectMap[`${item.schema}.${item.name}`.toLowerCase()] = item;
+      });
+      state.projectDocs = {
+        project: projectCode,
+        projectInfo: state.projectInfo || projects.find(item => item.code === projectCode) || {},
+        databaseName: databaseMetadata.databaseName || '',
+        schemas: databaseMetadata.schemas || [],
+        objects: objectDocs.filter(item => item && !item.__error),
+        objectMap: dbObjectMap,
+        artifacts: artifactDocs,
+        artifactCount: artifactRows.length,
+        databaseError: databaseMetadata.error || '',
+        omittedArtifactHistories: versionRows.filter(item => item?.__error).length,
+        updatedAt: new Date().toISOString()
+      };
+      state.projectDocsProject = projectCode;
+      return state.projectDocs;
+    } catch (error) {
+      state.projectDocsError = error?.message || 'Project documentation could not be generated.';
+      state.projectDocs = null;
+      throw error;
+    } finally {
+      state.projectDocsLoading = false;
+    }
+  }
+
+  function docsVersionValue(version, ...fields) {
+    return readField(version, ...fields);
+  }
+
+  function renderProjectDocumentation() {
+    const doc = state.projectDocs;
+    if (state.projectDocsLoading) return `<div class="docs-state-card"><div class="loading-spinner"></div><h2>Building project documentation</h2><p>Reading Stage schema metadata and version histories. This includes every visible artifact's commit message, author, purpose and pinned dependencies.</p></div>`;
+    if (state.projectDocsError && !doc) return `<div class="docs-state-card error"><h2>Project documentation could not be generated</h2><p>${esc(state.projectDocsError)}</p><button class="primary" data-action="refresh-project-docs">Retry</button></div>`;
+    if (!doc) return `<div class="docs-state-card"><h2>No project selected</h2><p>Select a project to generate its database structure and complete artifact commit history.</p><button class="primary" data-view="projects">Open Projects</button></div>`;
+    const info = doc.projectInfo || {};
+    const get = (...names) => readField(info, ...names) ?? '—';
+    const artifactsHtml = doc.artifacts.map(artifact => {
+      const versions = [...(artifact.versions || [])].sort((a,b) => String(docsVersionValue(b,'createdAt','CreatedAt')||'').localeCompare(String(docsVersionValue(a,'createdAt','CreatedAt')||'')));
+      const currentVersion = artifact.activeVersion || versions.find(v => v.active)?.version || '—';
+      if (!versions.length) return '';
+      return `<article class="project-doc-artifact doc-searchable" data-doc-search="${esc([artifact.kind,artifact.name,...versions.flatMap(v=>[docsVersionValue(v,'message','Message'),docsVersionValue(v,'purpose','Purpose'),docsVersionValue(v,'authorName','AuthorName'),docsVersionValue(v,'version','Version')])].join(' ').toLowerCase())}">
+        <div class="project-doc-artifact-head"><div><span class="eyebrow">${esc(artifactDocumentationCategory(artifact.kind))}</span><h3>${esc(artifact.name)}</h3><small>${esc(artifact.kind)} · ${versions.length} commit(s)</small></div><div class="project-doc-active">ACTIVE IN STAGE <b>${esc(currentVersion)}</b></div></div>
+        <div class="project-doc-versions">${versions.map(version => {
+          const ver = docsVersionValue(version,'version','Version') || '—';
+          const message = docsVersionValue(version,'message','Message') || '(no commit message recorded)';
+          const purpose = docsVersionValue(version,'purpose','Purpose') || '(no purpose recorded)';
+          const author = docsVersionValue(version,'authorName','AuthorName') || docsVersionValue(version,'authorId','AuthorId') || 'Unknown';
+          const created = docsVersionValue(version,'createdAt','CreatedAt') || '—';
+          const parent = docsVersionValue(version,'parentVersion','ParentVersion') || '—';
+          const deps = docsVersionValue(version,'dependencies','Dependencies') || [];
+          return `<div class="project-doc-version"><div class="project-doc-version-top"><b>${esc(ver)}</b>${ver===currentVersion?chip('ACTIVE','success'):chip('HISTORY','muted')}<span>${esc(author)} · ${esc(created)}</span></div><p><strong>Commit:</strong> ${esc(message)}</p><p><strong>Purpose:</strong> ${esc(purpose)}</p><small>Parent: <code>${esc(parent)}</code></small>${deps.length?`<div class="project-doc-dependencies"><b>Pinned dependencies</b>${deps.map(dep=>`<span><code>${esc(readField(dep,'kind','Kind')||'artifact')}/${esc(readField(dep,'name','Name')||'')}</code> · ${esc(readField(dep,'version','Version')||'')}</span>`).join('')}</div>`:''}</div>`;
+        }).join('')}</div>
+      </article>`;
+    }).join('');
+    const schemaHtml = doc.schemas.map(schema => {
+      const items = (schema.items || []).map(item => {
+        const [kind,name,sourceType] = item;
+        const object = doc.objectMap[`${schema.name}.${name}`.toLowerCase()] || {};
+        const columns = object.columns || [];
+        return `<div class="project-doc-db-object doc-searchable" data-doc-search="${esc(`${schema.name} ${name} ${kind} ${sourceType} ${columns.map(c=>[readField(c,'ColumnName'),readField(c,'DataType')].join(' ')).join(' ')}`.toLowerCase())}"><div class="project-doc-db-object-head"><b>${esc(name)}</b><span>${esc(kind)}</span></div>${columns.length?`<div class="project-doc-columns"><table class="data-table"><thead><tr><th>#</th><th>Column</th><th>Type / Size</th><th>Nullable</th><th>Identity</th><th>Primary key</th><th>Computed</th><th>Default</th></tr></thead><tbody>${columns.map(column=>`<tr><td>${esc(readField(column,'OrdinalPosition')??'')}</td><td><code>${esc(readField(column,'ColumnName')||'')}</code></td><td>${esc(readField(column,'DataType')||'')}${readField(column,'MaxLengthBytes')!=null?`(${esc(readField(column,'MaxLengthBytes'))} bytes)`:''}${['decimal','numeric'].includes(String(readField(column,'DataType')||'').toLowerCase())?` · ${esc(readField(column,'NumericPrecision')??'')},${esc(readField(column,'NumericScale')??'')}`:''}</td><td>${['true','1'].includes(String(readField(column,'IsNullable')).toLowerCase())?'YES':'NO'}</td><td>${['true','1'].includes(String(readField(column,'IsIdentity')).toLowerCase())?'YES':'NO'}</td><td>${['true','1'].includes(String(readField(column,'IsPrimaryKey')).toLowerCase())?'YES':'NO'}</td><td>${['true','1'].includes(String(readField(column,'IsComputed')).toLowerCase())?'YES':'NO'}</td><td><code>${esc(readField(column,'DefaultDefinition')||'—')}</code></td></tr>`).join('')}</tbody></table></div>`:''}${object.definition?`<details class="project-doc-definition"><summary>View current Stage definition</summary><pre><code>${esc(object.definition)}</code></pre></details>`:''}${object.columnsError||object.definitionError?`<small class="muted-note">Some metadata was not available: ${esc(object.columnsError||object.definitionError)}</small>`:''}</div>`;
+      }).join('');
+      return `<section class="project-doc-schema doc-searchable" data-doc-search="${esc(`${schema.name} ${(schema.items||[]).flatMap(x=>x.slice(0,2)).join(' ')}`.toLowerCase())}"><div class="project-doc-schema-head"><h3>${ico('database',16)} ${esc(schema.name)}</h3><small>${(schema.items||[]).length} object(s)</small></div>${items || '<p class="muted-note">No objects were returned for this schema.</p>'}</section>`;
+    }).join('');
+    const relations = [];
+    doc.artifacts.forEach(artifact => (artifact.versions || []).forEach(version => {
+      const fromVersion = docsVersionValue(version,'version','Version') || '—';
+      const deps = docsVersionValue(version,'dependencies','Dependencies') || [];
+      deps.forEach(dep => relations.push(`<li><code>${esc(artifact.kind)}/${esc(artifact.name)}@${esc(fromVersion)}</code> → <code>${esc(readField(dep,'kind','Kind')||'')}/${esc(readField(dep,'name','Name')||'')}@${esc(readField(dep,'version','Version')||'')}</code></li>`));
+    }));
+    const contextPath = get('stageContext','StageContext') || '—';
+    const prodContext = get('prodContext','ProdContext') || '—';
+    return `<div id="project-doc-overview" class="project-doc-overview doc-searchable" data-doc-search="${esc(`${state.project} ${get('name','Name')} ${doc.databaseName} ${contextPath} ${prodContext} ${get('rootPage','RootPage')}`.toLowerCase())}">
+      <div class="project-doc-overview-grid"><div><small>PROJECT</small><b>${esc(state.project)}</b></div><div><small>NAME</small><b>${esc(get('name','Name'))}</b></div><div><small>STAGE DATABASE</small><b>${esc(doc.databaseName || `stage_${state.project}DB`)}</b></div><div><small>ROOT PAGE</small><b>${esc(get('rootPage','RootPage'))}</b></div></div>
+      <div class="project-doc-context-grid"><div><small>STAGE CONTEXT</small><code>${esc(contextPath)}</code></div><div><small>PRODUCTION CONTEXT</small><code>${esc(prodContext)}</code></div></div>
+      <div class="docs-source-note">Generated from Stage database metadata and all artifact-version records available to the signed-in user. Generated at ${esc(doc.updatedAt)}. Historical commits remain visible even when they are not ACTIVE.</div>
+    </div>
+    <section id="project-doc-database" class="project-doc-section"><div class="project-doc-section-head"><h2>Database structure</h2><span>${doc.objects.length} object(s) · ${doc.schemas.length} schema(s)</span></div>${schemaHtml || `<div class="docs-state-card">${doc.databaseError ? `Database metadata unavailable: ${esc(doc.databaseError)}` : 'No schema metadata was returned for the Stage database.'}</div>`}</section>
+    <section id="project-doc-artifacts" class="project-doc-section"><div class="project-doc-section-head"><h2>Artifact history and purpose</h2><span>${doc.artifacts.length} / ${doc.artifactCount || doc.artifacts.length} versioned artifact(s)${doc.omittedArtifactHistories?` · ${doc.omittedArtifactHistories} history load error(s)`:''}</span></div>${artifactsHtml || '<div class="docs-state-card">No versioned artifact metadata was returned for this project.</div>'}</section>
+    <section id="project-doc-relations" class="project-doc-section"><div class="project-doc-section-head"><h2>Recorded dependencies and relations</h2><span>${relations.length} relationship(s)</span></div>${relations.length?`<ul class="project-doc-relations">${relations.join('')}</ul>`:'<div class="docs-state-card">No pinned artifact dependencies are recorded in the visible version histories.</div>'}</section>`;
+  }
+
+  function searchDocumentation(query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const results = [];
+    const markdown = String(state.ecosystemMarkdown || '').split('\n');
+    markdown.forEach((line,index) => {
+      if (line.toLowerCase().includes(q)) {
+        const title = line.replace(/^#+\s*/, '').replace(/^[-*+]\s*/, '').slice(0,160);
+        results.push({ category:'Documentation', title:title || `Handbook line ${index+1}`, detail:`Jali Ecosystem handbook · line ${index+1}`, action:'docs-ecosystem', snippet:line.slice(0,240) });
+      }
+    });
+    const project = state.projectDocs;
+    if (project) {
+      project.artifacts.forEach(artifact => (artifact.versions || []).forEach(version => {
+        const message = docsVersionValue(version,'message','Message') || '';
+        const purpose = docsVersionValue(version,'purpose','Purpose') || '';
+        const author = docsVersionValue(version,'authorName','AuthorName') || '';
+        if (`${artifact.kind} ${artifact.name} ${message} ${purpose} ${author}`.toLowerCase().includes(q)) {
+          results.push({category:'Documentation',title:`${artifact.name} · ${docsVersionValue(version,'version','Version')||''}`,detail:`${artifact.kind} · ${message}`,action:'docs-project',snippet:purpose});
+        }
+      }));
+      project.objects.forEach(object => {
+        const columns = object.columns || [];
+        const hit = `${object.schema} ${object.name} ${object.kind} ${object.definition||''} ${columns.map(c=>`${readField(c,'ColumnName')} ${readField(c,'DataType')}`).join(' ')}`.toLowerCase();
+        if (hit.includes(q)) results.push({category:'Database objects',title:`${object.schema}.${object.name}`,detail:`${object.kind} · Stage schema`,action:'database',kind:object.kind,name:object.name,schema:object.schema,object,snippet:columns.map(c=>readField(c,'ColumnName')).join(', ')});
+      });
+    }
+    return results.slice(0,120);
+  }
+
+  function renderDocsSearchResults(query) {
+    const results = searchDocumentation(query);
+    if (!String(query || '').trim()) return '';
+    return `<div class="docs-search-results"><div class="docs-search-results-head"><b>${results.length} documentation match(es)</b><button class="tool-btn" data-action="clear-docs-search">Clear search</button></div>${results.map((item,index)=>`<button class="docs-search-result" data-action="docs-search-open" data-index="${index}"><span class="search-result-type">${esc(item.category)}</span><b>${esc(item.title)}</b><small>${esc(item.detail||'')}</small><p>${esc(item.snippet||'')}</p></button>`).join('')||'<p class="muted-note">No documentation matches.</p>'}</div>`;
+  }
+
+  function updateDocsSearchPanel() {
+    const workspace = $('.docs-workspace');
+    const toolbar = $('.docs-toolbar');
+    if (!workspace || !toolbar) return;
+    let panel = $('.docs-search-results');
+    const query = String(state.docsSearch || '').trim();
+    if (!query) { panel?.remove(); return; }
+    const html = renderDocsSearchResults(query);
+    if (panel) panel.outerHTML = html;
+    else workspace.insertAdjacentHTML('beforebegin', html);
+  }
+
+  function updateWorkspaceSearchPanel() {
+    const root = $('#workspace-search-results');
+    const summary = $('#workspace-search-summary');
+    if (!root || !summary) return;
+    const results = (state.workspaceResults || []).filter(result => state.searchFilter === 'All' || result.category === state.searchFilter);
+    summary.innerHTML = `${state.searchLoading ? '<span class="search-loading">Searching current project…</span>' : state.workspaceSearch.trim().length >= 2 ? `${results.length} result(s)${state.searchTruncated?' · some source files were omitted from this search':''}` : 'Enter at least two characters to search the selected project.'}<span class="flex-spacer"></span>${state.project?`<span>PROJECT <b>${esc(state.project)}</b></span>`:'<span>No project selected</span>'}`;
+    root.innerHTML = state.searchLoading && !results.length
+      ? '<div class="docs-state-card"><div class="loading-spinner"></div><p>Searching project metadata and source files…</p></div>'
+      : results.map((result,index)=>`<button class="workspace-search-result" data-action="search-open-result" data-index="${index}"><span class="search-result-icon">${ico(result.icon||'file',16)}</span><span class="search-result-main"><b>${esc(result.title)}</b><small>${esc(result.detail||'')}</small>${result.snippet?`<p>${esc(result.snippet)}</p>`:''}</span><span class="search-result-type">${esc(result.category)}</span>${ico('chevron',13)}</button>`).join('') || (!state.searchLoading && state.workspaceSearch.trim().length>=2 ? '<div class="docs-state-card">No matches were found in the accessible project workspace.</div>' : '');
+  }
+
   function renderDocs() {
-    const doc=docs.find(d=>d.id===state.docsSection)||docs[0];
-    return `${pageHead('Documentation','A living guide to Jali infrastructure and this project, built from active versions and user commits.',`<button class="secondary" disabled title="Documentation generation API is not implemented yet">Generate project docs · API pending</button>`)}<div class="docs-workspace"><aside class="docs-nav"><div class="docs-nav-head">DOCUMENTATION</div><div class="docs-category">JALI PLATFORM</div>${docs.filter(d=>d.kind==='platform').map(d=>`<button class="docs-nav-item ${doc.id===d.id?'active':''}" data-action="select-doc" data-id="${d.id}">${d.title}</button>`).join('')}<div class="docs-category">${state.project}</div>${docs.filter(d=>d.kind==='project').map(d=>`<button class="docs-nav-item ${doc.id===d.id?'active':''}" data-action="select-doc" data-id="${d.id}">${d.title.replace('JALITEST — ','')}</button>`).join('')}</aside><article class="docs-article"><div class="docs-breadcrumb">Jali / Documentation / ${doc.category}</div><div class="eyebrow">${doc.kind==='platform'?'PLATFORM DOCUMENTATION':'PROJECT DOCUMENTATION'} · CONTENT PREVIEW</div><h1>${doc.title}</h1><div class="docs-meta"><span>Generated from Jali project state</span><span>Updated ${doc.updated}</span>${chip('VERSION AWARE','info')}</div><div class="docs-source-note">${ico('book',15)} This page references the active Stage release, artifact versions and recorded commit metadata where applicable.</div><div class="docs-body"><p>${doc.body}</p><h2>Related workspace information</h2><ul><li>Project: <b>${state.project}</b></li><li>Environment: <b>Stage</b></li><li>Active deployment: <code>${esc(state.deployments?.find(d=>d.status==='SUCCEEDED')?.deploymentCode || 'No verified deployment loaded')}</code></li><li>Documentation source: project artifacts, deployment manifests, commit messages and Jali platform notes.</li></ul><h2>Version and change policy</h2><p>Documentation should identify which artifact versions and deployment snapshot it describes. A new commit or activation can mark project documentation as needing regeneration. Historical documentation snapshots remain readable.</p><div class="docs-callout"><b>Generated content</b><span>The current platform guide is maintained as UI content. Automatic version-aware project documentation and commit-to-document generation are not connected yet.</span></div></div></article></div>`;
+    const mode = state.docsMode === 'project' ? 'project' : 'ecosystem';
+    const guide = state.ecosystemMarkdown || '';
+    const headingIds = new Map();
+    const headings = [...guide.matchAll(/^(#{1,3})\s+(.+)$/gm)].map(match=>{
+      const base = `doc-${docsSlug(match[2]) || 'section'}`;
+      const occurrence = (headingIds.get(base) || 0) + 1;
+      headingIds.set(base, occurrence);
+      return { title:match[2], id:occurrence === 1 ? base : `${base}-${occurrence}`, level:match[1].length };
+    });
+    const query = String(state.docsSearch || '').trim();
+    const searchResults = query ? searchDocumentation(query) : [];
+    const article = mode === 'project'
+      ? renderProjectDocumentation()
+      : guide ? `<div class="ecosystem-guide-article">${markdownToHtml(guide)}</div>` : `<div class="docs-state-card"><h2>Jali Ecosystem handbook</h2><p>${state.docsLoading?'Loading the developer handbook…':'The handbook has not been loaded.'}</p><button class="primary" data-action="refresh-docs">Load handbook</button></div>`;
+    const navigation = mode === 'project'
+      ? `<div class="docs-category">PROJECT DOCUMENTATION</div><button class="docs-nav-item active" data-action="docs-section" data-id="overview">Project overview</button><button class="docs-nav-item" data-action="docs-section" data-id="database">Database structures</button><button class="docs-nav-item" data-action="docs-section" data-id="artifacts">Artifact commit history</button><button class="docs-nav-item" data-action="docs-section" data-id="relations">Dependencies and relations</button><div class="docs-nav-note">Generated from Stage metadata and version history. Access follows your project permissions.</div>`
+      : `<div class="docs-category">JALI ECOSYSTEM</div>${headings.map(h=>`<a class="docs-nav-item docs-toc-item level-${h.level}" href="#${esc(h.id)}">${esc(h.title)}</a>`).join('')}`;
+    return `${pageHead('Documentation','A developer handbook for the Jali platform and live, project-specific technical documentation.',`<button class="secondary" data-action="refresh-docs">${ico('refresh',14)} Refresh</button>`)}
+      <div class="docs-toolbar"><div class="docs-mode-tabs"><button class="${mode==='ecosystem'?'active':''}" data-action="docs-mode" data-mode="ecosystem">${ico('book',14)} Jali Ecosystem</button><button class="${mode==='project'?'active':''}" data-action="docs-mode" data-mode="project" ${state.project?'':'disabled'}>${ico('folder',14)} Project Documentation</button></div><label class="docs-search-box">${ico('search',15)}<input id="docs-search" value="${esc(state.docsSearch||'')}" placeholder="Search functions, modules, commits, tables and purposes…"><kbd>Ctrl F</kbd></label></div>
+      ${query?renderDocsSearchResults(query):''}
+      <div class="docs-workspace"><aside class="docs-nav"><div class="docs-nav-head">REFERENCE</div>${navigation}</aside><article class="docs-article"><div class="docs-breadcrumb">Jali / Documentation / ${mode==='project'?'Project':'Jali Ecosystem'}</div><div class="eyebrow">${mode==='project'?'PROJECT DOCUMENTATION':'PLATFORM DEVELOPER HANDBOOK'}</div>${article}</article></div>`;
+  }
+
+  function settingsValue(group, key, fallback) {
+    return state.settingsConfig?.[group]?.[key] ?? fallback;
+  }
+
+  function renderSettings() {
+    const sections = ['General','Appearance','Network & Ports','Security','Storage','Localization','About'];
+    const active = sections.includes(state.settingsSection) ? state.settingsSection : 'General';
+    const selected = name => active === name ? 'active' : '';
+    const server = state.settingsConfig?.panel || {};
+    const security = state.settingsConfig?.security || {};
+    let content = '';
+    if (active === 'General') {
+      content = `<h2>General</h2><p>Manage the local Jali control plane. Configuration is persisted to the installation's panel properties file.</p>
+        <div class="settings-row"><div><b>Management panel port</b><small>Changing the port requires restarting Jali and reconnecting on the new port. It cannot overlap an active project Stage or Production port.</small></div><input id="setting-panel-port" class="setting-input mono" type="number" min="1" max="65535" value="${esc(server.port ?? 9090)}"></div>
+        <div class="settings-row"><div><b>Panel bind address</b><small>The management panel remains loopback-only by design in this build.</small></div><code class="setting-readonly">${esc(server.bindAddress || '127.0.0.1')}</code></div>
+        <div class="settings-row"><div><b>Default project</b><small>Current project selection is retained in this browser.</small></div><span class="setting-readonly">${esc(state.project || 'No project selected')}</span></div>
+        <div class="notice-box info">Server settings are saved to Jali's local configuration files, not JaliSystemDB. Secret values are never sent to the browser.</div>`;
+    } else if (active === 'Appearance') {
+      const accents = [['blue','#3794ff'],['orange','#ff9a3c'],['purple','#b48cff'],['green','#55c68a'],['cyan','#4cccf0']];
+      content = `<h2>Appearance</h2><p>Customize the workbench palette, density, navigation and language. These preferences are stored in this browser profile.</p>
+        <div class="settings-subhead">COLOR MODE</div><div class="theme-options"><button class="theme-option ${state.theme==='dark'?'selected':''}" data-action="set-theme" data-theme="dark"><span class="theme-preview dark-preview"></span><b>Dark</b></button><button class="theme-option ${state.theme==='light'?'selected':''}" data-action="set-theme" data-theme="light"><span class="theme-preview light-preview"></span><b>Light</b></button></div>
+        <div class="settings-subhead">ACCENT COLOR</div><div class="accent-options">${accents.map(([name,color])=>`<button class="accent-option ${state.accent===name?'selected':''}" data-action="set-accent" data-accent="${name}" title="${name}" aria-label="${name}"><i style="--swatch:${color}"></i><span>${name[0].toUpperCase()+name.slice(1)}</span></button>`).join('')}</div>
+        <div class="settings-row"><div><b>Interface font scale</b><small>Adjust the workbench UI size from compact to comfortable.</small></div><div class="setting-range-wrap"><input type="range" id="setting-font-scale" min="0.85" max="1.25" step="0.05" value="${state.fontScale}"><output id="font-scale-value">${Math.round(state.fontScale*100)}%</output></div></div>
+        <div class="settings-row"><div><b>Navigation position</b><small>Place the project navigation on the left or right side.</small></div><select id="setting-navbar-side"><option value="left" ${state.navbarSide==='left'?'selected':''}>Left</option><option value="right" ${state.navbarSide==='right'?'selected':''}>Right</option></select></div>
+        <div class="settings-row"><div><b>Interface language</b><small>Switch the workbench between English and Persian.</small></div><select id="settings-language"><option value="en" ${state.locale==='en'?'selected':''}>English</option><option value="fa" ${state.locale==='fa'?'selected':''}>فارسی</option></select></div>
+        <div class="notice-box">Editor contents and code remain left-to-right. Persian changes the interface direction and navigation chrome.</div>
+        ${btn('Save appearance','save-preferences','primary','check')}`;
+    } else if (active === 'Network & Ports') {
+      content = `<h2>Network & Ports</h2><p>Control the project Production listener bind interface and the login IP policy.</p>
+        <div class="settings-row"><div><b>Production bind address</b><small>IPv4 or IPv6 literal. Changing this requires a Jali restart so listeners can be rebound.</small></div><input id="setting-production-bind" class="setting-input mono" value="${esc(server.productionBindAddress || '0.0.0.0')}" placeholder="0.0.0.0"></div>
+        <div class="settings-row"><div><b>Login IP policy</b><small>Allow any IP to attempt login or require an allowlist match before credential checks.</small></div><select id="setting-ip-mode"><option value="allowlist" ${security.ipMode==='allowlist'?'selected':''}>Allowlist only</option><option value="all" ${security.ipMode==='all'?'selected':''}>All IPs may attempt login</option></select></div>
+        <div class="notice-box warning">This policy controls whether an IP may attempt authentication. It does not grant project access; developer authentication and RBAC still apply. The local main administrator remains loopback-only.</div>`;
+    } else if (active === 'Security') {
+      content = `<h2>Security</h2><p>These controls are written to <code>security.properties</code>. Login rate limits apply immediately; session lifetime applies to newly issued sessions.</p>
+        <div class="settings-row"><div><b>Session lifetime</b><small>New administrator and developer sessions, in minutes (1–43,200).</small></div><input id="setting-session-ttl" class="setting-input" type="number" min="1" max="43200" value="${esc(security.sessionTtlMinutes ?? 180)}"></div>
+        <div class="settings-row"><div><b>Maximum login attempts</b><small>Allowed failed attempts in the configured time window (1–1,000).</small></div><input id="setting-login-attempts" class="setting-input" type="number" min="1" max="1000" value="${esc(security.loginMaxAttempts ?? 5)}"></div>
+        <div class="settings-row"><div><b>Login rate-limit window</b><small>Window size in seconds (1–86,400).</small></div><input id="setting-login-window" class="setting-input" type="number" min="1" max="86400" value="${esc(security.loginWindowSeconds ?? 300)}"></div>
+        <div class="notice-box warning">HTTPS certificate/key management, request-wide rate limits and CORS policy enforcement are not implemented as live controls in this source version. They are intentionally not shown as editable settings.</div>`;
+    } else if (active === 'Storage') {
+      content = `<h2>Storage & Logs</h2><p>Configure log retention on disk.</p>
+        <div class="settings-row"><div><b>Log retention</b><small>Retention period in days (1–3,650). The logger reads this when the service starts, so restart required.</small></div><input id="setting-log-retention" class="setting-input" type="number" min="1" max="3650" value="${esc(security.logRetentionDays ?? 30)}"></div>
+        <div class="notice-box info">Project backups and artifact version storage are managed by their own modules. This setting only changes the configured log retention period.</div>`;
+    } else if (active === 'Localization') {
+      content = `<h2>Localization</h2><p>Choose the language and navigation direction for this browser.</p>
+        <div class="settings-row"><div><b>Interface language</b><small>English or فارسی.</small></div><select id="settings-language"><option value="en" ${state.locale==='en'?'selected':''}>English</option><option value="fa" ${state.locale==='fa'?'selected':''}>فارسی</option></select></div>
+        <div class="settings-row"><div><b>Navigation direction</b><small>Automatically follows the language. The editor remains LTR.</small></div><span class="setting-readonly">${state.locale==='fa'?'RTL':'LTR'}</span></div>
+        ${btn('Save language','save-preferences','primary','check')}`;
+    } else {
+      content = `<h2>About Jali</h2><p>Jali is a self-hosted application development workbench.</p><div class="settings-about-grid"><div><small>APPLICATION</small><b>Jali Ecosystem</b></div><div><small>CONFIG STORAGE</small><b>Local files</b></div><div><small>SYSTEM DATABASE</small><b>SQL Server</b></div><div><small>PROJECT ENVIRONMENT</small><b>Stage / Production</b></div></div><button class="secondary" data-view="docs">Open developer handbook</button>`;
+    }
+    const error = state.settingsError ? `<div class="notice-box warning">${esc(state.settingsError)}</div>` : '';
+    const saveButton = ['Appearance','Localization','About'].includes(active) ? '' : `${btn('Save server settings','save-settings','primary','check')}<small class="settings-save-note">Saved to local Jali configuration files. Some settings require a restart.</small>`;
+    return `${pageHead('Jali Settings','Manage effective panel settings and personal workbench appearance.',`<button class="secondary" data-action="refresh-settings">${ico('refresh',14)} Reload</button>`)}
+      <div class="settings-layout"><aside class="settings-nav">${sections.map(name=>`<button class="${selected(name)}" data-action="setting-section" data-name="${esc(name)}">${esc(name)}</button>`).join('')}</aside><section class="settings-content">${error}${content}${saveButton}</section></div>`;
+  }
+
+  function categoryForArtifact(kind) {
+    if (kind === 'page') return 'Pages';
+    if (kind === 'component') return 'Components';
+    if (['table','procedure','view','function','database-script'].includes(kind)) return 'Database objects';
+    if (kind === 'ws.easy') return 'Easy Web Services';
+    if (kind === 'ws.java') return 'Java Modules';
+    if (['ws.package','shared.js','shared.css'].includes(kind)) return 'Libraries';
+    return 'Other';
+  }
+
+  function renderSearch() {
+    const query = state.workspaceSearch || '';
+    const categories = ['All','Pages','Components','Database objects','Easy Web Services','Java Modules','Libraries','Documentation'];
+    const results = (state.workspaceResults || []).filter(result => state.searchFilter === 'All' || result.category === state.searchFilter);
+    return `${pageHead('Search','Search page and component sources, SQL objects, Web Services, Java modules, packages and documentation.',`<button class="secondary" data-action="refresh-workspace-search">${ico('refresh',14)} Refresh index</button>`)}
+      <section class="workbench-panel workspace-search-panel"><div class="search-intro">${ico('search',28)}<h2>Find in workspace</h2><p>Search artifact names, committed source files, Stage database structures, commit messages, purposes and the Jali handbook.</p></div>
+      <label class="workspace-search-input">${ico('search',16)}<input id="workspace-search" value="${esc(query)}" placeholder="Search pages, components, SQL, Java, Web Services and docs…" autocomplete="off"><kbd>Enter</kbd></label>
+      <div class="search-categories">${categories.map(category=>`<button class="${state.searchFilter===category?'active':''}" data-action="search-filter" data-filter="${esc(category)}">${esc(category)}</button>`).join('')}</div>
+      <div id="workspace-search-summary" class="workspace-search-summary">${state.searchLoading?'<span class="search-loading">Searching current project…</span>':query?`${results.length} result(s)${state.searchTruncated?' · some source files were omitted from this search':''}`:'Enter at least two characters to search the selected project.'}<span class="flex-spacer"></span>${state.project?`<span>PROJECT <b>${esc(state.project)}</b></span>`:'<span>No project selected</span>'}</div>
+      <div id="workspace-search-results" class="workspace-search-results">${state.searchLoading&&!results.length?'<div class="docs-state-card"><div class="loading-spinner"></div><p>Searching project metadata and source files…</p></div>':results.map((result,index)=>`<button class="workspace-search-result" data-action="search-open-result" data-index="${index}"><span class="search-result-icon">${ico(result.icon||'file',16)}</span><span class="search-result-main"><b>${esc(result.title)}</b><small>${esc(result.detail||'')}</small>${result.snippet?`<p>${esc(result.snippet)}</p>`:''}</span><span class="search-result-type">${esc(result.category)}</span>${ico('chevron',13)}</button>`).join('') || (!state.searchLoading&&query?'<div class="docs-state-card">No matches were found in the accessible project workspace.</div>':'')}</div></section>`;
   }
 
   function renderUsers() {
@@ -869,34 +1920,58 @@
     return `${pageHead('Security','Security controls and policies for the Jali management plane.',chip('SECURITY ADMIN API PENDING','warning'))}<div class="settings-layout"><aside class="settings-nav">${['Authentication','Rate limits','IP allow list','Session policy','Audit log','TLS / HTTPS'].map((x,i)=>`<button class="${i===0?'active':''}">${x}</button>`).join('')}</aside><section class="settings-content"><h2>Authentication & Session Policy</h2><p>Review access policies. Controls that are not implemented yet remain clearly marked as planned.</p><div class="settings-row"><div><b>Developer session lifetime</b><small>Configured default: 3 hours</small></div><select disabled><option>3 hours</option></select></div><div class="settings-row"><div><b>Login rate limit</b><small>Prevent repeated credential guessing.</small></div>${chip('PLANNED','warning')}</div><div class="settings-row"><div><b>Allowed client IP ranges</b><small>Remote management access is not enabled in this build.</small></div>${chip('PLANNED','warning')}</div><div class="settings-row"><div><b>Audit trail</b><small>Review authentication and sensitive configuration events.</small></div><button class="secondary" disabled>Open audit log · API pending</button></div></section></div>`;
   }
 
+  async function uploadProjectFiles(files) {
+    if (!(currentFilePath()==='writable' || currentFilePath().startsWith('writable/'))) {
+      toast('Open writable/ before uploading files.','warning'); return;
+    }
+    try {
+      for (const file of files) {
+        const path = `${currentFilePath()}/${file.name}`;
+        const query = new URLSearchParams({path});
+        const response = await fetch(`/api/projects/${encodeURIComponent(state.project)}/files/upload?${query}`, {
+          method:'POST', credentials:'same-origin', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file
+        });
+        if (!response.ok) {
+          let payload = null; try { payload = await response.json(); } catch (_) { }
+          throw new Error(payload?.message || payload?.error || `Upload failed (${response.status})`);
+        }
+      }
+      toast(`${files.length} file${files.length===1?'':'s'} uploaded to writable/.`,'success');
+      await loadFileDirectory(); render();
+    } catch (error) {
+      toast(`Upload failed: ${error.message}`,'error');
+    } finally {
+      const input = $('#file-upload-input'); if (input) input.value='';
+    }
+  }
+
   function renderServers() {
-    return `${pageHead('Servers','Manage the Jali host and project runtime listeners.',`<button class="secondary" disabled title="Server registry API is not implemented yet">Add server · API pending</button>`)}<section class="workbench-panel table-panel"><div class="panel-title"><div><b>Registered servers</b><small>Local development environment</small></div>${chip('LOCAL HOST','info')}</div><table class="data-table"><thead><tr><th>SERVER</th><th>ADDRESS</th><th>ROLE</th><th>STATUS</th><th>HEALTH</th></tr></thead><tbody><tr><td><b>Jali Management</b></td><td class="mono">127.0.0.1:9090</td><td>Control plane</td><td>${chip('ONLINE','success')}</td><td>Healthy</td></tr><tr><td><b>${esc(state.project || 'Selected project')} Stage</b></td><td class="mono">127.0.0.1:9090/stage/${esc(state.project || '')}</td><td>Shared-listener Stage runtime</td><td>${chip('ROUTE ACTIVE','success')}</td><td>Active deployment verified on request</td></tr></tbody></table></section><div class="notice-box warning">Production project listeners, external HTTPS, process supervision and detailed server metrics are planned infrastructure work. This page is a UI scaffold only.</div>`;
-  }
-
-  function renderSettings() {
-    return `${pageHead('Jali Engine Settings','Configure the management panel and Jali Engine itself.',`<button class="secondary" disabled title="Controlled restart API is not implemented yet">Restart Jali · API pending</button>`)}<div class="settings-layout"><aside class="settings-nav">${['General','Appearance','Network & Ports','Configuration','Storage','Localization','About'].map((x,i)=>`<button class="${i===0?'active':''}" data-action="setting-section" data-name="${x}">${x}</button>`).join('')}</aside><section class="settings-content"><h2>General</h2><p>Panel runtime, default workspace behavior and local configuration.</p><div class="notice-box warning">Engine configuration read/write, port changes and controlled restart are not connected yet. Appearance and language preferences are active and saved in this browser.</div><div class="settings-row"><div><b>Management panel port</b><small>Restart required after changing the port.</small></div><input value="9090" class="setting-input mono" disabled></div><div class="settings-row"><div><b>Default project</b><small>Project selected when the workbench opens.</small></div><select disabled><option>${esc(state.project || 'No project selected')}</option></select></div><div class="settings-row"><div><b>Session lifetime</b><small>Developer token validity requested to be three hours.</small></div><select disabled><option>3 hours</option></select></div><h2 class="settings-section-heading">Appearance</h2><p>Choose a theme. The workbench layout remains the same in both modes.</p><div class="theme-options"><button class="theme-option ${state.theme==='dark'?'selected':''}" data-action="set-theme" data-theme="dark"><span class="theme-preview dark-preview"></span><b>Dark</b></button><button class="theme-option ${state.theme==='light'?'selected':''}" data-action="set-theme" data-theme="light"><span class="theme-preview light-preview"></span><b>Light</b></button></div><div class="settings-row"><div><b>Interface language</b><small>Persian translates user-facing labels while keeping layout and code direction unchanged.</small></div><select id="settings-language"><option value="en" ${state.locale==='en'?'selected':''}>English</option><option value="fa" ${state.locale==='fa'?'selected':''}>فارسی</option></select></div>${btn('Save preferences','save-preferences','primary','check')}</section></div>`;
-  }
-
-  function renderSearch() {
-    return `${pageHead('Search','Search files and artifacts in the selected project.',`<input class="compact-search" placeholder="Search across workspace...">`)}<section class="workbench-panel"><div class="search-intro">${ico('search',28)}<h2>Find in workspace</h2><p>Search pages, components, SQL objects, Web Services, Java modules and documentation.</p></div><div class="search-categories">${['Pages','Components','Database objects','Easy Web Services','Java Modules','Documentation'].map(x=>`<button>${x}</button>`).join('')}</div></section>`;
+    const project = state.projectInfo || projects.find(item => item.code === state.project) || {};
+    const prodPort = Number(project.prodPort ?? project.ProdPort ?? 0);
+    let prodContext = String(project.prodContext ?? project.ProdContext ?? '/').trim() || '/';
+    if (!prodContext.startsWith('/')) prodContext = `/${prodContext}`;
+    if (prodContext !== '/' && !prodContext.endsWith('/')) prodContext += '/';
+    const productionAddress = Number.isInteger(prodPort) && prodPort > 0
+      ? `http://${window.location.hostname}:${prodPort}${prodContext}` : 'Not configured';
+    const productionRow = state.project ? `<tr><td><b>${esc(state.project)} Production</b></td><td class="mono">${esc(productionAddress)}</td><td>Dedicated project HTTP listener</td><td>${prodPort>0?chip('AUTO-MANAGED','success'):chip('NOT CONFIGURED','warning')}</td><td>${prodPort>0?'Jali binds the configured Production port and retries if it is temporarily unavailable.':'Configure a Production port in Projects.'}</td></tr>` : '';
+    return `${pageHead('Servers','Management, Stage preview and dedicated Production application listeners.',`<button class="secondary" disabled title="Additional server registry is not implemented yet">Add server · planned</button>`)}<section class="workbench-panel table-panel"><div class="panel-title"><div><b>Runtime listeners</b><small>Project listeners are managed automatically by Jali.</small></div>${chip('LOCAL ENGINE','info')}</div><table class="data-table"><thead><tr><th>SERVER</th><th>ADDRESS</th><th>ROLE</th><th>STATUS</th><th>HEALTH</th></tr></thead><tbody><tr><td><b>Jali Management</b></td><td class="mono">127.0.0.1:9090</td><td>Control plane</td><td>${chip('ONLINE','success')}</td><td>Healthy</td></tr>${state.project?`<tr><td><b>${esc(state.project)} Stage</b></td><td class="mono">127.0.0.1:9090/stage/${esc(state.project)}</td><td>Shared-listener Stage preview</td><td>${chip('ROUTE ACTIVE','success')}</td><td>Serves committed ACTIVE versions automatically</td></tr>${productionRow}`:'<tr><td colspan="5">Select a project to see its Stage and Production listener settings.</td></tr>'}</tbody></table></section><div class="notice-box">Production binds to each project's configured Production port on <code>production.bindAddress</code> (default <code>0.0.0.0</code>). It serves only explicitly promoted versions. Listener start/stop and bind failures are recorded in the Jali startup log. This batch provides HTTP; HTTPS for project listeners remains a separate TLS configuration task.</div>`;
   }
 
   function renderView() {
     state.showDeps = !!state.showDeps;
     switch(state.view){
-      case 'dashboard':return renderDashboard(); case 'projects':return renderProjects(); case 'templates':return renderTemplates(); case 'database':return renderDatabase(); case 'ui':return renderUiBuilder(); case 'services':return renderServices(); case 'vc':return renderVc(); case 'deploy':return renderDeploy(); case 'files':return renderFiles(); case 'docs':return renderDocs(); case 'users':return renderUsers(); case 'security':return renderSecurity(); case 'servers':return renderServers(); case 'settings':return renderSettings(); case 'search':return renderSearch();
+      case 'dashboard':return renderDashboard(); case 'projects':return renderProjects(); case 'templates':return renderTemplates(); case 'database':return renderDatabase(); case 'ui':return renderUiBuilder(); case 'services':return renderServices(); case 'libraries':return renderSharedLibraries(); case 'vc':return renderVc(); case 'deploy':return renderDeploy(); case 'files':return renderFiles(); case 'docs':return renderDocs(); case 'users':return renderUsers(); case 'security':return renderSecurity(); case 'servers':return renderServers(); case 'logs':return renderServerLogs(); case 'settings':return renderSettings(); case 'search':return renderSearch();
       default:return renderDashboard();
     }
   }
 
   function renderShell() {
-    $('#app').innerHTML = `<div class="workbench">${renderTopbar()}<div class="workbench-body">${renderNav()}<main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active">${ico('logo',13)} ${state.view==='ui'?esc(state.editorTab):state.view==='services'?(state.serviceTab==='easy'?'GetCustomerSummary.json':'CustomerSummary.java'):state.view==='database'?'Database':state.view==='files'?'JALITEST':state.view==='docs'?'Documentation':state.view[0].toUpperCase()+state.view.slice(1)} <button>×</button></div><span class="flex-spacer"></span><button class="icon-btn tiny">${ico('more',13)}</button></div><div class="workspace-view" id="workspace-view">${renderView()}</div></main></div>${renderStatus()}</div>`;
+    $('#app').innerHTML = `<div class="workbench" data-navbar-side="${esc(state.navbarSide)}">${renderTopbar()}<div class="workbench-body">${renderNav()}<main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active">${ico('logo',13)} ${state.view==='ui'?esc(state.editorTab):state.view==='services'?(state.serviceTab==='easy'?'GetCustomerSummary.json':'CustomerSummary.java'):state.view==='libraries'?(state.libraryTab==='java'?'Java Packages':state.libraryTab==='js'?'JavaScript Lib':'CSS Lib'):state.view==='database'?'Database':state.view==='files'?(state.project ? state.project+' · Files' : 'File Explorer'):state.view==='docs'?'Documentation':state.view[0].toUpperCase()+state.view.slice(1)} <button>×</button></div><span class="flex-spacer"></span><button class="icon-btn tiny">${ico('more',13)}</button></div><div class="workspace-view" id="workspace-view">${renderView()}</div></main></div>${renderStatus()}</div>`;
     bindEditor();
   }
 
   function render() {
-    document.documentElement.dataset.theme=state.theme;
-    document.documentElement.lang=state.locale;
+    applyAppearance();
     if(state.view==='login') { $('#app').innerHTML=renderLogin(); return; }
     if(state.view==='installation') { $('#app').innerHTML=renderInstall(); return; }
     renderShell();
@@ -933,12 +2008,337 @@
     }
     let context = String(project.prodContext ?? project.ProdContext ?? '/').trim() || '/';
     if (!context.startsWith('/')) context = `/${context}`;
-    const url = `${window.location.protocol}//${window.location.hostname}:${port}${context}`;
+    if (context !== '/' && !context.endsWith('/')) context += '/';
+    const url = `http://${window.location.hostname}:${port}${context}`;
     openExternalTarget(url, 'Production');
-    toast('Production runtime listener is a separate pending milestone; the configured address has been opened.', 'warning');
+    toast(`Opening ${state.project} Production on port ${port}.`, 'success');
+  }
+
+  async function loadSettings() {
+    state.settingsError = '';
+    try {
+      const config = await jaliApi('/api/settings', { headers: { Accept: 'application/json' } });
+      state.settingsConfig = { panel: config?.panel || {}, security: config?.security || {}, effects: config?.effects || {} };
+      return state.settingsConfig;
+    } catch (error) {
+      state.settingsError = error?.message || 'Could not load Jali settings.';
+      throw error;
+    }
+  }
+
+  function updateAppearancePreference(name, value, persist = true) {
+    if (name === 'theme') state.theme = value === 'light' ? 'light' : 'dark';
+    if (name === 'accent') state.accent = ['blue','orange','purple','green','cyan'].includes(value) ? value : 'blue';
+    if (name === 'fontScale') state.fontScale = Math.min(1.25, Math.max(0.85, Number(value) || 1));
+    if (name === 'navbarSide') state.navbarSide = value === 'right' ? 'right' : 'left';
+    if (name === 'locale') state.locale = value === 'fa' ? 'fa' : 'en';
+    if (persist) {
+      localStorage.setItem('jali-theme', state.theme);
+      localStorage.setItem('jali-accent', state.accent);
+      localStorage.setItem('jali-font-scale', String(state.fontScale));
+      localStorage.setItem('jali-navbar-side', state.navbarSide);
+      localStorage.setItem('jali-locale', state.locale);
+    }
+    applyAppearance();
+  }
+
+  async function saveServerSettings() {
+    const panel = {};
+    const security = {};
+    const readNumber = id => {
+      const input = $(id);
+      if (!input) return undefined;
+      const value = Number(input.value);
+      if (!Number.isInteger(value)) throw new Error(`${input.previousElementSibling?.textContent || id} must be a whole number.`);
+      return value;
+    };
+    const readText = id => $(id)?.value?.trim();
+    try {
+      const port = readNumber('#setting-panel-port');
+      if (port !== undefined) panel.port = port;
+      const productionBindAddress = readText('#setting-production-bind');
+      if (productionBindAddress !== undefined) panel.productionBindAddress = productionBindAddress;
+      const ipMode = readText('#setting-ip-mode');
+      if (ipMode !== undefined) security.ipMode = ipMode;
+      const sessionTtlMinutes = readNumber('#setting-session-ttl');
+      if (sessionTtlMinutes !== undefined) security.sessionTtlMinutes = sessionTtlMinutes;
+      const loginMaxAttempts = readNumber('#setting-login-attempts');
+      if (loginMaxAttempts !== undefined) security.loginMaxAttempts = loginMaxAttempts;
+      const loginWindowSeconds = readNumber('#setting-login-window');
+      if (loginWindowSeconds !== undefined) security.loginWindowSeconds = loginWindowSeconds;
+      const logRetentionDays = readNumber('#setting-log-retention');
+      if (logRetentionDays !== undefined) security.logRetentionDays = logRetentionDays;
+      if (!Object.keys(panel).length && !Object.keys(security).length) {
+        toast('There are no server settings to save in this section.','info');
+        return;
+      }
+      const result = await jaliApi('/api/settings', { method:'PUT', body:JSON.stringify({panel,security}) });
+      await loadSettings();
+      state.settingsError = '';
+      render();
+      toast(result?.restartRequired
+        ? 'Settings saved to local configuration. Restart Jali to apply the listener/logging changes.'
+        : 'Settings saved. Login policy changes apply immediately; session lifetime applies to new sessions.','success');
+    } catch (error) {
+      state.settingsError = error?.message || 'Could not save settings.';
+      toast(state.settingsError,'error');
+      render();
+    }
+  }
+
+  async function refreshDocumentation() {
+    state.docsLoading = true;
+    state.projectDocsError = '';
+    if (state.view === 'docs') render();
+    const results = await Promise.allSettled([
+      loadEcosystemGuide(true),
+      state.project ? loadProjectDocumentation(true) : Promise.resolve(null)
+    ]);
+    state.docsLoading = false;
+    const failures = results.filter(result => result.status === 'rejected');
+    if (failures.length) {
+      state.projectDocsError = failures.map(result => result.reason?.message || 'Documentation source unavailable').join(' · ');
+    }
+    if (state.view === 'docs') render();
+    return results;
+  }
+
+  function addWorkspaceSearchResult(list, result) {
+    const key = `${result.category}|${result.title}|${result.detail||''}`.toLowerCase();
+    if (!list.some(item => `${item.category}|${item.title}|${item.detail||''}`.toLowerCase() === key)) list.push(result);
+  }
+
+  async function scanArtifactForSearch(artifact, query) {
+    const project = state.project;
+    const version = artifact.activeVersion;
+    if (!version) return [];
+    const cachePrefix = `${project}|${artifact.kind}|${artifact.name}|${version}|`;
+    const base = `/api/projects/${encodeURIComponent(project)}/vc/artifacts/${encodeURIComponent(artifact.kind)}/${encodeURIComponent(artifact.name)}/versions/${encodeURIComponent(version)}`;
+    let paths;
+    try {
+      const listing = await jaliApi(`${base}/files`);
+      paths = Array.isArray(listing?.files) ? listing.files : [];
+    } catch (_) { return []; }
+    const textPaths = paths.filter(path => /\.(html?|css|js|mjs|json|java|sql|xml|md|txt|properties|yml|yaml)$/i.test(path));
+    const matches = [];
+    for (const path of textPaths) {
+      const cacheKey = cachePrefix + path;
+      let content = state.searchSourceCache[cacheKey];
+      if (content == null) {
+        try {
+          const response = await fetch(`${base}/file?path=${encodeURIComponent(path)}`, { credentials:'same-origin', headers:{Accept:'text/plain'} });
+          if (!response.ok) continue;
+          content = await response.text();
+          if (content.length > 750000) { content = content.slice(0,750000); state.searchTruncated = true; }
+          state.searchSourceCache[cacheKey] = content;
+        } catch (_) { continue; }
+      }
+      const index = content.toLowerCase().indexOf(query);
+      if (index >= 0) {
+        const start = Math.max(0, index - 90);
+        const end = Math.min(content.length, index + query.length + 140);
+        matches.push({ category:categoryForArtifact(artifact.kind), title:artifact.name, detail:`${artifact.kind} · ${path} · ${version}`, snippet:content.slice(start,end).replace(/\s+/g,' '), icon:artifact.kind==='page'||artifact.kind==='component'?'code':'file', action:'artifact', kind:artifact.kind, name:artifact.name, path });
+        break;
+      }
+    }
+    return matches;
+  }
+
+  async function runWorkspaceSearch(query = state.workspaceSearch) {
+    const value = String(query || '').trim().toLowerCase();
+    state.workspaceSearch = String(query || '');
+    state.workspaceResults = [];
+    state.searchTruncated = false;
+    if (value.length < 2) { state.workspaceSearchRunId++; state.searchLoading = false; state.workspaceResults = []; updateWorkspaceSearchPanel(); if (state.view==='search') render(); return []; }
+    if (!state.project) { state.workspaceSearchRunId++; state.searchLoading = false; state.workspaceResults = []; updateWorkspaceSearchPanel(); if (state.view==='search') render(); return []; }
+    const project = state.project;
+    const runId = ++state.workspaceSearchRunId;
+    state.searchLoading = true;
+    updateWorkspaceSearchPanel();
+    const results = [];
+    try {
+      const [artifactResult, databaseResult, guideResult] = await Promise.allSettled([
+        fetchAllArtifactIndex(project),
+        fetchProjectDatabaseDocumentation(project, 'STAGE'),
+        loadEcosystemGuide()
+      ]);
+      if (artifactResult.status === 'rejected') throw artifactResult.reason;
+      if (state.project !== project || runId !== state.workspaceSearchRunId) return [];
+      const allArtifacts = artifactResult.value;
+      const schemaRows = databaseResult.status === 'fulfilled' ? (databaseResult.value.schemas || []) : [];
+      if (guideResult.status === 'rejected') console.warn('Jali handbook was not available to workspace search:', guideResult.reason);
+      const artifactScans = await mapWithLimit(allArtifacts, 5, async artifact => {
+        const local = [];
+        if (`${artifact.kind} ${artifact.name}`.toLowerCase().includes(value)) {
+          local.push({ category:categoryForArtifact(artifact.kind), title:artifact.name, detail:`${artifact.kind} · ACTIVE ${artifact.activeVersion || 'not committed'}`, icon:artifact.kind==='page'||artifact.kind==='component'?'code':'file', action:'artifact', kind:artifact.kind, name:artifact.name });
+        }
+        try {
+          const history = await fetchVersionDocumentation(artifact, project);
+          for (const version of history) {
+            const message = readField(version,'message','Message') || '';
+            const purpose = readField(version,'purpose','Purpose') || '';
+            const author = readField(version,'authorName','AuthorName') || '';
+            if (`${message} ${purpose} ${author}`.toLowerCase().includes(value)) {
+              local.push({ category:'Documentation', title:`${artifact.name} · ${readField(version,'version','Version')||''}`, detail:`${artifact.kind} · ${message}`, snippet:purpose, icon:'docs', action:'docs-project', kind:artifact.kind, name:artifact.name });
+              break;
+            }
+          }
+        } catch (_) { /* no metadata permission for this artifact type */ }
+        local.push(...await scanArtifactForSearch(artifact,value));
+        return local;
+      });
+      artifactScans.forEach(group => (group || []).forEach(item => addWorkspaceSearchResult(results,item)));
+      const searchableDbObjects = (schemaRows || []).flatMap(schema => (schema.items || []).map(item => ({
+        schema: schema.name, kind: item[0] || normalizeDbObjectKind(item[2]), name: item[1]
+      }))).filter(object => object.name && object.kind !== 'other');
+      const detailedDbObjects = await mapWithLimit(searchableDbObjects, 8, object => fetchDatabaseObjectDocumentation(object, project, 'STAGE'));
+      detailedDbObjects.filter(object => object && !object.__error).forEach(object => {
+        const content = `${object.schema}.${object.name} ${object.kind} ${object.definition||''} ${(object.columns||[]).map(column=>`${readField(column,'ColumnName')} ${readField(column,'DataType')} ${readField(column,'DefaultDefinition')||''}`).join(' ')}`;
+        if (content.toLowerCase().includes(value)) {
+          addWorkspaceSearchResult(results,{category:'Database objects',title:`${object.schema}.${object.name}`,detail:`${object.kind} · Stage database`,snippet:(object.columns||[]).map(column=>readField(column,'ColumnName')).join(', ') || String(object.definition||'').slice(0,200),icon:'database',action:'database',kind:object.kind,name:object.name,schema:object.schema});
+        }
+      });
+      (state.ecosystemMarkdown || '').split('\n').forEach((line,index) => {
+        if (line.toLowerCase().includes(value)) addWorkspaceSearchResult(results,{category:'Documentation',title:line.replace(/^#+\s*/,'').slice(0,120)||`Handbook line ${index+1}`,detail:`Jali Ecosystem handbook · line ${index+1}`,snippet:line.slice(0,220),icon:'docs',action:'docs-ecosystem'});
+      });
+      if (state.projectDocs?.project === project) {
+        state.projectDocs.objects.forEach(object => {
+          const content = `${object.schema}.${object.name} ${object.definition||''} ${(object.columns||[]).map(c=>`${readField(c,'ColumnName')} ${readField(c,'DataType')}`).join(' ')}`;
+          if (content.toLowerCase().includes(value)) addWorkspaceSearchResult(results,{category:'Database objects',title:`${object.schema}.${object.name}`,detail:`${object.kind} · Stage database`,icon:'database',action:'database',kind:object.kind,name:object.name,schema:object.schema});
+        });
+      }
+      if (runId !== state.workspaceSearchRunId || state.project !== project) return [];
+      state.searchTruncated = state.searchTruncated || results.length > 150;
+      state.workspaceResults = results.slice(0, 150);
+    } catch (error) {
+      if (runId === state.workspaceSearchRunId) toast(`Workspace search failed: ${error.message}`,'error');
+    } finally {
+      if (runId === state.workspaceSearchRunId) {
+        state.searchLoading = false;
+        updateWorkspaceSearchPanel();
+      }
+    }
+    return state.workspaceResults;
+  }
+
+  function commandChoices(query) {
+    const q = String(query || '').trim().toLowerCase();
+    const views = nav.flatMap(group => group.items.map(([id,label]) => ({label,detail:`Open ${label}`,command:`view:${id}`}))).filter(item=>canOpenView(item.command.slice(5)));
+    const fixed = [
+      ...(q.length >= 2 && state.project ? [{label:`Find "${String(query).trim()}" in workspace`,detail:'Search names, source files, commits, purposes, Stage database structures and documentation',command:`search:${String(query).trim()}`} ] : []),
+      {label:'Search workspace',detail:'Search files, SQL objects, Web Services and documentation',command:'view:search'},
+      {label:'Open Stage',detail:'Open the selected project Stage context',command:'open-stage'},
+      {label:'Open Production',detail:'Open the selected project Production context',command:'open-prod'},
+      {label:'Run current SQL query',detail:'Execute the active Stage SQL query',command:'run-query'},
+      {label:'Toggle light / dark mode',detail:'Change workbench color mode',command:'toggle-theme'},
+      {label:'Open Jali Ecosystem handbook',detail:'Read platform APIs and workflows',command:'docs-ecosystem'},
+      {label:'Open Project Documentation',detail:'Read this project schema and commit history',command:'docs-project'},
+      {label:'Refresh workspace',detail:'Reload project artifacts and database metadata',command:'refresh-workspace'}
+    ];
+    return [...views,...fixed].filter(item=>!q || `${item.label} ${item.detail} ${item.command}`.toLowerCase().includes(q)).slice(0,10);
+  }
+
+  function updateCommandResults(query) {
+    const box = $('#command-results');
+    if (!box) return;
+    const choices = commandChoices(query);
+    const normalized = String(query || '').trim().toLowerCase();
+    const searchMatches = normalized.length >= 2 && state.workspaceSearch.trim().toLowerCase() === normalized
+      ? state.workspaceResults.slice(0, 6) : [];
+    const commandHtml = choices.map((item,index)=>`<button class="command-result ${index===0?'selected':''}" data-action="execute-command" data-command="${esc(item.command)}"><b>${esc(item.label)}</b><small>${esc(item.detail)}</small></button>`).join('');
+    const searchHtml = searchMatches.length
+      ? `<div class="command-results-caption">WORKSPACE MATCHES</div>${searchMatches.map((item,index)=>`<button class="command-result command-workspace-result" data-action="command-search-open-result" data-index="${index}"><b>${esc(item.title)}</b><small>${esc(item.category)} · ${esc(item.detail||'')}</small></button>`).join('')}`
+      : '';
+    box.innerHTML = `${commandHtml ? `<div class="command-results-caption">COMMANDS & ACTIONS</div>${commandHtml}` : ''}${searchHtml}` || '<div class="command-empty">No matching command or workspace result.</div>';
+    box.classList.remove('hidden');
+  }
+
+  function hideCommandResults() { $('#command-results')?.classList.add('hidden'); }
+
+  function showWorkbenchMenu(menu) {
+    const menuMap = {
+      file: { title:'File', items:[['Projects','Open project list','view:projects'],['Refresh workspace','Reload current project information','refresh-workspace'],['File Explorer','Browse project writable files','view:files'],['Jali Settings','Open panel and appearance settings','view:settings']] },
+      edit: { title:'Edit', items:[['Find in workspace','Search source and documentation','view:search'],['Format SQL','Format the current SQL editor','format-sql'],['Undo','Undo the current query/editor change','undo'],['Redo','Redo the current query/editor change','redo']] },
+      view: { title:'View', items:[['Toggle dark / light','Switch the color mode','toggle-theme'],['Dashboard','Open the dashboard','view:dashboard'],['Documentation','Open the developer handbook','docs-ecosystem'],['Move navigation to right','Toggle navigation side','toggle-navbar']] },
+      go: { title:'Go', items:nav.flatMap(group=>group.items.map(([id,label])=>[id,label])).filter(([id])=>canOpenView(id)).map(([id,label])=>[label,`Open ${label}`,`view:${id}`]) },
+      run: { title:'Run', items:[['Open Stage','Launch the selected project Stage','open-stage'],['Open Production','Launch the selected project Production','open-prod'],['Run SQL query','Execute the active Stage SQL query','run-query'],['Test Web Service','Open the active service test panel','test-service']] },
+      help: { title:'Help', items:[['Jali Ecosystem handbook','How the engine and helper APIs work','docs-ecosystem'],['Project Documentation','Database structure, purposes and commits','docs-project'],['Keyboard shortcuts','Show available shortcuts','shortcuts']] }
+    };
+    const config = menuMap[menu] || menuMap.help;
+    const body = `<div class="menu-command-list">${config.items.filter(item=>item[2]!=='view:settings'||state.userInfo?.administrator).map(([label,detail,command])=>`<button data-action="execute-command" data-command="${esc(command)}"><b>${esc(label)}</b><small>${esc(detail)}</small></button>`).join('')}</div>`;
+    openModal(`${config.title} menu`,body,btn('Close','close-modal','secondary'));
+  }
+
+  async function executeWorkbenchCommand(command) {
+    const value = String(command || '');
+    if (value.startsWith('view:')) { closeModal(true); await setView(value.slice(5)); return; }
+    switch(value) {
+      case 'open-stage': closeModal(true); openStageInNewTab(); return;
+      case 'open-prod': closeModal(true); openProductionInNewTab(); return;
+      case 'run-query':
+        closeModal(true);
+        if (state.view !== 'database') await setView('database');
+        state.dbEnv='STAGE'; state.dbEnvironment='STAGE';
+        if (state.project) await refreshDatabaseMetadata();
+        state.dbObjectTab = 'query'; render();
+        if ($('#code-input')) await runDatabaseQuery(); else toast('Open a Stage query tab and enter SQL before running.','info');
+        return;
+      case 'test-service': closeModal(true); if (state.view !== 'services') await setView('services'); openServiceTestDialog(); return;
+      case 'toggle-theme': closeModal(true); applyTheme(state.theme==='dark'?'light':'dark'); return;
+      case 'toggle-navbar': closeModal(true); updateAppearancePreference('navbarSide',state.navbarSide==='left'?'right':'left'); render(); return;
+      case 'refresh-workspace': closeModal(true); await refreshWorkspace(); render(); toast('Workspace refreshed.','success'); return;
+      case 'format-sql': closeModal(true); if ($('#code-input')) { const input=$('#code-input'); input.value=formatSqlText(input.value); input.dispatchEvent(new Event('input',{bubbles:true})); } else toast('Open the SQL editor before formatting a query.','info'); return;
+      case 'undo': closeModal(true); if (state.view==='database' && state.dbObjectTab==='query') restoreQueryHistory('undo'); else document.execCommand('undo'); return;
+      case 'redo': closeModal(true); if (state.view==='database' && state.dbObjectTab==='query') restoreQueryHistory('redo'); else document.execCommand('redo'); return;
+      case 'docs-ecosystem': closeModal(true); state.docsMode='ecosystem'; await setView('docs'); return;
+      case 'docs-project': closeModal(true); state.docsMode='project'; await setView('docs'); return;
+      case 'shortcuts': openModal('Workbench keyboard shortcuts',`<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>P</kbd><span>Open command center</span></div><div><kbd>Ctrl</kbd> + <kbd>Space</kbd><span>Open code / SQL suggestions when supported</span></div><div><kbd>Enter</kbd><span>Run a workspace search or select a command</span></div><div><kbd>Esc</kbd><span>Close the current dialog or command list</span></div></div>`,btn('Close','close-modal','secondary')); return;
+      default:
+        if (value.startsWith('search:')) { closeModal(true); state.workspaceSearch=value.slice(7); await setView('search'); return; }
+        toast('Command is not available in the current workspace.','warning');
+    }
+  }
+
+  async function openWorkspaceSearchResult(result) {
+    if (!result) return;
+    if (result.action === 'database') {
+      state.dbEnv='STAGE'; state.dbEnvironment='STAGE';
+      await setView('database');
+      await openDatabaseObject(result.kind || 'table',result.name,result.schema || 'dbo');
+      return;
+    }
+    if (result.action === 'artifact') {
+      const kind = result.kind;
+      if (kind === 'page' || kind === 'component') {
+        await openArtifactInBuilder(kind,result.name);
+        if (result.path && state.activeFilePaths.includes(result.path)) { state.activeFilePath=result.path; render(); }
+        return;
+      }
+      if (kind === 'ws.easy' || kind === 'ws.java') {
+        await openServiceInEditor(kind,result.name);
+        if (result.path && state.activeFilePaths.includes(result.path)) { state.activeFilePath=result.path; render(); }
+        return;
+      }
+      if (['ws.package','shared.js','shared.css'].includes(kind)) {
+        await openSharedArtifact(kind,result.name);
+        if (result.path && state.activeFilePaths.includes(result.path)) { state.activeFilePath=result.path; render(); }
+        return;
+      }
+      if (['table','procedure','view','function','database-script'].includes(kind)) {
+        state.view = 'vc';
+        await setView('vc');
+        await selectVcArtifact(kind,result.name);
+        return;
+      }
+    }
+    if (result.action === 'docs-project' || result.action === 'docs-ecosystem') {
+      state.docsMode = result.action === 'docs-project' ? 'project' : 'ecosystem';
+      return setView('docs');
+    }
   }
 
   async function setView(view) {
+    if(view!=='logs') stopServerLogsPolling();
     if (!view || !canOpenView(view)) {
       toast('Your current project role does not grant access to this module.','warning');
       return;
@@ -951,11 +2351,37 @@
     try {
       if (view === 'users') {
         await loadAdminAccess();
+      } else if (view === 'logs') {
+        await loadServerLogs(false);
+        startServerLogsPolling();
+      } else if (view === 'docs') {
+        state.docsLoading = true;
+        render();
+        const outcomes = await Promise.allSettled([
+          loadEcosystemGuide(),
+          state.project ? loadProjectDocumentation() : Promise.resolve(null)
+        ]);
+        state.docsLoading = false;
+        const failure = outcomes.find(item => item.status === 'rejected');
+        if (failure) state.projectDocsError = failure.reason?.message || 'Documentation source unavailable.';
+        render();
+      } else if (view === 'settings') {
+        try { await loadSettings(); } catch (_) { }
+        render();
+      } else if (view === 'search') {
+        await loadEcosystemGuide().catch(error => console.warn('Jali handbook unavailable to search:', error));
+        if (state.workspaceSearch.trim().length >= 2) await runWorkspaceSearch(state.workspaceSearch);
+        else render();
       } else if (view === 'database') {
         if (state.project) await refreshDatabaseMetadata();
         render();
       } else if (view === 'deploy') {
         if (state.project) await refreshDeployments();
+        render();
+      } else if (view === 'files') {
+        state.filePath = [];
+        state.selectedFile = null;
+        if (state.project) await loadFileDirectory();
         render();
       } else if (view === 'ui') {
         const page = state.activeArtifact?.kind === state.builderKind
@@ -965,16 +2391,29 @@
           await openArtifactInBuilder(page.kind, page.name);
         }
       } else if (view === 'services') {
+        await refreshServiceMetadata();
+        await refreshArtifacts();
         const kind = state.serviceTab === 'easy' ? 'ws.easy' : 'ws.java';
-        const service = artifacts.find(a => a.kind === kind && a.activeVersion) || null;
-        if (service && (state.activeArtifact?.kind !== kind || state.activeArtifact?.name !== service.name)) {
+        const current = state.activeArtifact?.kind === kind ? state.activeArtifact : null;
+        const service = current || artifacts.find(a => a.kind === kind && a.activeVersion) || artifacts.find(a => a.kind === kind) || null;
+        if (service && (state.activeArtifact?.kind !== kind || state.activeArtifact?.name !== service.name || !state.sourceLoaded)) {
           await openServiceInEditor(kind, service.name);
-        }
+        } else render();
+      } else if (view === 'libraries') {
+        await refreshArtifacts();
+        const kinds = state.libraryTab === 'java' ? ['ws.package'] : state.libraryTab === 'js' ? ['shared.js'] : ['shared.css'];
+        const item = artifacts.find(a => kinds.includes(a.kind) && a.activeVersion)
+          || artifacts.find(a => kinds.includes(a.kind)) || null;
+        if (item && (state.activeArtifact?.kind !== item.kind || state.activeArtifact?.name !== item.name || !state.sourceLoaded)) {
+          await openSharedArtifact(item.kind, item.name);
+        } else render();
       } else if (view === 'vc') {
         const item = artifacts.find(a => a.kind === state.activeArtifact?.kind && a.name === state.activeArtifact?.name)
           || artifacts.find(a => a.kind === 'page')
-          || artifacts.find(a => a.kind === 'component');
-        if (item && (!state.vcVersions.length || state.vcArtifact !== item.name)) {
+          || artifacts.find(a => a.kind === 'component')
+          || artifacts.find(a => ['ws.easy','ws.java','ws.package'].includes(a.kind))
+          || artifacts[0];
+        if (item && (!state.vcVersions.length || state.activeArtifact?.kind !== item.kind || state.vcArtifact !== item.name)) {
           await selectVcArtifact(item.kind, item.name);
         }
       }
@@ -1149,7 +2588,7 @@
     const box=$('#suggestion-list'); if(!box)return;
     const mode=activeSqlEditorMode();
     const {before,token}=sqlTokenBeforeCursor(input);
-    const local=mode?sqlSuggestionCatalog():['JaliUtils.','JaliUtils.navigate()','context.database()','context.project()','fetch()','async function','const result ='].map(label=>({label,detail:'Completion',kind:'completion',insertText:label}));
+    const local=mode?sqlSuggestionCatalog():['JaliUtils.webServices','JaliUtils.callService()','JaliUtils.dataStore.createTable()','JaliUtils.dataStore.insert()','JaliUtils.dataStore.select()','JaliUtils.dataStore.update()','JaliUtils.dataStore.delete()','JaliUtils.uploadFile()','JaliUtils.downloadFile()','JaliUtils.getFileUrl()','JaliUtils.retrieveFileByAddress()','JaliUtils.getInfoFromApi()','fetch()','async function','const result ='].map(label=>({label,detail:'JaliUtils / JavaScript helper',kind:'completion',insertText:label}));
     const prefix=token.toLowerCase();
     const filterItems=items=>items.filter(item=>force||!token||item.label.toLowerCase().includes(prefix)||item.label.toLowerCase().startsWith(prefix)).slice(0,20);
     renderSuggestionItems(box,filterItems(local),mode);
@@ -1187,27 +2626,88 @@
   function hideSuggestions(){const b=$('#suggestion-list'); if(b)b.classList.add('hidden');}
   function insertSuggestion(value){const input=$('#code-input');if(!input)return;const pos=input.selectionStart;const before=input.value.slice(0,pos);const m=before.match(/[\w.$#@\[\]]+$/);const start=m?pos-m[0].length:pos;input.setRangeText(value,start,pos,'end');input.focus();input.dispatchEvent(new Event('input',{bubbles:true}));hideSuggestions();}
 
-  document.addEventListener('dblclick',e=>{
-    const item=e.target.closest('.file-item'); if(!item)return;
-    openFileItem(item);
+  document.addEventListener('dblclick', e => {
+    const item = e.target.closest('.file-item');
+    if (!item || !$('#app')?.contains(item)) return;
+    const entry = state.fileEntries.find(value => value.path === item.dataset.path);
+    if (entry) openFileItem(entry);
   });
   document.addEventListener('input',e=>{
     if(e.target.id==='dep-search'){state.depSearch=e.target.value;const box=$('#dep-results');if(box)box.innerHTML=`<small class="list-caption">AVAILABLE ARTIFACTS</small>${renderDepResults()}`;}
     if(e.target.id==='object-filter'){const q=e.target.value.toLowerCase();$$('.object-entry').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(q));}
     if(e.target.id==='file-search'){const q=e.target.value.toLowerCase();$$('.file-item').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(q));}
-    if(e.target.id==='command-search'&&e.target.value.length>1){const q=e.target.value.toLowerCase();const found=nav.flatMap(g=>g.items).find(([id,label])=>id.includes(q)||label.toLowerCase().includes(q));if(found){/* visible command hint only */}}
+    if(e.target.id==='command-search'){
+      const query=e.target.value;
+      updateCommandResults(query);
+      clearTimeout(state.commandSearchTimer);
+      if(query.trim().length>=2 && state.project){
+        state.commandSearchTimer=setTimeout(async()=>{
+          const current=$('#command-search')?.value.trim().toLowerCase();
+          if(current!==query.trim().toLowerCase()) return;
+          await runWorkspaceSearch(query);
+          if($('#command-search')?.value.trim().toLowerCase()===query.trim().toLowerCase()) updateCommandResults(query);
+        },350);
+      } else {
+        state.workspaceSearchRunId++; state.searchLoading=false; state.workspaceResults=[]; state.workspaceSearch='';
+      }
+    }
+    if(e.target.id==='docs-search'){
+      state.docsSearch=e.target.value;
+      updateDocsSearchPanel();
+    }
+    if(e.target.id==='workspace-search'){
+      state.workspaceSearch=e.target.value;
+      clearTimeout(state.workspaceSearchTimer);
+      if(state.workspaceSearch.trim().length>=2) state.workspaceSearchTimer=setTimeout(()=>runWorkspaceSearch(state.workspaceSearch),300);
+      else { state.workspaceSearchRunId++; state.searchLoading=false; state.workspaceResults=[]; updateWorkspaceSearchPanel(); }
+    }
+    if(e.target.id==='server-log-search'){state.serverLogSearch=e.target.value;const feed=$('#server-log-feed');if(feed){const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;const previousScroll=feed.scrollTop;feed.innerHTML=renderServerLogEntries();feed.scrollTop=nearBottom?feed.scrollHeight:previousScroll;}}
+    const templateFields={
+      'template-project-code':'templateProjectCode','template-project-name':'templateProjectName',
+      'template-prod-port':'templateProdPort','template-stage-port':'templateStagePort',
+      'template-prod-context':'templateProdContext','template-stage-context':'templateStageContext',
+      'template-root-page':'templateRootPage'
+    };
+    if(templateFields[e.target.id])state[templateFields[e.target.id]]=e.target.value;
+    if(e.target.id==='setting-font-scale'){
+      updateAppearancePreference('fontScale',e.target.value,false);
+      const output=$('#font-scale-value'); if(output) output.value=`${Math.round(state.fontScale*100)}%`;
+    }
   });
-  document.addEventListener('change',e=>{
+  document.addEventListener('change',async e=>{
+    if(e.target.id==='shared-import-library') await refreshSharedImportVersions();
+    if(e.target.id==='shared-import-version') await refreshSharedImportFiles();
     if(e.target.id==='project-select'){/* live capture handler updates project context and reloads its data */}
-    if(e.target.id==='settings-language'){state.locale=e.target.value;localStorage.setItem('jali-locale',state.locale);render();}
-    if(e.target.name==='template-export-mode'){state.templateMode=e.target.value==='development'?'development':'template';render();}
+    if(e.target.id==='settings-language'){updateAppearancePreference('locale',e.target.value);state.ecosystemMarkdown='';state.projectDocs=null;render();}
+    if(e.target.id==='setting-navbar-side'){updateAppearancePreference('navbarSide',e.target.value);render();}
+    if(e.target.name==='template-export-mode'){state.templateMode=e.target.value==='STAGE'?'STAGE':'PRODUCTION';render();}
+    if(e.target.id==='template-file-input'){state.templateFile=e.target.files?.[0]||null;render();}
+    if(e.target.id==='server-log-severity'){state.serverLogSeverity=e.target.value;const feed=$('#server-log-feed');if(feed){const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;const previousScroll=feed.scrollTop;feed.innerHTML=renderServerLogEntries();feed.scrollTop=nearBottom?feed.scrollHeight:previousScroll;}}
+    if(e.target.id==='file-upload-input' && e.target.files?.length) await uploadProjectFiles([...e.target.files]);
   });
-  function openFileItem(item){const name=item.dataset.name;const type=item.dataset.type;if(type==='folder'){state.fileHistory.push([...state.filePath]);state.fileFuture=[];state.filePath.push(name);state.selectedFile=null;render();}else{openModal(name,`<div class="file-preview-meta">${chip('READ ONLY','info')} <span>Preview of ${esc(name)}</span></div><pre class="file-preview">${esc(name.endsWith('.txt')?'User-agent: *\nDisallow: /admin':name.endsWith('.md')?'# '+name+'\n\nProject documentation preview.':'// File preview\n// The production filesystem is read-only.')}</pre>`,btn('Close','close-modal','secondary'));}}
-  function renderFileInfoOnly(){const old=$('.file-info');if(!old)return;const node=resolveFs(state.filePath),item=node?.children?.[state.selectedFile];if(!item)return;old.innerHTML=`<div class="file-info-head">DETAILS</div><div class="file-info-icon">${ico(item.type==='folder'?'folder':'file',34)}</div><h3>${esc(state.selectedFile)}</h3><span>${item.type==='folder'?'Folder':item.size}</span><div class="file-info-rule"></div><p>${state.env==='STAGE'?'Stage workspace':'Production snapshot'}</p><p>${item.type==='folder'?'Double-click to open this folder.':'Double-click to preview this file.'}</p>${btn('Open','file-open-selected','secondary','eye')}`;}
+  // File preview and folder navigation are backed by the ProjectFiles API above.
 
   window.addEventListener('keydown',e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'){e.preventDefault();$('#command-search')?.focus();}
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f' && state.view==='docs'){e.preventDefault();$('#docs-search')?.focus();}
     if((e.ctrlKey||e.metaKey)&&e.code==='Space'){const ed=$('#code-input');if(ed){e.preventDefault();showSuggestions(ed,true);}}
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.target?.id==='command-search' && e.key==='Enter'){
+      e.preventDefault();
+      const q=e.target.value.trim();
+      if(q.length>=2 && state.project){
+        hideCommandResults();
+        state.workspaceSearch=q;
+        setView('search');
+      } else {
+        const first=$('#command-results [data-action="execute-command"]');
+        if(first) executeWorkbenchCommand(first.dataset.command);
+        else if(q){hideCommandResults();state.workspaceSearch=q;setView('search');}
+      }
+    }
+    if(e.target?.id==='command-search' && e.key==='Escape') hideCommandResults();
+    if(e.target?.id==='workspace-search' && e.key==='Enter'){e.preventDefault();clearTimeout(state.workspaceSearchTimer);runWorkspaceSearch(e.target.value);}
   });
 
   // ============================================================
@@ -1281,6 +2781,51 @@
         kind:a.kind,name:a.name,versions:[],activeVersion:a.activeVersion
       })));
     return rows;
+  }
+
+  async function refreshJavaPackageVersions() {
+    if (!state.project) { state.javaPackageVersions = {}; return state.javaPackageVersions; }
+    const packages = artifacts.filter(item => item.kind === 'ws.package');
+    const refreshed = {};
+    await Promise.all(packages.map(async item => {
+      try {
+        const result = await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/ws.package/${encodeURIComponent(item.name)}/versions?limit=200`);
+        refreshed[item.name] = (result?.versions || []).map(version => String(version.version || '')).filter(Boolean);
+      } catch (error) {
+        console.warn(`Could not load versions for custom package ${item.name}:`, error);
+        refreshed[item.name] = [];
+      }
+    }));
+    state.javaPackageVersions = refreshed;
+    return refreshed;
+  }
+
+  async function refreshServiceMetadata() {
+    if (!state.project) {
+      state.serviceProcedures = [];
+      state.serviceCompatibility = [];
+      state.serviceMetadataError = '';
+      return;
+    }
+    state.serviceMetadataError = '';
+    const base = `/api/projects/${encodeURIComponent(state.project)}/webservices`;
+    const [procedures, compatibility] = await Promise.allSettled([
+      jaliApi(`${base}/procedures`),
+      jaliApi(`${base}/compatibility`)
+    ]);
+    if (procedures.status === 'fulfilled') {
+      state.serviceProcedures = Array.isArray(procedures.value?.procedures) ? procedures.value.procedures : [];
+    }
+    if (compatibility.status === 'fulfilled') {
+      state.serviceCompatibility = Array.isArray(compatibility.value?.services) ? compatibility.value.services : [];
+      // Loading compatibility also ensures/upgrades untouched default request hooks.
+      // Refresh the artifact index afterwards so the editor opens the newly active hook version.
+      try { await refreshArtifacts(); }
+      catch (error) { console.warn('Could not refresh the artifact index after hook initialization:', error); }
+    }
+    const failed = [procedures, compatibility].filter(result => result.status === 'rejected');
+    if (failed.length) state.serviceMetadataError = failed.map(result => result.reason?.message || 'metadata unavailable').join(' · ');
+    return { procedures: state.serviceProcedures, services: state.serviceCompatibility };
   }
 
   async function refreshDependencyGraph() {
@@ -1364,8 +2909,15 @@
     await refreshProjectPermissions();
     if (!state.project) { state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.projectPermissions=[]; return; }
     await Promise.allSettled([
-      refreshArtifacts(), refreshDependencyGraph(), refreshDeployments(), refreshDatabaseMetadata()
+      refreshArtifacts(), refreshDependencyGraph(), refreshDeployments(), refreshDatabaseMetadata(), refreshEnvironmentArtifacts()
     ]);
+    // Package version choices are project-scoped. Refresh them whenever the
+    // workspace is switched while the Java Modules editor is open.
+    if (state.view === 'services' && state.serviceTab === 'java') {
+      await refreshJavaPackageVersions();
+    } else {
+      state.javaPackageVersions = {};
+    }
     const currentMatches = state.activeArtifact && artifacts.some(a=>a.kind===state.activeArtifact.kind && a.name===state.activeArtifact.name);
     if (!currentMatches) {
       state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null;
@@ -1405,7 +2957,7 @@
   const projectPermissionGroups = [
     {id:'db',title:'Database',description:'Browse Stage database objects and perform permitted database operations.',actions:[['read','Read objects'],['write','Change schema and data'],['execute','Execute Stage queries']]},
     {id:'component',title:'UI Builder',description:'Read and edit Page and Component source folders.',actions:[['read','View pages and components'],['write','Edit and commit UI source']]},
-    {id:'webservice',title:'Web Services',description:'Manage Easy Web Services and Java Module definitions.',actions:[['read','View service definitions'],['write','Edit and commit services']]},
+    {id:'webservice',title:'Web Services',description:'Manage Easy Web Services, Java Modules and reusable Custom Packages.',actions:[['read','View service definitions'],['write','Edit and commit services']]},
     {id:'vc',title:'Version Control',description:'Review cross-module history, activate Stage versions and resolve dependency alerts. Source commits are granted by the owning module.',actions:[['read','Read history and versions'],['activate','Change active Stage version'],['acknowledge','Acknowledge dependency changes'],['manage','Manage version-control operations']]},
     {id:'deploy',title:'Stage / Production',description:'Deployment permissions are independent from source editing.',actions:[['read','View deployment history'],['stage','Create and execute Stage deployments'],['production','Promote to Production'],['rollback','Rollback Stage deployments'],['approve','Approve deployment operations']]},
     {id:'config',title:'Project Configuration & Files',description:'Project configuration and writable-folder management.',actions:[['read','Read project configuration'],['write','Modify project configuration']]},
@@ -1739,7 +3291,7 @@
     state.activeFiles = contents;
     state.activeFilePaths = paths;
     state.activeFilePath = paths.find(p=>p.toLowerCase().endsWith('.html')) || paths[0] || null;
-    state.dependencies = (detail?.version?.dependencies || []).map(d=>({kind:String(d.kind).toLowerCase().replace('easy_webservice','ws.easy').replace('java_module','ws.java'),name:d.name,version:d.version}));
+    state.dependencies = (detail?.version?.dependencies || []).map(d=>({kind:String(d.kind).toLowerCase().replace('easy_webservice','ws.easy').replace('java_module','ws.java').replace('java_package','ws.package'),name:d.name,version:d.version}));
     state.editorTab = name;
     state.editorDirty = false;
     state.sourceLoaded = true;
@@ -1770,12 +3322,292 @@
     }
   }
 
+  async function openSharedArtifact(kind, name) {
+    state.libraryTab = kind === 'ws.package' ? 'java' : kind === 'shared.js' ? 'js' : 'css';
+    state.libraryEditable = false;
+    state.serviceEditable = false;
+    state.editorEditable = false;
+    state.view = 'libraries';
+    state.showDeps = false;
+    state.sourceLoaded = false;
+    render();
+    try {
+      await loadArtifactSource(kind, name);
+      if (kind === 'ws.package') state.activeFilePath = state.activeFilePaths.find(path => path.toLowerCase().endsWith('.java')) || 'package.json';
+      else {
+        const ext = kind === 'shared.js' ? '.js' : '.css';
+        state.activeFilePath = state.activeFilePaths.find(path => path.toLowerCase().endsWith(ext)) || 'library.json';
+      }
+      render();
+    } catch (error) {
+      state.activeArtifact = artifacts.find(item => item.kind === kind && item.name === name) || null;
+      state.activeFiles = {}; state.activeFilePaths = []; state.activeFilePath = null;
+      render();
+      toast('Could not load shared library: ' + error.message, 'error');
+    }
+  }
+
+  function createSharedArtifact() {
+    const tab = state.libraryTab;
+    const kind = tab === 'java' ? 'ws.package' : tab === 'js' ? 'shared.js' : 'shared.css';
+    const name = ($('#new-shared-name')?.value || '').trim();
+    const purpose = ($('#new-shared-purpose')?.value || '').trim();
+    const packageName = ($('#new-shared-package')?.value || '').trim();
+    if (!/^[A-Za-z][A-Za-z0-9_-]{1,63}$/.test(name)) { toast('Use a name beginning with a letter and containing only letters, numbers, underscores or hyphens.','warning'); return; }
+    if (!purpose) { toast('Describe what this shared library provides.','warning'); return; }
+    if (artifacts.some(item => item.kind === kind && item.name.toLowerCase() === name.toLowerCase())) { toast('A library with this name already exists.','warning'); return; }
+    let files, firstPath;
+    if (tab === 'java') {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(packageName)) { toast('Enter a valid Java package namespace, such as com.myapp.shared.','warning'); return; }
+      firstPath = `src/${packageName.replaceAll('.','/')}/Example.java`;
+      files = {
+        'package.json': JSON.stringify({name,purpose,packageName},null,2)+'\n',
+        [firstPath]: `package ${packageName};\n\nimport io.jali.utils.JaliUtils;\n\n/** Shared classes for ${name}. */\npublic final class Example {\n    private Example() { }\n\n    public static String hello() {\n        return "Hello from ${name}";\n    }\n}\n`
+      };
+    } else if (tab === 'js') {
+      firstPath = 'src/index.js';
+      files = {
+        'library.json': JSON.stringify({name,purpose,type:'javascript',entryFile:firstPath},null,2)+'\n',
+        [firstPath]: `/** ${purpose.replace(/[\r\n]/g,' ')} */\nexport function hello() {\n  return "Hello from ${name}";\n}\n`
+      };
+    } else {
+      firstPath = 'src/main.css';
+      files = {
+        'library.json': JSON.stringify({name,purpose,type:'css',entryFile:firstPath},null,2)+'\n',
+        [firstPath]: `/* ${purpose.replace(/[\r\n*]/g,' ')} */\n.${name.replace(/[^A-Za-z0-9_-]/g,'-').toLowerCase()} {\n  box-sizing: border-box;\n}\n`
+      };
+    }
+    state.activeArtifact = {kind,name,activeVersion:null,dependencies:[]};
+    state.activeFiles = files;
+    state.activeFilePaths = Object.keys(files);
+    state.activeFilePath = firstPath;
+    state.dependencies = [];
+    state.editorDirty = true;
+    state.libraryEditable = true;
+    state.serviceEditable = tab === 'java';
+    state.editorEditable = false;
+    state.sourceLoaded = true;
+    state.pendingArtifactPurpose = purpose;
+    closeModal(true);
+    render();
+    toast('Shared library created locally. Commit it to create its first immutable version.','success');
+  }
+
+  function syncSharedLibraryManifestFromForm() {
+    const art = state.activeArtifact;
+    if (!art || !['shared.js','shared.css'].includes(art.kind)) return;
+    let manifest = {};
+    try { manifest = JSON.parse(state.activeFiles['library.json'] || '{}'); } catch (_) { throw new Error('library.json is invalid.'); }
+    manifest.name = art.name;
+    manifest.type = art.kind === 'shared.js' ? 'javascript' : 'css';
+    manifest.purpose = $('#shared-library-purpose')?.value?.trim() || manifest.purpose || state.pendingArtifactPurpose || '';
+    manifest.entryFile = $('#shared-library-entry')?.value || manifest.entryFile || '';
+    state.activeFiles['library.json'] = JSON.stringify(manifest,null,2)+'\n';
+    if (!state.activeFilePaths.includes('library.json')) state.activeFilePaths.unshift('library.json');
+  }
+
+  function addSharedLibraryFile() {
+    const art = state.activeArtifact;
+    if (!art || !['shared.js','shared.css'].includes(art.kind) || !state.libraryEditable) return;
+    const base = ($('#new-shared-file-name')?.value || '').trim();
+    if (!base || base.includes('/') || base.includes('\\') || base.includes('..')) { toast('Enter a simple file name without path separators.','warning'); return; }
+    const ext = art.kind === 'shared.js' ? 'js' : 'css';
+    const name = base.toLowerCase().endsWith('.'+ext) ? base : `${base}.${ext}`;
+    const path = `src/${name}`;
+    if (state.activeFiles[path]) { toast('That file already exists.','warning'); return; }
+    state.activeFiles[path] = ext === 'js' ? `// ${name}\nexport function run() {\n  return null;\n}\n` : `/* ${name} */\n`;
+    state.activeFilePaths = Object.keys(state.activeFiles);
+    state.activeFilePath = path;
+    state.editorDirty = true;
+    closeModal(true);
+    render();
+  }
+
+  function removeSharedLibraryFile(path) {
+    const art = state.activeArtifact;
+    if (!art || !['shared.js','shared.css'].includes(art.kind) || !state.libraryEditable) return;
+    const manifest = (() => { try { return JSON.parse(state.activeFiles['library.json'] || '{}'); } catch (_) { return {}; } })();
+    if (manifest.entryFile === path) { toast('Choose another entry file before removing the current library entry point.','warning'); return; }
+    const ext = art.kind === 'shared.js' ? '.js' : '.css';
+    const files = Object.keys(state.activeFiles).filter(item => item.toLowerCase().endsWith(ext));
+    if (files.length <= 1) { toast('A shared library must keep at least one source file.','warning'); return; }
+    if (!window.confirm(`Remove ${path} from the next library version?`)) return;
+    delete state.activeFiles[path];
+    state.activeFilePaths = Object.keys(state.activeFiles);
+    state.activeFilePath = state.activeFilePaths.find(item => item.toLowerCase().endsWith(ext)) || 'library.json';
+    state.editorDirty = true;
+    render();
+  }
+
+  async function fetchVersionFiles(kind,name,version) {
+    const base = `/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
+    const listing = await jaliApi(`${base}/files`);
+    const files = {};
+    await Promise.all((listing?.files || []).map(async path => {
+      const response = await fetch(`${base}/file?path=${encodeURIComponent(path)}`,{credentials:'same-origin',headers:{Accept:'text/plain'}});
+      const body = await response.text();
+      if (!response.ok) throw new Error(body || `Could not read ${path}`);
+      files[path] = body;
+    }));
+    return files;
+  }
+
+  async function openSharedImportSuggestion() {
+    const art = state.activeArtifact;
+    const path = state.activeFilePath || '';
+    const lower = path.toLowerCase();
+    const canEdit = state.view === 'ui' ? state.editorEditable && permissionAllows('component:write')
+      : state.view === 'libraries' ? state.libraryEditable && permissionAllows(art?.kind === 'ws.package' ? 'webservice:write' : 'component:write') : false;
+    if (!canEdit) { toast('Enter edit mode before inserting a library import.','warning'); return; }
+    let targetKind = lower.endsWith('.js') ? 'shared.js' : (lower.endsWith('.css') || lower.endsWith('.html') || lower.endsWith('.htm')) ? 'shared.css' : '';
+    if (!art || !targetKind) { toast('Select a JavaScript, CSS or HTML file before suggesting a library import.','warning'); return; }
+    if (art.kind === 'ws.java' && lower.endsWith('.java')) { toast('Use the Java package import suggestion in the module configuration.','info'); return; }
+    const available = artifacts.filter(item => item.kind === targetKind && item.activeVersion);
+    if (!available.length) { toast(`Create and commit a ${targetKind==='shared.js'?'JavaScript':'CSS'} library first.`,'warning'); return; }
+    state.sharedImportTarget = lower.endsWith('.html') || lower.endsWith('.htm') ? 'html' : lower.endsWith('.css') ? 'css' : 'js';
+    state.sharedImportKind = targetKind;
+    state.sharedImportCandidates = available;
+    const options = available.map(item=>`<option value="${esc(item.name)}">${esc(item.name)} · ${esc(item.activeVersion)}</option>`).join('');
+    openModal('Suggest shared library import',`<p class="muted-note">Choose a library. Jali will insert the import statement and pin its exact version into the artifact dependency graph.</p><label>Library<select id="shared-import-library">${options}</select></label><label>Version<select id="shared-import-version"><option>Loading versions…</option></select></label><label>Entry file<select id="shared-import-file"><option>Loading files…</option></select></label>${state.sharedImportTarget==='js'?'<label>JavaScript namespace / alias<input id="shared-import-alias" placeholder="DateTools"></label>':''}<div class="notice-line">${state.sharedImportTarget==='js'?'Inserts a native ES module import into this JavaScript file.':state.sharedImportTarget==='css'?'Inserts an @import statement into this CSS file.':'Inserts a stylesheet link into the HTML head.'}</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="confirm-shared-import">Insert import</button>`);
+    await refreshSharedImportVersions();
+  }
+
+  async function refreshSharedImportVersions() {
+    const name = $('#shared-import-library')?.value;
+    const versionSelect = $('#shared-import-version');
+    const fileSelect = $('#shared-import-file');
+    if (!name || !versionSelect || !fileSelect) return;
+    const kind = state.sharedImportKind;
+    try {
+      const result = await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions?limit=200`);
+      const versions = result?.versions || [];
+      const artifact = state.sharedImportCandidates.find(item=>item.name===name);
+      const active = artifact?.activeVersion;
+      versions.sort((a,b)=>String(b.version||'').localeCompare(String(a.version||''),undefined,{numeric:true}));
+      if (versionSelect) versionSelect.innerHTML = versions.map(item=>`<option value="${esc(item.version)}" ${item.version===active?'selected':''}>${esc(item.version)}${item.active?' · ACTIVE':''}</option>`).join('') || '<option value="">No versions</option>';
+      await refreshSharedImportFiles();
+    } catch (error) { toast('Could not load library versions: '+error.message,'error'); }
+  }
+
+  async function refreshSharedImportFiles() {
+    const name = $('#shared-import-library')?.value;
+    const version = $('#shared-import-version')?.value;
+    const fileSelect = $('#shared-import-file');
+    if (!name || !version || !fileSelect) return;
+    try {
+      const files = await fetchVersionFiles(state.sharedImportKind,name,version);
+      let manifest = {};
+      try { manifest = JSON.parse(files['library.json'] || '{}'); } catch (_) { }
+      const extension = state.sharedImportKind === 'shared.js' ? '.js' : '.css';
+      const paths = Object.keys(files).filter(path=>path.toLowerCase().endsWith(extension));
+      fileSelect.innerHTML = paths.map(path=>`<option value="${esc(path)}" ${path===manifest.entryFile?'selected':''}>${esc(path)}</option>`).join('') || '<option value="">No source files</option>';
+      const alias = $('#shared-import-alias');
+      if (alias) alias.value = name.replace(/[^A-Za-z0-9_$]/g,'_').replace(/^[^A-Za-z_$]/,'_');
+    } catch (error) { toast('Could not load library files: '+error.message,'error'); }
+  }
+
+  async function confirmSharedImport() {
+    const name = $('#shared-import-library')?.value;
+    const version = $('#shared-import-version')?.value;
+    const path = $('#shared-import-file')?.value;
+    const kind = state.sharedImportKind;
+    if (!name || !version || !path || !kind) { toast('Choose a committed library version and entry file.','warning'); return; }
+    const url = `/stage/${encodeURIComponent(state.project)}/file?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}&version=${encodeURIComponent(version)}&path=${encodeURIComponent(path)}`;
+    const metadata = {kind,name,version,path};
+    let code = '';
+    if (state.sharedImportTarget === 'js') {
+      const alias = ($('#shared-import-alias')?.value || name).trim();
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(alias)) { toast('Enter a valid JavaScript import alias.','warning'); return; }
+      metadata.alias = alias;
+      code = `import * as ${alias} from ${JSON.stringify(url)}; // JALI:IMPORT ${JSON.stringify(metadata)}\n`;
+    } else if (state.sharedImportTarget === 'css') {
+      code = `@import url(${JSON.stringify(url)}); /* JALI:IMPORT ${JSON.stringify(metadata)} */\n`;
+    } else {
+      code = `  <link rel="stylesheet" href="${url}">\n  <!-- JALI:IMPORT ${JSON.stringify(metadata)} -->\n`;
+    }
+    const targetPath = state.activeFilePath;
+    let source = String(state.activeFiles[targetPath] || '');
+    const marker = `JALI:IMPORT ${JSON.stringify(metadata)}`;
+    if (source.includes(`JALI:IMPORT` ) && source.includes(`"name":"${name}"`) && source.includes(`"version":"${version}"`)) {
+      toast('This exact library version is already imported in this file.','info'); return;
+    }
+    if (state.sharedImportTarget === 'html') {
+      if (source.toLowerCase().includes('</head>')) source = source.replace(/<\/head>/i,`${code}</head>`);
+      else if (/<head\b[^>]*>/i.test(source)) source = source.replace(/<head\b[^>]*>/i,match=>`${match}\n${code}`);
+      else if (/<body\b/i.test(source)) source = source.replace(/<body\b/i,`${code}\n<body`);
+      else source = `${code}${source}`;
+    } else source = `${code}${source}`;
+    state.activeFiles[targetPath] = source;
+    state.dependencies = (state.dependencies || []).filter(dep=>!(dep.kind===kind && dep.name===name));
+    state.dependencies.push({kind,name,version});
+    state.editorDirty = true;
+    closeModal(true);
+    render();
+    const input = $('#code-input');
+    if (input) { input.focus(); input.dispatchEvent(new Event('input',{bubbles:true})); }
+    toast('Import statement inserted and exact version pinned.','success');
+  }
+
+  async function suggestJavaPackageImports() {
+    const art = state.activeArtifact;
+    if (!art || art.kind !== 'ws.java' || !state.serviceEditable) { toast('Edit a Java Module first.','warning'); return; }
+    const selected = $$('[data-java-package]:checked').map(input=>({
+      name:input.dataset.javaPackage,
+      version:input.closest('.java-package-option')?.querySelector('[data-java-package-version]')?.value || ''
+    })).filter(item=>item.name && item.version);
+    if (!selected.length) { toast('Select one or more Java packages first.','warning'); return; }
+    const sourcePath = state.activeFilePath && state.activeFilePath.endsWith('.java') ? state.activeFilePath : Object.keys(state.activeFiles).find(path=>path.endsWith('.java'));
+    if (!sourcePath) { toast('No Java source file is open.','warning'); return; }
+    const imports = [];
+    try {
+      for (const item of selected) {
+        const files = await fetchVersionFiles('ws.package',item.name,item.version);
+        let meta = {};
+        try { meta = JSON.parse(files['package.json'] || '{}'); } catch (_) { }
+        const pkg = meta.packageName || '';
+        if (!pkg) continue;
+        for (const [filePath, body] of Object.entries(files)) {
+          if (!filePath.endsWith('.java')) continue;
+          const source = String(body);
+          const match = source.match(/\bpublic\s+(?:(?:abstract|final|sealed|non-sealed)\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][A-Za-z0-9_$]*)/);
+          if (match) {
+            const declared = source.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m)?.[1] || pkg;
+            imports.push(`import ${declared}.${match[1]};`);
+          }
+        }
+      }
+      const unique = [...new Set(imports)];
+      let source = String(state.activeFiles[sourcePath] || '');
+      const missing = unique.filter(line=>!source.includes(line));
+      if (!missing.length) { toast('All public classes from the selected packages are already imported.','info'); return; }
+      const packageMatch = source.match(/^\s*package\s+[^;]+;\s*/m);
+      if (packageMatch) source = source.slice(0,packageMatch.index+packageMatch[0].length)+'\n'+missing.join('\n')+'\n'+source.slice(packageMatch.index+packageMatch[0].length);
+      else source = missing.join('\n')+'\n\n'+source;
+      state.activeFiles[sourcePath]=source;
+      state.editorDirty=true;
+      render();
+      toast(`${missing.length} Java import(s) inserted. Commit the module to save the package dependencies.`, 'success');
+    } catch (error) { toast('Could not suggest Java imports: '+error.message,'error'); }
+  }
+
   async function openServiceInEditor(kind,name) {
+    if (kind === 'ws.package') return openSharedArtifact(kind, name);
     state.serviceTab = kind === 'ws.easy' ? 'easy' : 'java';
     state.serviceEditable = false;
-    state.view='services'; render();
-    try { await loadArtifactSource(kind,name); render(); }
-    catch (error) { toast('Could not load service source: '+error.message,'error'); }
+    state.view='services';
+    state.sourceLoaded = false;
+    render();
+    try {
+      await loadArtifactSource(kind,name);
+      if (kind === 'ws.java') await refreshJavaPackageVersions();
+      state.activeFilePath = kind === 'ws.easy' ? 'service.json' : kind === 'ws.package' ? (state.activeFilePaths.find(path=>path.toLowerCase().endsWith('.java')) || 'package.json') : `src/${name}.java`;
+      render();
+    } catch (error) {
+      state.activeArtifact = artifacts.find(a=>a.kind===kind&&a.name===name) || null;
+      state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null;
+      render();
+      toast('Could not load service source: '+error.message,'error');
+    }
   }
 
   async function createArtifactFolder() {
@@ -1785,9 +3617,42 @@
     const purpose = $('#new-artifact-purpose')?.value?.trim() || '';
     if (!/^[A-Za-z][A-Za-z0-9_-]{1,63}$/.test(name)) { toast('Use a name beginning with a letter, followed by letters, numbers, underscores or hyphens.','warning'); return; }
     if (!purpose) { toast('Describe the purpose of this Page or Component.','warning'); return; }
-    const html = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${esc(name)}</title>\n  <link rel="stylesheet" href="css/main.css">\n  <script src="js/main.js" defer></script>\n</head>\n<body>\n  <main>\n    <h1>${esc(name)}</h1>\n  </main>\n</body>\n</html>\n`;
+    let html;
+    const files = {
+      'css/main.css':'/* Styles for '+name+' */\n',
+      'js/main.js':'// Behavior for '+name+'\n// JaliUtils is injected globally by the Jali runtime before project scripts.\n'
+    };
+    if (kind === 'page') {
+      const fallbackContext = '/' + name.replace(/[^A-Za-z0-9_-]/g,'-').toLowerCase();
+      const context = $('#new-page-context')?.value?.trim() || fallbackContext;
+      if (!(context === '/' || /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(context))) {
+        toast('Page context must be / or one simple path such as /about.','warning'); return;
+      }
+      files['page.json'] = JSON.stringify({
+        context,
+        requiredAuthentication: $('#new-page-required-authentication')?.checked !== false,
+        requiredAuthorization: $('#new-page-required-authorization')?.checked !== false
+      }, null, 2) + '\n';
+      html = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${esc(name)}</title>\n  <link rel="stylesheet" href="css/main.css">\n  <!-- JaliUtils is injected automatically by the Jali runtime. -->\n  <script src="js/main.js" defer></script>\n</head>\n<body>\n  <main>\n    <h1>${esc(name)}</h1>\n  </main>\n</body>\n</html>\n`;
+    } else {
+      const defaultTag = name.toLowerCase().replace(/_/g,'-');
+      const tagName = ($('#new-component-tag-name')?.value?.trim() || defaultTag).toLowerCase();
+      const attributes = ($('#new-component-attributes')?.value || '').split(',').map(value=>value.trim()).filter(Boolean);
+      const rawCode = $('#new-component-access-code')?.value?.trim() || '';
+      const accessCode = rawCode === '' ? null : Number(rawCode);
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(tagName)) { toast('Component tag must be lowercase, such as card or user-card.','warning'); return; }
+      if (attributes.some(value=>! /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(value) || value.toLowerCase()==='access-code')
+          || new Set(attributes.map(value=>value.toLowerCase())).size!==attributes.length) {
+        toast('Component attributes must be unique valid names and cannot include access-code.','warning'); return;
+      }
+      if (accessCode !== null && (!Number.isSafeInteger(accessCode) || accessCode < 0)) { toast('Access code must be a non-negative integer, or left empty.','warning'); return; }
+      files['component.json'] = JSON.stringify({tagName, attributes, accessCode}, null, 2) + '\n';
+      const templateText = attributes.length ? attributes.map(value=>`<p>#attribute-${value}#</p>`).join('\n  ') : '<div class="component-content">Component content</div>';
+      html = `<!-- Reusable project component: <${tagName}/> -->\n<div class="${esc(name.toLowerCase())}">\n  ${templateText}\n</div>\n`;
+    }
+    files['index.html'] = html;
     state.activeArtifact={kind,name,activeVersion:null,dependencies:[]};
-    state.activeFiles={'index.html':html,'css/main.css':'/* Styles for '+name+' */\n','js/main.js':'// Behavior for '+name+'\n'};
+    state.activeFiles=files;
     state.activeFilePaths=Object.keys(state.activeFiles);
     state.activeFilePath='index.html';
     state.dependencies=[];
@@ -1802,44 +3667,64 @@
 
   function createServiceFolder() {
     if (!permissionAllows('webservice:write')) { toast('Your project access profile does not allow Web Service changes.','error'); return; }
+    const packageMode = state.serviceTab === 'packages';
     const easy = state.serviceTab === 'easy';
-    const kind = easy ? 'ws.easy' : 'ws.java';
-    const name = $('#new-service-name')?.value?.trim() || '';
-    const purpose = $('#new-service-purpose')?.value?.trim() || '';
-    const route = $('#new-service-route')?.value?.trim() || '/api/example';
+    const kind = easy ? 'ws.easy' : packageMode ? 'ws.package' : 'ws.java';
+    const name = packageMode ? ($('#new-package-name')?.value?.trim() || '') : ($('#new-service-name')?.value?.trim() || '');
+    const purpose = packageMode ? ($('#new-package-purpose')?.value?.trim() || '') : ($('#new-service-purpose')?.value?.trim() || '');
+    const route = $('#new-service-route')?.value?.trim() || `/api/${name}`;
     const method = $('#new-service-method')?.value || 'GET';
-    if (!/^[A-Za-z][A-Za-z0-9_-]{1,63}$/.test(name)) {
-      toast('Use a name beginning with a letter, followed by letters, numbers, underscores or hyphens.','warning');
-      return;
+    const packageName = $('#new-package-package')?.value?.trim() || '';
+    if (!/^[A-Za-z][A-Za-z0-9_-]{1,63}$/.test(name) || (!easy && !packageMode && !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name))) {
+      toast(easy || packageMode ? 'Use a name beginning with a letter, followed by letters, numbers, underscores or hyphens.' : 'Java Module names must be valid class names: letters, numbers and underscores only.','warning'); return;
     }
-    if (!purpose) { toast('Describe the purpose of this service/module.','warning'); return; }
-    if (easy && (!route.startsWith('/') || route.includes(' ') || route.includes('..'))) {
-      toast('Enter a valid absolute HTTP route beginning with /.','warning');
-      return;
+    if (!purpose) { toast('Describe the purpose of this service, module or package.','warning'); return; }
+    if (packageMode && !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(packageName)) {
+      toast('Enter a valid Java package name, for example com.myapp.shared.','warning'); return;
+    }
+    if (!packageMode && !/^\/api\/[A-Za-z][A-Za-z0-9._~-]{0,79}$/.test(route)) {
+      toast('Use a single endpoint path such as /api/getCustomers.','warning'); return;
     }
     if (artifacts.some(a=>a.kind===kind && a.name.toLowerCase()===name.toLowerCase())) {
-      toast('A source folder with this name already exists.','warning');
-      return;
+      toast('A source folder with this name already exists.','warning'); return;
     }
     let files;
     let firstPath;
-    if (easy) {
-      firstPath = 'service.json';
+    if (packageMode) {
+      firstPath = `src/${packageName.replaceAll('.','/')}/Example.java`;
       files = {
-        [firstPath]: JSON.stringify({
-          name,
-          purpose,
-          method,
-          route,
-          authentication: 'required',
-          handler: { type: 'procedure', schema: 'dbo', name: '' },
-          response: { contentType: 'application/json', successStatus: 200 }
-        }, null, 2) + '\n'
+        'package.json': JSON.stringify({name, purpose, packageName}, null, 2) + '\n',
+        [firstPath]: `package ${packageName};\n\nimport io.jali.utils.JaliUtils;\n\n/** Reusable classes for ${name}. */\npublic final class Example {\n    private Example() { }\n\n    public static String hello() {\n        return "Hello from ${name}";\n    }\n}\n`
       };
+    } else if (easy) {
+      const procedureKey = $('#new-service-procedure')?.value || '';
+      const procedure = state.serviceProcedures.find(item=>item.artifactName===procedureKey);
+      if (!procedure || !procedure.versioned || !procedure.activeVersion) {
+        toast('Choose a committed stored procedure from the Stage database catalogue first.','warning'); return;
+      }
+      const defaultSource = ['GET','DELETE'].includes(method) ? 'URL' : 'BODY';
+      const inputs = procedure.parameters.filter(parameter=>!parameter.output).map(parameter=>({
+        parameter: parameter.name,
+        name: parameter.name.replace(/^@/,''),
+        type: parameter.type,
+        source: defaultSource,
+        required: true
+      }));
+      firstPath = 'service.json';
+      files = { [firstPath]: JSON.stringify({
+        name, purpose, method, path: route, enabled: false, authenticationRequired: true,
+        procedure: { schema: procedure.schema, name: procedure.name, artifactName: procedure.artifactName, version: procedure.activeVersion },
+        inputs
+      }, null, 2) + '\n' };
     } else {
       firstPath = `src/${name}.java`;
+      const module = {
+        name, purpose, type: 'endpoint', method, path: route, enabled: false,
+        authenticationRequired: true, query: 'SELECT 1 AS ready', inputs: [], packages: []
+      };
       files = {
-        [firstPath]: `package io.jali.project.modules;\n\nimport java.util.Map;\n\n/**\n * ${purpose.replace(/\*\//g, '* /')}\n * Jali source module: ${name}\n * Runtime integration is not enabled yet.\n */\npublic final class ${name} {\n\n    public Map<String, Object> execute(Map<String, String> parameters) {\n        throw new UnsupportedOperationException(\"Jali Java module runtime is not enabled yet.\");\n    }\n}\n`
+        'module.json': JSON.stringify(module, null, 2) + '\n',
+        [firstPath]: `package io.jali.project.modules;\n\nimport io.jali.utils.JaliContext;\nimport io.jali.utils.JaliModule;\nimport io.jali.utils.JaliUtils;\n\n/**\n * ${purpose.replace(/\*\//g, '* /').replace(/[\r\n]+/g, ' ')}\n * Add inputs in the Web Services panel, then read them through context.input("name").\n * Request tokens are provided as the inherited REQUEST_TOKEN field.\n */\npublic final class ${name} extends JaliModule {\n\n    // >>> JALI:GENERATED QUERY - DO NOT EDIT\n    public static final String Query = "SELECT 1 AS ready";\n    // <<< JALI:GENERATED QUERY\n\n    public ${name}(JaliContext context) {\n        super(context);\n    }\n\n    @Override\n    public Object execute(JaliContext context) throws Exception {\n        return JaliUtils.runQuery(Query);\n    }\n}\n`
       };
     }
     state.activeArtifact = {kind, name, activeVersion:null, dependencies:[]};
@@ -1850,35 +3735,318 @@
     state.editorDirty = true;
     state.serviceEditable = true;
     state.editorEditable = false;
-    state.sourceLoaded = false;
+    state.sourceLoaded = true;
     state.pendingArtifactPurpose = purpose;
     closeModal(true);
     render();
-    toast('Service source folder created. Commit it to create its first immutable version.','success');
+    toast('Service source folder created locally. Commit it to create its first immutable version.','success');
+  }
+
+  function javaStringLiteral(value) {
+    let output = '"';
+    for (const character of String(value ?? '')) {
+      const code = character.charCodeAt(0);
+      switch (character) {
+        case '"': output += '\\"'; break;
+        case '\\': output += '\\\\'; break;
+        case '\n': output += '\\n'; break;
+        case '\r': output += '\\r'; break;
+        case '\t': output += '\\t'; break;
+        case '\b': output += '\\b'; break;
+        case '\f': output += '\\f'; break;
+        default: output += code < 32 || code === 127 ? `\\${code.toString(8).padStart(3,'0')}` : character;
+      }
+    }
+    return output + '"';
+  }
+
+  function replaceGeneratedQueryBlock(source, query) {
+    const start = '    // >>> JALI:GENERATED QUERY - DO NOT EDIT';
+    const end = '    // <<< JALI:GENERATED QUERY';
+    const first = source.indexOf(start);
+    const last = first < 0 ? -1 : source.indexOf(end, first + start.length);
+    if (first < 0 || last < 0) throw new Error('The generated Query block is missing from the Java module. Restore the Jali-generated block before committing.');
+    const block = `${start}\n    public static final String Query = ${javaStringLiteral(query)};\n${end}`;
+    return source.slice(0, first) + block + source.slice(last + end.length);
+  }
+
+  function syncServiceFileFromForm() {
+    const art = state.activeArtifact;
+    if (!art || !['ws.easy','ws.java','ws.package'].includes(art.kind)) return;
+    const packageMode = art.kind === 'ws.package';
+    const easy = art.kind === 'ws.easy';
+    const file = easy ? 'service.json' : packageMode ? 'package.json' : 'module.json';
+    const definition = serviceDefinition(art.kind);
+    if (packageMode) {
+      if (!definition.name) definition.name = art.name;
+      definition.packageName = $('#package-name')?.value?.trim() || definition.packageName || '';
+      definition.purpose = $('#package-purpose')?.value?.trim() || definition.purpose || state.pendingArtifactPurpose || '';
+      state.activeFiles[file] = JSON.stringify(definition, null, 2) + '\n';
+      if (!state.activeFilePaths.includes(file)) state.activeFilePaths.unshift(file);
+      return;
+    }
+    if (!definition.name) definition.name = art.name;
+    if (!definition.purpose) definition.purpose = state.pendingArtifactPurpose || '';
+    const method = $('#service-method');
+    const path = $('#service-path');
+    const enabled = $('#service-enabled');
+    const auth = $('#service-auth-required');
+    if (method) definition.method = method.value;
+    if (path) definition.path = path.value.trim();
+    if (enabled) definition.enabled = enabled.checked;
+    if (auth) definition.authenticationRequired = auth.checked;
+    if (easy) {
+      const selectedArtifact = $('#service-procedure')?.value || definition.procedure?.artifactName || '';
+      const procedure = state.serviceProcedures.find(item=>item.artifactName===selectedArtifact);
+      if (!procedure) throw new Error('Choose a stored procedure from the Stage catalogue.');
+      definition.procedure = { schema: procedure.schema, name: procedure.name, artifactName: procedure.artifactName, version: procedure.activeVersion };
+      definition.inputs = $$('[data-ws-input-row]').map(row=>({
+        parameter: row.dataset.parameter,
+        type: row.dataset.type,
+        name: row.querySelector('[data-ws-name]')?.value?.trim() || '',
+        source: row.querySelector('[data-ws-source]')?.value || 'BODY',
+        defaultValue: row.querySelector('[data-ws-default]')?.value ?? '',
+        required: row.querySelector('[data-ws-required]')?.checked !== false
+      })).map(input=>{
+        if (input.source !== 'DEFAULT') delete input.defaultValue;
+        return input;
+      });
+    } else if (definition.type === 'endpoint') {
+      definition.query = $('#service-query')?.value ?? definition.query ?? 'SELECT 1 AS ready';
+      definition.inputs = $$('[data-java-input-row]').map(row=>({
+        name: row.querySelector('[data-java-name]')?.value?.trim() || '',
+        type: row.querySelector('[data-java-type]')?.value || row.dataset.type || 'string',
+        source: row.querySelector('[data-java-source]')?.value || 'BODY',
+        defaultValue: row.querySelector('[data-java-default]')?.value ?? '',
+        required: row.querySelector('[data-java-required]')?.checked !== false
+      })).map(input=>{
+        if (input.source !== 'DEFAULT') delete input.defaultValue;
+        return input;
+      });
+      const sourcePath = `src/${art.name}.java`;
+      if (state.activeFiles[sourcePath]) {
+        state.activeFiles[sourcePath] = replaceGeneratedQueryBlock(state.activeFiles[sourcePath], definition.query);
+      }
+    }
+    if (!easy && art.kind === 'ws.java') {
+      definition.packages = $$('[data-java-package]:checked').map(input=>({
+        name: input.dataset.javaPackage,
+        version: input.closest('.java-package-option')?.querySelector('[data-java-package-version]')?.value || ''
+      })).filter(item=>item.name && item.version);
+    }
+    state.activeFiles[file] = JSON.stringify(definition, null, 2) + '\n';
+    if (!state.activeFilePaths.includes(file)) state.activeFilePaths.unshift(file);
+  }
+
+  function applySelectedProcedure() {
+    const artifact = state.activeArtifact;
+    const selectedKey = $('#service-procedure')?.value || '';
+    const procedure = state.serviceProcedures.find(item=>item.artifactName===selectedKey);
+    if (!artifact || artifact.kind !== 'ws.easy' || !procedure) return;
+    const definition = serviceDefinition('ws.easy');
+    const old = new Map((definition.inputs || []).map(input=>[String(input.parameter||'').toLowerCase(),input]));
+    const sourceDefault = ['GET','DELETE'].includes(String($('#service-method')?.value || definition.method || 'GET').toUpperCase()) ? 'URL' : 'BODY';
+    definition.procedure = {schema:procedure.schema,name:procedure.name,artifactName:procedure.artifactName,version:procedure.activeVersion};
+    definition.inputs = procedure.parameters.filter(p=>!p.output).map(parameter=>{
+      const prior=old.get(parameter.name.toLowerCase());
+      return prior ? {...prior,type:parameter.type} : {
+        parameter:parameter.name, name:parameter.name.replace(/^@/,''), type:parameter.type,
+        source:sourceDefault, required:true
+      };
+    });
+    state.activeFiles['service.json'] = JSON.stringify(definition,null,2)+'\n';
+    render();
+  }
+
+  function addJavaInput() {
+    if (!state.activeArtifact || state.activeArtifact.kind!=='ws.java') return;
+    const definition = serviceDefinition('ws.java');
+    const index = (definition.inputs || []).length + 1;
+    definition.inputs = [...(definition.inputs || []), {name:`input${index}`,type:'string',source:'BODY',required:true}];
+    state.activeFiles['module.json'] = JSON.stringify(definition,null,2)+'\n';
+    render();
+  }
+
+  function removeJavaInput(index) {
+    const definition = serviceDefinition('ws.java');
+    definition.inputs = (definition.inputs || []).filter((_,i)=>i!==Number(index));
+    state.activeFiles['module.json'] = JSON.stringify(definition,null,2)+'\n';
+    render();
+  }
+
+  function createJavaPackageClass() {
+    if (!state.activeArtifact || state.activeArtifact.kind !== 'ws.package' || !(state.serviceEditable || state.libraryEditable)) return;
+    const className = $('#new-package-class-name')?.value?.trim() || '';
+    const definition = serviceDefinition('ws.package');
+    const packageName = definition.packageName || '';
+    const subpackage = $('#new-package-subpackage')?.value?.trim() || '';
+    if (!/^[A-Z][A-Za-z0-9_]{0,63}$/.test(className)) { toast('Use a Java class name beginning with a capital letter.','warning'); return; }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(packageName)) { toast('Set a valid Java package name before adding classes.','warning'); return; }
+    if (subpackage && !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(subpackage)) { toast('Subpackage must contain Java package segments separated by dots.','warning'); return; }
+    const declaredPackage = subpackage ? `${packageName}.${subpackage}` : packageName;
+    const path = `src/${declaredPackage.replaceAll('.','/')}/${className}.java`;
+    if (state.activeFiles[path]) { toast('That Java class file already exists.','warning'); return; }
+    state.activeFiles[path] = `package ${declaredPackage};\n\nimport io.jali.utils.JaliUtils;\n\npublic final class ${className} {\n    public ${className}() { }\n}\n`;
+    state.activeFilePaths = [...Object.keys(state.activeFiles)];
+    state.activeFilePath = path;
+    state.editorDirty = true;
+    closeModal(true);
+    render();
+  }
+
+  function removeJavaPackageFile(path) {
+    if (!state.activeArtifact || state.activeArtifact.kind !== 'ws.package' || !(state.serviceEditable || state.libraryEditable)) return;
+    const files = Object.keys(state.activeFiles).filter(item=>item.toLowerCase().endsWith('.java'));
+    if (files.length <= 1) { toast('A custom package must keep at least one Java source file.','warning'); return; }
+    if (!window.confirm(`Remove ${path} from the next package version?`)) return;
+    delete state.activeFiles[path];
+    state.activeFilePaths = Object.keys(state.activeFiles);
+    if (state.activeFilePath === path) state.activeFilePath = state.activeFilePaths.find(item=>item.toLowerCase().endsWith('.java')) || 'package.json';
+    state.editorDirty = true;
+    render();
+  }
+
+  function openServiceTestDialog() {
+    const art = state.activeArtifact;
+    if (!art || !art.activeVersion) { toast('Commit the service before testing its active Stage version.','warning'); return; }
+    const definition = serviceDefinition(art.kind);
+    const inputs = Array.isArray(definition.inputs) ? definition.inputs : [];
+    const body = `<p class="muted-note">This test executes the active Stage version only. It does not publish or modify Production.</p>
+      ${inputs.filter(i=>String(i.source).toUpperCase()!=='DEFAULT').map(input=>`<label>${esc(input.name)} <small>(${esc(input.type||'string')} · ${esc(input.source)})</small><input data-test-input="${esc(input.name)}" placeholder="${esc(input.required===false?'Optional':'Required')}"></label>`).join('') || '<div class="notice-line">This endpoint has no request-supplied inputs.</div>'}
+      <label>Request token<input id="service-test-token" type="password" autocomplete="off" placeholder="Optional request token"></label>
+      <label class="service-toggle"><input type="checkbox" id="service-test-auth" ${definition.authenticationRequired===false?'':'checked'}> Enforce token requirement for this test</label>
+      <pre class="service-test-output" id="service-test-output">Test response will appear here.</pre>`;
+    openModal(`Test ${art.name}`,body,`${btn('Close','close-modal','secondary')}<button class="primary" data-action="run-service-test">Run Stage test</button>`);
+  }
+
+  async function runServiceTest() {
+    const art = state.activeArtifact;
+    if (!art || !art.activeVersion) return;
+    const parameters = {};
+    $$('[data-test-input]').forEach(input=>{
+      if (input.value !== '') parameters[input.dataset.testInput] = input.value;
+    });
+    const payload = {
+      parameters,
+      requestToken: $('#service-test-token')?.value || '',
+      authenticationRequired: $('#service-test-auth')?.checked === true
+    };
+    const output = $('#service-test-output');
+    if (output) output.textContent = 'Running against Stage…';
+    try {
+      const result = await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/webservices/${encodeURIComponent(art.kind)}/${encodeURIComponent(art.name)}/test`,{method:'POST',body:JSON.stringify(payload)});
+      if (output) output.textContent = JSON.stringify(result,null,2);
+      state.serviceTestResult = result;
+      toast(`Stage test succeeded in ${result.elapsedMs || 0} ms.`,'success');
+    } catch (error) {
+      const report = {success:false,status:error.status||500,...(error.payload||{message:error.message})};
+      if (output) output.textContent = JSON.stringify(report,null,2);
+      state.serviceTestResult = report;
+      toast('Stage test failed: '+(error.message||'request failed'),'error');
+    }
+  }
+
+  function syncUiArtifactDefinitionFromForm() {
+    const art = state.activeArtifact;
+    if (!art || !['page','component'].includes(art.kind)) return;
+    if (art.kind === 'page') {
+      const context = $('#page-context')?.value?.trim() || '';
+      if (!(context === '/' || /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(context))) {
+        throw new Error('Page context must be / or one simple path such as /about.');
+      }
+      state.activeFiles['page.json'] = JSON.stringify({
+        context,
+        requiredAuthentication: $('#page-authentication-required')?.checked === true,
+        requiredAuthorization: $('#page-authorization-required')?.checked === true
+      }, null, 2) + '\n';
+      return;
+    }
+    const tagName = ($('#component-tag-name')?.value?.trim() || art.name.toLowerCase().replace(/_/g,'-')).toLowerCase();
+    const attributes = ($('#component-attributes')?.value || '').split(',').map(value=>value.trim()).filter(Boolean);
+    const rawCode = $('#component-access-code')?.value?.trim() || '';
+    const accessCode = rawCode === '' ? null : Number(rawCode);
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(tagName)) throw new Error('Component tag must be lowercase, such as card or user-card.');
+    if (attributes.some(value=>! /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(value) || value.toLowerCase()==='access-code')
+        || new Set(attributes.map(value=>value.toLowerCase())).size!==attributes.length) {
+      throw new Error('Component attributes must be unique valid names and cannot include access-code.');
+    }
+    if (accessCode !== null && (!Number.isSafeInteger(accessCode) || accessCode < 0)) throw new Error('Access code must be a non-negative integer, or left empty.');
+    state.activeFiles['component.json'] = JSON.stringify({tagName, attributes, accessCode}, null, 2) + '\n';
+  }
+
+  async function setProjectRootPage() {
+    const art = state.activeArtifact;
+    if (!art || art.kind !== 'page' || !art.activeVersion) { toast('Commit the Page before selecting it as the project root.','warning'); return; }
+    await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/root-page`, {
+      method: 'PATCH', body: JSON.stringify({rootPage: art.name})
+    });
+    await refreshProjects(true);
+    render();
+    toast(`${art.name} is now the project root Page.`,'success');
+  }
+
+  function ensureJaliUtilsJavaImport(source) {
+    const text = String(source || '');
+    if (/\bimport\s+io\.jali\.utils\.JaliUtils\s*;/.test(text)) return text;
+    const packageLine = /^(\s*package\s+[^;]+;)/m;
+    if (packageLine.test(text)) return text.replace(packageLine, '$1\n\nimport io.jali.utils.JaliUtils;');
+    return `import io.jali.utils.JaliUtils;\n\n${text}`;
   }
 
   async function commitCurrentArtifact() {
     const art = state.activeArtifact;
     if (!art) { toast('Select a Page, Component or Web Service first.','warning'); return; }
-    const requiredWrite = ['page','component'].includes(art.kind) ? 'component:write' : ['ws.easy','ws.java'].includes(art.kind) ? 'webservice:write' : null;
+    const requiredWrite = ['page','component','shared.js','shared.css'].includes(art.kind) ? 'component:write' : ['ws.easy','ws.java','ws.package'].includes(art.kind) ? 'webservice:write' : null;
     if (!requiredWrite || !permissionAllows(requiredWrite)) { toast('Your project access profile does not allow committing this source type.','error'); return; }
     if (['page','component'].includes(art.kind)) {
-      const htmlPaths = Object.keys(state.activeFiles).filter(p=>p.toLowerCase().endsWith('.html'));
+      try { syncUiArtifactDefinitionFromForm(); }
+      catch (error) { toast(error.message,'warning'); return; }
+      const htmlPaths = Object.keys(state.activeFiles).filter(p=>p.toLowerCase().endsWith('.html') || p.toLowerCase().endsWith('.htm'));
       if (htmlPaths.length !== 1) { toast('A Page or Component folder must contain exactly one HTML entry point.','error'); return; }
       // Keep references synchronized with every CSS and JS file in the source folder.
       const htmlPath = htmlPaths[0];
       let html = state.activeFiles[htmlPath] || '';
+      const insertIntoHtml = (source, closeTag, openTag, markup, mode) => {
+        const closePattern = new RegExp(`</${closeTag}\\s*>`, 'i');
+        if (closePattern.test(source)) return source.replace(closePattern, `${markup}\n</${closeTag}>`);
+        const openPattern = new RegExp(`<${openTag}\\b[^>]*>`, 'i');
+        if (openPattern.test(source)) {
+          return mode === 'after-open'
+            ? source.replace(openPattern, match => `${match}\n${markup}`)
+            : source.replace(openPattern, `${markup}\n$&`);
+        }
+        return mode === 'append' ? `${source}\n${markup}\n` : `${markup}\n${source}`;
+      };
       for (const path of Object.keys(state.activeFiles)) {
         if (path.toLowerCase().endsWith('.css')) {
           const href = path.replace(/\\/g,'/');
-          if (!html.includes(`href="${href}"`) && !html.includes(`href='${href}'`)) html = html.replace('</head>', `  <link rel="stylesheet" href="${href}">\n</head>`);
+          if (!html.includes(`href="${href}"`) && !html.includes(`href='${href}'`)) {
+            html = insertIntoHtml(html, 'head', 'head', `  <link rel="stylesheet" href="${href}">`, 'before-open');
+          }
         }
-        if (path.toLowerCase().endsWith('.js')) {
+        if (path.toLowerCase().endsWith('.js') || path.toLowerCase().endsWith('.mjs')) {
           const src = path.replace(/\\/g,'/');
-          if (!html.includes(`src="${src}"`) && !html.includes(`src='${src}'`)) html = html.replace('</body>', `  <script src="${src}" defer></script>\n</body>`);
+          if (!html.includes(`src="${src}"`) && !html.includes(`src='${src}'`)) {
+            html = insertIntoHtml(html, 'body', 'body', `  <script src="${src}" defer></script>`, 'after-open');
+          }
         }
       }
       state.activeFiles[htmlPath] = html;
+    }
+    if (['ws.easy','ws.java','ws.package'].includes(art.kind)) {
+      try { syncServiceFileFromForm(); }
+      catch (error) { toast(error.message,'warning'); return; }
+      if (['ws.java','ws.package'].includes(art.kind)) {
+        for (const path of Object.keys(state.activeFiles)) {
+          if (path.toLowerCase().endsWith('.java')) {
+            state.activeFiles[path] = ensureJaliUtilsJavaImport(state.activeFiles[path]);
+          }
+        }
+      }
+    }
+    if (['shared.js','shared.css'].includes(art.kind)) {
+      try { syncSharedLibraryManifestFromForm(); }
+      catch (error) { toast(error.message,'warning'); return; }
     }
     const message = $('#commit-message')?.value?.trim() || '';
     const purpose = $('#commit-purpose')?.value?.trim() || state.pendingArtifactPurpose || 'Project Page or Component source';
@@ -1887,9 +4055,12 @@
     try {
       const result=await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(art.kind)}/${encodeURIComponent(art.name)}/commit`,{method:'POST',body:JSON.stringify(payload)});
       closeModal(true);
-      state.editorEditable=false; state.serviceEditable=false; state.editorDirty=false; state.pendingArtifactPurpose='';
+      state.editorEditable=false; state.serviceEditable=false; state.libraryEditable=false; state.editorDirty=false; state.pendingArtifactPurpose='';
       await refreshArtifacts(); await refreshDependencyGraph();
+      if (['ws.easy','ws.java'].includes(art.kind)) await refreshServiceMetadata();
       await loadArtifactSource(art.kind,art.name,result?.version?.version);
+      if (['ws.easy','ws.java','ws.package'].includes(art.kind)) state.activeFilePath = art.kind==='ws.easy'?'service.json':art.kind==='ws.package'?(state.activeFilePaths.find(path=>path.toLowerCase().endsWith('.java')) || 'package.json'):`src/${art.name}.java`;
+      if (['shared.js','shared.css'].includes(art.kind)) state.activeFilePath = state.activeFilePaths.find(path=>path.toLowerCase().endsWith(art.kind==='shared.js'?'.js':'.css')) || 'library.json';
       render();
       toast(`Committed ${art.name} ${result?.version?.version || ''}`,'success');
     } catch(error) { toast('Commit failed: '+error.message,'error'); }
@@ -1909,11 +4080,15 @@
     if (!permissionAllows('component:write')) { toast('Your project access profile does not allow UI source changes.','error'); return; }
     const ext = $('#new-source-ext')?.value || 'css';
     const base = $('#new-source-name')?.value?.trim() || '';
-    if (!base || base.includes('/') || base.includes('\\') || base.includes('..')) { toast('Enter a simple file name without path separators.','warning'); return; }
-    const fileName = base.toLowerCase().endsWith('.'+ext) ? base : `${base}.${ext}`;
+    const normalized = base.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const segments = normalized.split('/');
+    if (!normalized || normalized.length > 300 || segments.some(part=>!part || part==='.' || part==='..' || !/^[A-Za-z0-9._ -]+$/.test(part))) {
+      toast('Enter a safe relative file path such as forms/profile or layout/main.','warning'); return;
+    }
+    const fileName = normalized.toLowerCase().endsWith('.'+ext) ? normalized : `${normalized}.${ext}`;
     const path = `${ext === 'css' ? 'css' : 'js'}/${fileName}`;
-    if (state.activeFiles[path]) { toast('That file already exists.','warning'); return; }
-    state.activeFiles[path] = ext === 'css' ? `/* ${fileName} */\n` : `// ${fileName}\n`;
+    if (Object.keys(state.activeFiles).some(existing=>existing.toLowerCase()===path.toLowerCase())) { toast('That file already exists.','warning'); return; }
+    state.activeFiles[path] = ext === 'css' ? `/* ${fileName.split('/').pop()} */\n` : `// JaliUtils is injected globally by the Jali runtime.\n// ${fileName.split('/').pop()}\n`;
     state.activeFilePaths = Object.keys(state.activeFiles);
     state.activeFilePath = path;
     state.editorDirty = true;
@@ -2182,6 +4357,13 @@
           await refreshDatabaseMetadata();
           await refreshDatabaseHistory();
           await refreshArtifacts();
+          await refreshDependencyGraph();
+          await refreshServiceMetadata();
+          const changedServices = (state.serviceCompatibility || []).filter(item => item.status === 'warning' || item.status === 'error');
+          if (changedServices.length) {
+            const errors = changedServices.filter(item=>item.status==='error').length;
+            toast(`${changedServices.length} Easy Web Service(s) need review after this procedure change (${errors} mapping error(s)).`, errors?'error':'warning');
+          }
           const firstObject = (result.versions || []).find(v => ['table','procedure','view','function'].includes(String(v.kind||'').toLowerCase()));
           if (firstObject && firstObject.deleted !== true && (result.versions || []).length === 1) {
             state.dbObjectTab = 'objects';
@@ -2367,8 +4549,40 @@
   async function selectVcArtifact(kind,name) {
     state.vcArtifact=name;
     state.activeArtifact=artifacts.find(a=>a.kind===kind&&a.name===name)||null;
-    try { await loadVersionHistory(kind,name); } catch(error) { state.vcVersions=[]; toast(error.message,'error'); }
+    const key=`${kind}|${name}`;
+    state.vcOpenTabs=state.vcOpenTabs.filter(tab=>tab!==key).concat(key);
+    state.vcDetailTab='versions'; state.vcCodeVersion=null; state.vcCodeFiles={}; state.vcCodePath=null;
+    try { await Promise.all([loadVersionHistory(kind,name),refreshDependencyGraph()]); }
+    catch(error) { state.vcVersions=[]; toast(error.message,'error'); }
     render();
+  }
+
+  async function loadVcVersionCode(version) {
+    if(!state.activeArtifact) return;
+    const {kind,name}=state.activeArtifact;
+    const base=`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
+    const listing=await jaliApi(base+'/files');
+    const paths=Array.isArray(listing.files)?listing.files:[];
+    const files={};
+    await Promise.all(paths.map(async path=>{
+      const response=await fetch(base+'/file?path='+encodeURIComponent(path),{credentials:'same-origin',headers:{Accept:'text/plain'}});
+      const text=await response.text();
+      if(!response.ok) throw new Error(text||`Could not load ${path}`);
+      files[path]=text;
+    }));
+    state.vcCodeVersion=version; state.vcCodeFiles=files; state.vcCodePath=paths[0]||null; state.vcDetailTab='code'; render();
+  }
+
+  async function refreshEnvironmentArtifacts() {
+    if(!state.project) { state.productionArtifacts=[]; return []; }
+    try {
+      const result=await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/deployments/environment/artifacts?environment=PRODUCTION`);
+      state.productionArtifacts=Array.isArray(result.artifacts)?result.artifacts:[];
+    } catch(error) {
+      state.productionArtifacts=[];
+      if(error.status!==403) console.warn('Production artifact inventory unavailable:',error);
+    }
+    return state.productionArtifacts;
   }
 
 
@@ -2538,13 +4752,35 @@
     const action=e.target.closest('[data-action]');
     if (!action) return;
     const a=action.dataset.action;
-    const intercept=new Set(['save-preferences','setting-section','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','refresh-artifacts','activate-stage-version','stage-plan','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-db-object','new-project-confirm','template-import','template-export','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-env']);
+    const intercept=new Set(['menu-file','menu-edit','menu-view','menu-go','menu-run','menu-help','execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
     if (!intercept.has(a)) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
     try {
       switch(a) {
-        case 'save-preferences': localStorage.setItem('jali-theme',state.theme); localStorage.setItem('jali-locale',state.locale); toast('Preferences saved.','success'); break;
-        case 'setting-section': { const section=action.dataset.name||'General'; $$('.settings-nav button').forEach(button=>button.classList.toggle('active',button.dataset.name===section)); const content=$('.settings-content'); if(content && section!=='Appearance') { const notice=content.querySelector('.notice-box'); if(notice) notice.textContent=section+' settings are not connected to a server-side configuration API yet.'; } break; }
+        case 'menu-file': case 'menu-edit': case 'menu-view': case 'menu-go': case 'menu-run': case 'menu-help':
+          showWorkbenchMenu(a.slice(5)); break;
+        case 'execute-command': await executeWorkbenchCommand(action.dataset.command); break;
+        case 'command-search-open-result': await openWorkspaceSearchResult(state.workspaceResults[Number(action.dataset.index)]); hideCommandResults(); break;
+        case 'save-preferences':
+          updateAppearancePreference('theme',state.theme);
+          updateAppearancePreference('accent',state.accent);
+          updateAppearancePreference('fontScale',$('#setting-font-scale')?.value ?? state.fontScale);
+          updateAppearancePreference('navbarSide',$('#setting-navbar-side')?.value ?? state.navbarSide);
+          updateAppearancePreference('locale',$('#settings-language')?.value ?? state.locale);
+          render(); toast('Appearance preferences saved in this browser.','success'); break;
+        case 'save-settings': await saveServerSettings(); break;
+        case 'refresh-settings': try { await loadSettings(); render(); toast('Server settings reloaded.','success'); } catch(error) { render(); toast(error.message,'error'); } break;
+        case 'set-accent': updateAppearancePreference('accent',action.dataset.accent); render(); break;
+        case 'setting-section': state.settingsSection=action.dataset.name||'General'; render(); break;
+        case 'refresh-docs': await refreshDocumentation(); break;
+        case 'refresh-project-docs': try { await loadProjectDocumentation(true); state.projectDocsError=''; render(); toast('Project documentation regenerated from Stage metadata.','success'); } catch(error) { state.projectDocsError=error.message; render(); toast(error.message,'error'); } break;
+        case 'docs-mode': state.docsMode=action.dataset.mode==='project'?'project':'ecosystem'; if(state.docsMode==='project' && (!state.projectDocs || state.projectDocsProject!==state.project)) { try { await loadProjectDocumentation(); } catch(error) { state.projectDocsError=error.message; } } render(); break;
+        case 'docs-section': { const id=action.dataset.id==='database'?'project-doc-database':action.dataset.id==='artifacts'?'project-doc-artifacts':action.dataset.id==='relations'?'project-doc-relations':'project-doc-overview'; document.getElementById(id)?.scrollIntoView({behavior:'smooth',block:'start'}); break; }
+        case 'docs-search-open': { const item=searchDocumentation(state.docsSearch)[Number(action.dataset.index)]; await openWorkspaceSearchResult(item); break; }
+        case 'clear-docs-search': state.docsSearch=''; render(); break;
+        case 'search-filter': state.searchFilter=action.dataset.filter||'All'; render(); break;
+        case 'search-open-result': { const visible=(state.workspaceResults||[]).filter(result=>state.searchFilter==='All'||result.category===state.searchFilter); await openWorkspaceSearchResult(visible[Number(action.dataset.index)]); break; }
+        case 'refresh-workspace-search': await runWorkspaceSearch(state.workspaceSearch); break;
         case 'commit-sql-script': await executeVersionedSqlScript(); break;
         case 'open-db-definition-in-query': openDbDefinitionInQuery(); break;
         case 'install-back': case 'install-check-status': case 'install-connect-db': case 'install-check-migrations': case 'install-apply-migrations': case 'install-next-admin': case 'install-create-admin': case 'install-complete': await handleInstallerAction(a); break;
@@ -2592,7 +4828,7 @@
           saveActiveQueryDraft();
           state.project=action.dataset.code; state.dbActualName=''; state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.vcVersions=[]; state.dependencies=[]; state.dbSelectedObject=null; state.dbSelectedDeleted=false; state.dbSelectedColumns=[]; state.dbSelectedRows=null; state.queryResult=null; state.queryError='';
           state.dbQueryTabs=null; state.activeDbQueryTabId=null; state.nextDbQueryId=2; ensureQueryTabs();
-          state.filePath=[state.project,state.env==='STAGE'?'stage':'production'];
+          state.filePath=[]; state.fileEntries=[]; state.fileHistory=[]; state.fileFuture=[];
           await refreshWorkspace(); if(!canOpenView(state.view)) state.view='dashboard'; render(); toast(`Project context changed to ${state.project}`,'success'); break;
         case 'project-workspace': state.view='ui'; await refreshWorkspace(); render(); break;
         case 'refresh-projects': await refreshProjects(true); render(); toast('Project list refreshed.','success'); break;
@@ -2601,16 +4837,65 @@
         case 'builder-refresh': await refreshArtifacts(); render(); break;
         case 'builder-kind': { state.builderKind=action.dataset.kind; state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.sourceLoaded=false; state.editorEditable=false; await refreshArtifacts(); const first=artifacts.find(a=>a.kind===state.builderKind && a.activeVersion); if(first) await openArtifactInBuilder(first.kind,first.name); else render(); break; }
         case 'open-artifact': await openArtifactInBuilder(action.dataset.kind,action.dataset.name); break;
+        case 'edit-artifact': {
+          if (!state.activeArtifact || !['page','component'].includes(state.activeArtifact.kind)) {
+            toast('Open a Page or Component before editing its source.','warning');
+            break;
+          }
+          if (!permissionAllows('component:write')) {
+            toast('Your project access profile does not allow UI source changes.','error');
+            break;
+          }
+          if (!state.sourceLoaded) {
+            toast('Source files are still loading. Refresh the artifact and try again.','warning');
+            break;
+          }
+          state.editorEditable = true;
+          state.editorDirty = false;
+          render();
+          $('#code-input')?.focus();
+          toast('Source editor unlocked. Edit the file, then Commit to create a new version.','success');
+          break;
+        }
         case 'open-service-artifact': await openServiceInEditor(action.dataset.kind,action.dataset.name); break;
+        case 'edit-service': state.serviceEditable=true; state.editorDirty=false; render(); $('#code-input')?.focus(); break;
+        case 'test-service': openServiceTestDialog(); break;
+        case 'run-service-test': await runServiceTest(); break;
+        case 'refresh-service-metadata': await refreshServiceMetadata(); await refreshDependencyGraph(); render(); break;
+        case 'add-java-input': addJavaInput(); break;
+        case 'review-procedure-change': applySelectedProcedure(); toast('Procedure mappings refreshed. Review the new defaults, then commit a new Web Service version.','success'); break;
+        case 'remove-java-input': removeJavaInput(action.dataset.index); break;
         case 'select-source-file': state.activeFilePath=action.dataset.path; render(); break;
+        case 'select-package-file': state.activeFilePath=action.dataset.path; render(); break;
+        case 'select-shared-file': state.activeFilePath=action.dataset.path; render(); break;
+        case 'open-shared-artifact': await openSharedArtifact(action.dataset.kind,action.dataset.name); break;
+        case 'edit-shared-artifact': if(state.activeArtifact){state.libraryEditable=true;state.serviceEditable=state.activeArtifact.kind==='ws.package';render();} break;
+        case 'new-shared-artifact': { const tab=state.libraryTab; if(!permissionAllows(tab==='java'?'webservice:write':'component:write')){toast('Your project access profile does not allow library changes.','error');break;} const isJava=tab==='java'; const isJs=tab==='js'; openModal(isJava?'Create Java Package':isJs?'Create JavaScript Library':'Create CSS Library',`<label>Name<input id="new-shared-name" placeholder="${isJava?'SharedUtilities':isJs?'DateTools':'ThemeTokens'}"></label>${isJava?'<label>Java namespace<input id="new-shared-package" placeholder="com.myapp.shared"></label>':''}<label>Purpose<textarea id="new-shared-purpose" rows="3" placeholder="Reusable code shared across this project"></textarea></label><div class="notice-line">Jali will create the initial source file and manifest. Commit to save the first immutable version in the shared Stage folder.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-shared-artifact">Create library</button>`); break; }
+        case 'create-shared-artifact': createSharedArtifact(); break;
+        case 'discard-shared-artifact': { if(!state.activeArtifact)break; const kind=state.activeArtifact.kind,name=state.activeArtifact.name;state.libraryEditable=false;state.serviceEditable=false;await loadArtifactSource(kind,name);render();toast('Uncommitted library changes discarded.','success');break; }
+        case 'commit-shared-artifact': if(!state.activeArtifact || !permissionAllows(state.activeArtifact.kind==='ws.package'?'webservice:write':'component:write')){toast('Your project access profile does not allow committing this library.','error');break;} openModal('Commit shared library',`<label>Commit message<input id="commit-message" placeholder="Describe what changed"></label><label>Purpose<textarea id="commit-purpose" rows="3" placeholder="Why this library change is needed"></textarea></label><div class="notice-line">This creates a new immutable Stage version and updates dependency compatibility checks.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="confirm-source-commit">Commit version</button>`); break;
+        case 'add-shared-file': openModal(state.activeArtifact?.kind==='shared.js'?'Add JavaScript file':'Add CSS file',`<label>File name<input id="new-shared-file-name" placeholder="${state.activeArtifact?.kind==='shared.js'?'formatters':'tokens'}"></label><div class="notice-line">The new file is added under src/ and can be selected as the library entry file or imported from another source file.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-shared-file">Add file</button>`); break;
+        case 'create-shared-file': addSharedLibraryFile(); break;
+        case 'remove-shared-file': removeSharedLibraryFile(action.dataset.path); break;
+        case 'suggest-shared-import': await openSharedImportSuggestion(); break;
+        case 'confirm-shared-import': await confirmSharedImport(); break;
+        case 'suggest-java-package-imports': await suggestJavaPackageImports(); break;
+        case 'add-java-class': if(!state.activeArtifact || state.activeArtifact.kind!=='ws.package'){toast('Open a custom package first.','warning');break;} openModal('Add Java class',`<label>Class name<input id="new-package-class-name" placeholder="UserManager"></label><label>Optional subpackage<input id="new-package-subpackage" placeholder="models or services.internal"></label><div class="notice-line">Leave subpackage empty to use the root namespace. Nested subpackages are created automatically.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-java-package-class">Add class</button>`); break;
+        case 'create-java-package-class': createJavaPackageClass(); break;
+        case 'remove-package-file': removeJavaPackageFile(action.dataset.path); break;
         case 'new-artifact':
           if (!permissionAllows('component:write')) { toast('Your project access profile does not allow UI source changes.','error'); break; }
-          openModal(`Create ${state.builderKind==='component'?'Component':'Page'}`,`<label>Name<input id="new-artifact-name" placeholder="${state.builderKind==='component'?'SiteHeader':'Dashboard'}"></label><label>Purpose<input id="new-artifact-purpose" placeholder="Describe the responsibility of this source folder"></label><div class="notice-line">Jali will create one index.html, css/main.css and js/main.js. The HTML will reference both assets automatically.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-artifact-folder">Create folder</button>`); break;
+          if (state.builderKind==='component') {
+            openModal('Create Component',`<label>Name<input id="new-artifact-name" placeholder="SiteCard"></label><label>Purpose<input id="new-artifact-purpose" placeholder="Reusable card for product summaries"></label><label>Custom tag<input id="new-component-tag-name" placeholder="card (defaults from name)"></label><label>Custom attributes<input id="new-component-attributes" placeholder="title, image, price"></label><label>Optional access code<input id="new-component-access-code" inputmode="numeric" placeholder="Leave empty to allow always"></label><div class="notice-line">Jali will create component.json, one index.html template, css/main.css and js/main.js. Component attributes are used as #attribute-name# tokens. access-code is controlled by the Component definition.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-artifact-folder">Create Component</button>`);
+          } else {
+            openModal('Create Page',`<label>Name<input id="new-artifact-name" placeholder="Dashboard"></label><label>Purpose<input id="new-artifact-purpose" placeholder="Describe the responsibility of this Page"></label><label>Page context<input id="new-page-context" placeholder="/dashboard (defaults from name)"></label><label class="service-toggle"><input type="checkbox" id="new-page-required-authentication" checked> Required to be authenticated</label><label class="service-toggle"><input type="checkbox" id="new-page-required-authorization" checked> Required to be authorized</label><div class="notice-line">Jali creates one index.html, page.json, css/main.css and js/main.js. Turn both access checkboxes off for a public Page.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-artifact-folder">Create Page</button>`);
+          }
+          break;
         case 'new-source-file':
           if (!permissionAllows('component:write')) { toast('Your project access profile does not allow UI source changes.','error'); break; }
-          openModal('Add source file',`<label>File type<select id="new-source-ext"><option value="css" ${action.dataset.ext!=='js'?'selected':''}>CSS</option><option value="js" ${action.dataset.ext==='js'?'selected':''}>JavaScript</option></select></label><label>File name<input id="new-source-name" placeholder="layout or interactions"></label><div class="notice-line">The file will be placed in its CSS or JavaScript folder and automatically referenced from the single HTML entry point when committed.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-source-file">Add file</button>`); break;
+          openModal('Add source file',`<label>File type<select id="new-source-ext"><option value="css" ${action.dataset.ext!=='js'?'selected':''}>CSS</option><option value="js" ${action.dataset.ext==='js'?'selected':''}>JavaScript</option></select></label><label>Relative file path<input id="new-source-name" placeholder="layout or forms/profile"></label><div class="notice-line">The file is placed under css/ or js/. Subfolders are supported. Jali adds a reference to the single HTML entry point when committed.</div>`, `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-source-file">Add file</button>`); break;
         case 'commit-artifact': case 'commit-service':
-          if (!permissionAllows(state.activeArtifact && ['page','component'].includes(state.activeArtifact.kind) ? 'component:write' : 'webservice:write')) { toast('Your project access profile does not allow committing this source.','error'); break; }
+          if (!permissionAllows(state.activeArtifact && ['page','component','shared.js','shared.css'].includes(state.activeArtifact.kind) ? 'component:write' : 'webservice:write')) { toast('Your project access profile does not allow committing this source.','error'); break; }
           openModal('Commit source changes',`<label>Commit message<input id="commit-message" placeholder="Describe what changed"></label><label>Purpose<textarea id="commit-purpose" rows="3" placeholder="Why this change is needed"></textarea></label><div class="notice-line">Files and UI-selected dependency versions will be serialized into Jali's versioned commit request. No JSON is required from the user.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="confirm-source-commit">Commit version</button>`); break;
         case 'discard-artifact': case 'discard-service': {
           if (!state.activeArtifact) break;
@@ -2621,12 +4906,19 @@
         case 'show-dependency-graph': case 'ack-log': await showDependencyGuidance(); break;
         case 'acknowledge-dependency': await acknowledgeDependency(action); break;
         case 'create-artifact-folder': await createArtifactFolder(); break;
+        case 'set-root-page': await setProjectRootPage(); break;
         case 'create-source-file': addNewSourceFile(); break;
         case 'new-service': {
           if (!permissionAllows('webservice:write')) { toast('Your project access profile does not allow Web Service changes.','error'); break; }
+          if (state.serviceTab==='packages') {
+            openModal('Create Custom Java Package',`<label>Package artifact name<input id="new-package-name" placeholder="SharedUtilities"></label><label>Java package namespace<input id="new-package-package" placeholder="com.myapp.shared"></label><label>Purpose<textarea id="new-package-purpose" rows="3" placeholder="Reusable business logic, models or utilities"></textarea></label><div class="notice-line">Jali creates a versioned Java library with an initial Example class. Add more classes after creation. The package is compiled when committed and can be selected by Java Modules.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-service-folder">Create package</button>`);
+            break;
+          }
+          await refreshServiceMetadata();
           const easy=state.serviceTab==='easy';
+          const procedureChoices=state.serviceProcedures.map(proc=>`<option value="${esc(proc.artifactName)}" ${(!proc.versioned||!proc.activeVersion)?'disabled':''}>${esc(proc.schema+'.'+proc.name)}${proc.versioned?'':' · commit in Database first'}</option>`).join('');
           openModal(easy?'Create Easy Web Service':'Create Java Module',
-            `<label>Name<input id="new-service-name" placeholder="${easy?'GetCustomerSummary':'CustomerSummary'}"></label><label>Purpose<input id="new-service-purpose" placeholder="Describe what this service/module does"></label>${easy?'<label>HTTP route<input id="new-service-route" value="/api/example"></label><label>HTTP method<select id="new-service-method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select></label>':''}<div class="notice-line">The new source folder will be committed through Jali Version Control. Module execution and service hosting remain disabled until their runtime is implemented.</div>`,
+            `<label>Name<input id="new-service-name" placeholder="${easy?'GetCustomerSummary':'CustomerSummary'}"></label><label>Purpose<input id="new-service-purpose" placeholder="Describe what this service/module does"></label><label>HTTP method<select id="new-service-method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label><label>Endpoint path<input id="new-service-route" value="/api/${easy?'getCustomerSummary':'customerSummary'}"></label>${easy?`<label>Stage stored procedure<select id="new-service-procedure"><option value="">Select a committed procedure…</option>${procedureChoices}</select></label><div class="notice-line">Select an existing, committed Stage stored procedure. Jali will generate one input mapping for every procedure parameter. Map each input to BODY, URL or a default value after creation.</div>`:`<div class="notice-line">A Java module is created with the mandatory JaliUtils imports, a JaliModule class skeleton, and an editable declaration panel for its inputs.</div>`}`,
             `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-service-folder">Create source</button>`);
           break;
         }
@@ -2637,14 +4929,45 @@
           if(!permissionAllows('component:write')){toast('Your project access profile is read-only for UI Builder.','warning');break;}
           const v=$('#dep-version')?.value; if(state.depCandidate&&v){state.dependencies=state.dependencies.filter(d=>!(d.kind===state.depCandidate.kind&&d.name===state.depCandidate.name));state.dependencies.push({kind:state.depCandidate.kind,name:state.depCandidate.name,version:v});state.depCandidate=null;state.depSearch='';render();toast('Dependency pinned to '+v,'success');} break;
         }
+        case 'select-vc-category': state.vcCategory=selectVcCategory(action.dataset.category); render(); break;
+        case 'select-vc-detail-tab': state.vcDetailTab=['versions','dependencies','code'].includes(action.dataset.tab)?action.dataset.tab:'versions'; render(); break;
+        case 'select-vc-code-file': state.vcCodePath=action.dataset.path; render(); break;
+        case 'vc-view-code': await loadVcVersionCode(action.dataset.version); break;
+        case 'close-vc-tab': {
+          const key=`${action.dataset.kind}|${action.dataset.name}`;
+          state.vcOpenTabs=state.vcOpenTabs.filter(tab=>tab!==key);
+          if(state.activeArtifact?.kind===action.dataset.kind&&state.activeArtifact?.name===action.dataset.name){
+            const next=state.vcOpenTabs[state.vcOpenTabs.length-1];
+            if(next){const [kind,name]=next.split('|');await selectVcArtifact(kind,name);break;}
+            state.activeArtifact=null;state.vcVersions=[];state.vcCodeFiles={};state.vcCodeVersion=null;
+          }
+          render(); break;
+        }
+        case 'toggle-vc-folder': action.closest('.vc-tree-group')?.classList.toggle('collapsed'); break;
         case 'select-vc-artifact': await selectVcArtifact(action.dataset.kind || (artifacts.find(x=>x.name===action.dataset.name)?.kind || 'page'),action.dataset.name); break;
         case 'refresh-artifacts': await refreshArtifacts(); await refreshDependencyGraph(); render(); break;
         case 'activate-stage-version': {
-          const version=action.closest('.version-row')?.querySelector('.version-info b')?.textContent?.split(' ')[0];
+          const version=action.dataset.version || action.closest('.version-row')?.querySelector('.version-info b')?.textContent?.split(' ')[0];
           const kind=state.activeArtifact?.kind, name=state.activeArtifact?.name;
           if(!kind||!name||!version) break;
           await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/activate`,{method:'POST',body:JSON.stringify({version})});
           await refreshArtifacts(); await loadVersionHistory(kind,name); await refreshDependencyGraph(); render(); toast('Stage active version changed.','success'); break;
+        }
+        case 'select-deploy-environment': state.deployEnvironment=action.dataset.environment==='PRODUCTION'?'PRODUCTION':'STAGE';state.deploySelected=null;await refreshEnvironmentArtifacts();render();break;
+        case 'select-deploy-category': state.deployCategory=selectVcCategory(action.dataset.category);render();break;
+        case 'select-deploy-artifact': state.deploySelected={kind:action.dataset.kind,name:action.dataset.name};render();break;
+        case 'refresh-environments': await refreshArtifacts();await refreshEnvironmentArtifacts();await refreshDependencyGraph();render();break;
+        case 'promote-production-artifact': {
+          const kind=action.dataset.kind,name=action.dataset.name,version=action.dataset.version;
+          if(!kind||!name||!version)break;
+          if(!window.confirm(`Promote ${kind}/${name} ${version} to Production? Database artifacts apply schema definitions only; table rows are not copied.`))break;
+          const result=await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/deployments/production/promote`,{method:'POST',body:JSON.stringify({kind,name,version})});
+          await refreshEnvironmentArtifacts();render();toast(`Promoted ${name} ${version} to Production (${result.databaseObjectsApplied||0} database batches).`,'success');break;
+        }
+        case 'promote-production-all': {
+          if(!window.confirm(`Promote the entire active Stage artifact set for ${state.project} to Production? This applies schema changes only and never copies table rows.`))break;
+          const result=await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/deployments/production/promote-all`,{method:'POST',body:JSON.stringify({confirmProjectCode:state.project})});
+          await refreshEnvironmentArtifacts();render();toast(`Promoted ${result.artifactCount} artifacts to Production.`,'success');break;
         }
         case 'stage-plan': {
           const notes=window.prompt('Deployment notes for this Stage release:','Stage deployment from Jali Workbench');
@@ -2663,6 +4986,8 @@
         case 'refresh-deployments': await refreshDeployments(); render(); break;
         case 'verify-deployment': await verifyDeployment(action.dataset.code); break;
         case 'open-vc-source': if(state.activeArtifact) await openArtifactInBuilder(state.activeArtifact.kind,state.activeArtifact.name); else {state.view='ui';render();} break;
+        case 'open-vc-service': if(state.activeArtifact) await openServiceInEditor(state.activeArtifact.kind,state.activeArtifact.name); break;
+        case 'open-vc-library': if(state.activeArtifact) await openSharedArtifact(state.activeArtifact.kind,state.activeArtifact.name); break;
         case 'open-db-object': await openDatabaseObject(action.dataset.kind,action.dataset.name,action.dataset.schema || 'dbo'); break;
         case 'db-object-tab': state.dbDetailTab=action.dataset.tab||'columns'; if(state.dbDetailTab==='data') await loadDatabaseRows(0); if(state.dbDetailTab==='history') await loadDbObjectVersions(); render(); break;
         case 'db-browse-data': state.dbDetailTab='data'; await loadDatabaseRows(0); break;
@@ -2684,15 +5009,56 @@
         case 'db-open-query': await switchDatabaseWorkspaceTab('query'); break;
         case 'open-stage': openStageInNewTab(); break;
         case 'open-prod': openProductionInNewTab(); break;
-        case 'file-select': state.selectedFile=action.dataset.name; render(); break;
-        case 'file-open-selected': { const node=resolveFs(state.filePath); const item=node?.children?.[state.selectedFile]; if(item){ const pseudo={dataset:{name:state.selectedFile,type:item.type}}; openFileItem(pseudo); } break; }
-        case 'file-back': if(state.fileHistory.length){state.fileFuture.push([...state.filePath]);state.filePath=state.fileHistory.pop();state.selectedFile=null;render();} break;
-        case 'file-forward': if(state.fileFuture.length){state.fileHistory.push([...state.filePath]);state.filePath=state.fileFuture.pop();state.selectedFile=null;render();} break;
-        case 'file-up': if(state.filePath.length>1){state.fileHistory.push([...state.filePath]);state.fileFuture=[];state.filePath.pop();state.selectedFile=null;render();} break;
-        case 'file-breadcrumb': {const idx=Number(action.dataset.index);if(Number.isInteger(idx)&&idx>=0&&idx<state.filePath.length-1){state.fileHistory.push([...state.filePath]);state.fileFuture=[];state.filePath=state.filePath.slice(0,idx+1);state.selectedFile=null;render();}break;}
-        case 'file-refresh': render(); break;
+        case 'file-select': updateFileSelection(action.dataset.path); break;
+        case 'file-open-selected': {
+          const item=state.fileEntries.find(entry=>entry.path===state.selectedFile);
+          if(item) await openFileItem(item);
+          break;
+        }
+        case 'file-back':
+          if(state.fileHistory.length){state.fileFuture.push([...state.filePath]);state.filePath=state.fileHistory.pop();state.selectedFile=null;await loadFileDirectory();render();}
+          break;
+        case 'file-forward':
+          if(state.fileFuture.length){state.fileHistory.push([...state.filePath]);state.filePath=state.fileFuture.pop();state.selectedFile=null;await loadFileDirectory();render();}
+          break;
+        case 'file-up':
+          if(state.filePath.length){state.fileHistory.push([...state.filePath]);state.fileFuture=[];state.filePath.pop();state.selectedFile=null;await loadFileDirectory();render();}
+          break;
+        case 'file-breadcrumb': {
+          const idx=Number(action.dataset.index);
+          if(idx===-1){state.fileHistory.push([...state.filePath]);state.fileFuture=[];state.filePath=[];state.selectedFile=null;await loadFileDirectory();render();}
+          else if(Number.isInteger(idx)&&idx>=0&&idx<state.filePath.length-1){state.fileHistory.push([...state.filePath]);state.fileFuture=[];state.filePath=state.filePath.slice(0,idx+1);state.selectedFile=null;await loadFileDirectory();render();}
+          break;
+        }
+        case 'file-refresh': await loadFileDirectory(); render(); break;
         case 'file-mode': state.fileMode=action.dataset.mode==='list'?'list':'grid';render();break;
-        case 'file-env': state.env=action.dataset.env==='PRODUCTION'?'PRODUCTION':'STAGE';state.filePath=[state.filePath[0]||'JALITEST',state.env==='STAGE'?'stage':'production'];state.selectedFile=null;state.fileHistory=[];state.fileFuture=[];render();break;
+        case 'file-open-writable': state.filePath=['writable'];state.selectedFile=null;state.fileHistory=[];state.fileFuture=[];await loadFileDirectory();render();break;
+        case 'file-upload': $('#file-upload-input')?.click(); break;
+        case 'file-new-folder': openNewProjectFolderDialog(); break;
+        case 'file-create-folder': {
+          const name=$('#file-new-folder-name')?.value?.trim()||'';
+          if(!name) { toast('Enter a folder name.','warning'); break; }
+          await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/files/folders`,{method:'POST',body:JSON.stringify({path:currentFilePath(),name})});
+          closeModal(true);await loadFileDirectory();render();toast('Folder created.','success');break;
+        }
+        case 'file-rename-selected': openRenameProjectFileDialog(); break;
+        case 'file-rename-selected-confirm': {
+          const newName=$('#file-rename-name')?.value?.trim()||'';
+          await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/files/rename`,{method:'PATCH',body:JSON.stringify({path:action.dataset.path,newName})});
+          closeModal(true);state.selectedFile=null;await loadFileDirectory();render();toast('File renamed.','success');break;
+        }
+        case 'file-delete-selected': {
+          const selected=state.fileEntries.find(entry=>entry.path===state.selectedFile);
+          if(!selected) break;
+          if(!window.confirm(`Delete ${selected.name}? Folders must be empty.`)) break;
+          await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/files?path=${encodeURIComponent(selected.path)}`,{method:'DELETE'});
+          state.selectedFile=null;await loadFileDirectory();render();toast('Entry deleted.','success');break;
+        }
+        case 'file-download-selected': {
+          const path=action.dataset.path || state.selectedFile;
+          if(path) await downloadProjectFile(path);
+          break;
+        }
         case 'insert-db-row': openInsertRowDialog(); break;
         case 'save-db-insert': {const obj=state.dbSelectedObject;const values={};$$('[data-insert-column]').forEach(input=>{const val=input.value; if(val!=='')values[input.dataset.insertColumn]=val;});await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/database/STAGE/tables/${encodeURIComponent(obj.schema)}/${encodeURIComponent(obj.name)}/rows`,{method:'POST',body:JSON.stringify({values})});closeModal(true);await loadDatabaseRows(state.dbRowsOffset);toast('Stage row inserted.','success');break;}
         case 'save-db-row': {const index=Number(action.dataset.rowIndex);const obj=state.dbSelectedObject;const row=state.dbSelectedRows?.rows?.[index];const values={};action.closest('tr')?.querySelectorAll('[data-row-column]').forEach(input=>values[input.dataset.rowColumn]=input.value);const key={};(state.dbSelectedRows?.primaryKey||[]).forEach(col=>key[col]=readField(row,col));await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/database/STAGE/tables/${encodeURIComponent(obj.schema)}/${encodeURIComponent(obj.name)}/rows`,{method:'PATCH',body:JSON.stringify({key,values})});await loadDatabaseRows(state.dbRowsOffset);toast('Row updated.','success');break;}
@@ -2712,7 +5078,10 @@
           const result=await jaliApi('/api/projects',{method:'POST',body:JSON.stringify({code,name,stagePort,prodPort,stageContext,prodContext,rootPage:'Home'})});
           closeModal(true);state.project=code;state.activeArtifact=null;state.activeFiles={};state.activeFilePaths=[];state.activeFilePath=null;state.vcVersions=[];state.dependencies=[];await refreshWorkspace();render();toast(`Project ${result.project?.code || code} created.`,'success');break;
         }
-        case 'template-import': case 'template-export': toast('Project template archive endpoints are not implemented yet. No files were changed.','warning'); break;
+        case 'template-export': await exportProjectTemplate(); break;
+        case 'template-import': await importProjectTemplate(); break;
+        case 'template-browse': $('#template-file-input')?.click(); break;
+        case 'refresh-server-logs': await loadServerLogs(false); break;
       }
     } catch(error) {
       console.error('Workbench action failed:',error);
@@ -2744,19 +5113,72 @@
   }, true);
 
 
-  document.addEventListener('change', async e => {
-    if(e.target.id==='project-select') {
-      saveActiveQueryDraft(); state.project=e.target.value; state.dbQueryTabs=null;state.activeDbQueryTabId='';ensureQueryTabs(); state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.vcVersions=[]; state.dependencies=[];
-      await refreshWorkspace();
-      if(!canOpenView(state.view)) state.view='dashboard';
+  document.addEventListener('click', async e => {
+    const libraryTab = e.target?.closest('[data-library-tab]');
+    if (libraryTab && $('#app')?.contains(libraryTab)) {
+      e.preventDefault();
+      const next = ['java','js','css'].includes(libraryTab.dataset.libraryTab) ? libraryTab.dataset.libraryTab : 'java';
+      state.libraryTab = next;
+      state.libraryEditable = false;
+      state.serviceEditable = false;
+      state.activeArtifact = null; state.activeFiles = {}; state.activeFilePaths = []; state.activeFilePath = null; state.sourceLoaded = false;
+      try {
+        await refreshArtifacts();
+        const kind = next==='java'?'ws.package':next==='js'?'shared.js':'shared.css';
+        const first = artifacts.find(item=>item.kind===kind && item.activeVersion) || artifacts.find(item=>item.kind===kind);
+        if (first) await openSharedArtifact(kind,first.name); else render();
+      } catch(error) { render(); toast('Could not load shared libraries: '+error.message,'error'); }
+      return;
+    }
+    const tab = e.target?.closest('[data-service-tab]');
+    if (!tab || !$('#app')?.contains(tab)) return;
+    e.preventDefault();
+    const next = tab.dataset.serviceTab === 'java' ? 'java' : 'easy';
+    if (state.serviceTab === next) return;
+    state.serviceTab = next;
+    state.serviceEditable = false;
+    state.activeArtifact = null;
+    state.activeFiles = {};
+    state.activeFilePaths = [];
+    state.activeFilePath = null;
+    state.sourceLoaded = false;
+    try {
+      await refreshServiceMetadata();
+      if (next === 'java') await refreshJavaPackageVersions();
+      const kind = next === 'easy' ? 'ws.easy' : next === 'packages' ? 'ws.package' : 'ws.java';
+      const first = artifacts.find(a=>a.kind===kind&&a.activeVersion) || artifacts.find(a=>a.kind===kind);
+      if (first) await openServiceInEditor(kind,first.name);
+      else render();
+    } catch (error) {
       render();
+      toast('Could not switch Web Services tab: '+error.message,'error');
     }
   }, true);
 
+  document.addEventListener('change', async e => {
+    if(e.target.id==='project-select') {
+      saveActiveQueryDraft(); state.project=e.target.value; state.projectDocs=null; state.projectDocsProject=''; state.projectDocsError=''; state.dbQueryTabs=null;state.activeDbQueryTabId='';ensureQueryTabs(); state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.vcVersions=[]; state.dependencies=[];
+      state.filePath=[]; state.fileHistory=[]; state.fileFuture=[]; state.fileEntries=[]; state.selectedFile=null;
+      await refreshWorkspace();
+      if(!canOpenView(state.view)) state.view='dashboard';
+      if(state.view==='files') { try { await loadFileDirectory(); } catch (_) { } }
+      render();
+    }
+    if(e.target.id==='service-procedure') applySelectedProcedure();
+  }, true);
+
   document.addEventListener('input', e => {
+    if(e.target.id==='vc-search') { state.vcSearch=e.target.value; const q=state.vcSearch.trim().toLowerCase(); $$('.vc-tree-item').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q)); $$('.vc-tree-group').forEach(group=>group.hidden=!group.querySelector('.vc-tree-item:not([hidden])')); }
+    if(e.target.id==='deploy-search') { state.deploySearch=e.target.value; const q=state.deploySearch.trim().toLowerCase(); $$('.deploy-workspace .vc-tree-item').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q)); $$('.deploy-workspace .vc-tree-group').forEach(group=>group.hidden=!group.querySelector('.vc-tree-item:not([hidden])')); }
     if(e.target.id==='service-search') {
       const q=e.target.value.toLowerCase();
       $$('.service-entry').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q));
+    }
+    if(e.target.id==='builder-search') {
+      state.builderSearch = e.target.value;
+      const q=state.builderSearch.trim().toLowerCase();
+      $$('.builder-folder-entry').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q));
+      $$('.builder-file').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q));
     }
     if(e.target.id==='project-search' || e.target.id==='users-search') {
       const q=e.target.value.toLowerCase();

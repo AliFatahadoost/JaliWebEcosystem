@@ -135,6 +135,17 @@ public final class ProjectDatabaseExplorer implements Core.Subsystem {
                 c.scale AS NumericScale,
                 c.is_nullable AS IsNullable,
                 c.is_identity AS IsIdentity,
+                c.is_computed AS IsComputed,
+                CASE WHEN EXISTS (
+                    SELECT 1
+                    FROM sys.indexes pk
+                    INNER JOIN sys.index_columns pkc
+                        ON pkc.object_id = pk.object_id
+                       AND pkc.index_id = pk.index_id
+                    WHERE pk.object_id = c.object_id
+                      AND pk.is_primary_key = 1
+                      AND pkc.column_id = c.column_id
+                ) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS IsPrimaryKey,
                 dc.definition AS DefaultDefinition
             FROM sys.columns c
             INNER JOIN sys.objects o

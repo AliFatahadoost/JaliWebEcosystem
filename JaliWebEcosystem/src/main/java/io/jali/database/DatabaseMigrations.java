@@ -3208,7 +3208,78 @@ public final class DatabaseMigrations implements Core.Subsystem {
                )
        );
        
-        migrations.sort(
+        /*
+        * --------------------------------------------------------
+        * Migration 11
+        *
+        * Project File Explorer permissions.
+        * --------------------------------------------------------
+        */
+       migrations.add(
+               new Migration(
+                       11,
+                       "Add project file explorer permissions",
+                       List.of(
+                               """
+                               INSERT INTO [Auth].[Permissions] (Code, Description)
+                               SELECT seed.Code, seed.Description
+                               FROM
+                               (
+                                   VALUES
+                                       (N'proj:*:files:read', N'Browse and download project files.'),
+                                       (N'proj:*:files:write', N'Upload and manage files in the project writable folder.')
+                               ) AS seed(Code, Description)
+                               WHERE NOT EXISTS
+                               (
+                                   SELECT 1
+                                   FROM [Auth].[Permissions] existing
+                                   WHERE existing.Code = seed.Code
+                               );
+                               """,
+                               """
+                               INSERT INTO [Auth].[RolePermissions] (RoleId, PermId)
+                               SELECT r.RoleId, p.PermId
+                               FROM [Auth].[Roles] r
+                               CROSS JOIN [Auth].[Permissions] p
+                               WHERE r.RoleName IN (N'Owner', N'ProjectAdministrator')
+                                 AND p.Code IN (N'proj:*:files:read', N'proj:*:files:write')
+                                 AND NOT EXISTS
+                                 (
+                                     SELECT 1
+                                     FROM [Auth].[RolePermissions] existing
+                                     WHERE existing.RoleId = r.RoleId
+                                       AND existing.PermId = p.PermId
+                                 );
+                               """,
+                               """
+                               INSERT INTO [Auth].[RolePermissions] (RoleId, PermId)
+                               SELECT r.RoleId, p.PermId
+                               FROM
+                               (
+                                   VALUES
+                                       (N'Developer', N'proj:*:files:read'),
+                                       (N'Developer', N'proj:*:files:write'),
+                                       (N'Reviewer', N'proj:*:files:read'),
+                                       (N'ReadOnly', N'proj:*:files:read'),
+                                       (N'DatabaseAdministrator', N'proj:*:files:read'),
+                                       (N'DeploymentManager', N'proj:*:files:read'),
+                                       (N'SecurityAdministrator', N'proj:*:files:read')
+                               ) AS seed(RoleName, PermissionCode)
+                               INNER JOIN [Auth].[Roles] r ON r.RoleName = seed.RoleName
+                               INNER JOIN [Auth].[Permissions] p ON p.Code = seed.PermissionCode
+                               WHERE NOT EXISTS
+                               (
+                                   SELECT 1
+                                   FROM [Auth].[RolePermissions] existing
+                                   WHERE existing.RoleId = r.RoleId
+                                     AND existing.PermId = p.PermId
+                               );
+                               """
+                       )
+               )
+       );
+
+       migrations.sort(
                 Comparator.comparingInt(Migration::version)
         );
 

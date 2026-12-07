@@ -14,15 +14,20 @@ import io.jali.database.DatabaseWorkbench;
 import io.jali.database.DatabaseStageDesigner;
 import io.jali.http.HTTP;
 import io.jali.installation.Installation;
+import io.jali.config.SettingsApi;
 import io.jali.logging.AuditLog;
 import io.jali.logging.Logging;
+import io.jali.logging.SystemLogsApi;
 import io.jali.projects.Projects;
+import io.jali.projects.ProjectFiles;
+import io.jali.projects.ProjectTemplates;
 import io.jali.web.StaticResources;
 import io.jali.web.WorkbenchResources;
 import io.jali.artifacts.ArtifactIndexApi;
 import io.jali.artifacts.VersionControl;
 import io.jali.deployments.DeploymentManager;
 import io.jali.runtime.StageRuntime;
+import io.jali.webservices.WebServices;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -92,6 +97,7 @@ public final class JaliApplication {
         Authentication authentication = new Authentication(database);
         Authorization authorization = new Authorization(database, authentication);
         Projects projects = new Projects(database, authentication, authorization);
+        ProjectFiles projectFiles = new ProjectFiles(projects, authentication, authorization);
         ProjectDatabaseExplorer projectDatabaseExplorer =
                 new ProjectDatabaseExplorer(
                         database,
@@ -100,14 +106,21 @@ public final class JaliApplication {
                         projects
                 );
         ArtifactStore artifactStore = new ArtifactStore(projects);
-        StageRuntime stageRuntime =
-        new StageRuntime(projects, artifactStore);
         DependencyGraph dependencyGraph = new DependencyGraph(
                 artifactStore,
                 projects,
                 authentication,
                 authorization
         );
+        WebServices webServices = new WebServices(
+                database,
+                projects,
+                artifactStore,
+                dependencyGraph,
+                authentication,
+                authorization
+        );
+        StageRuntime stageRuntime = new StageRuntime(projects, artifactStore, webServices);
         ArtifactIndex artifactIndex = new ArtifactIndex(
                 database,
                 artifactStore,
@@ -123,7 +136,10 @@ public final class JaliApplication {
                 artifactStore,
                 projects,
                 authentication,
-                authorization
+                authorization,
+                webServices,
+                artifactIndex,
+                database
         );
         AuditLog auditLog = new AuditLog(database);
         DatabaseWorkbench databaseWorkbench = new DatabaseWorkbench(
@@ -163,6 +179,10 @@ public final class JaliApplication {
                 migrations,
                 authentication
         );
+        SettingsApi settingsApi = new SettingsApi(authentication, projects);
+        ProjectTemplates projectTemplates = new ProjectTemplates(
+                projects, artifactStore, artifactIndex, database, authentication);
+        SystemLogsApi systemLogsApi = new SystemLogsApi(logging, authentication);
         StaticResources staticResources = new StaticResources();
         WorkbenchResources workbenchResources = new WorkbenchResources();
 
@@ -173,11 +193,15 @@ public final class JaliApplication {
         core.registerSubsystem("authentication", authentication);
         core.registerSubsystem("authorization", authorization);
         core.registerSubsystem("projects", projects);
+        core.registerSubsystem("project-files", projectFiles);
         core.registerSubsystem("project-database-explorer", projectDatabaseExplorer);
         core.registerSubsystem("artifact-store", artifactStore);
-        core.registerSubsystem("stage-runtime", stageRuntime);
         core.registerSubsystem("dependency-graph", dependencyGraph);
+        core.registerSubsystem("web-services", webServices);
+        core.registerSubsystem("stage-runtime", stageRuntime);
         core.registerSubsystem("artifact-index", artifactIndex);
+        core.registerSubsystem("project-templates", projectTemplates);
+        core.registerSubsystem("system-logs-api", systemLogsApi);
         core.registerSubsystem("artifact-index-api", artifactIndexApi);
         core.registerSubsystem("audit-log", auditLog);
         core.registerSubsystem("database-workbench", databaseWorkbench);
@@ -190,6 +214,7 @@ public final class JaliApplication {
 
         // Installer needs Database, DatabaseMigrations and Authentication running.
         core.registerSubsystem("installation", installation);
+        core.registerSubsystem("settings-api", settingsApi);
         core.registerSubsystem("static-resources", staticResources);
         core.registerSubsystem("workbench-resources", workbenchResources);
 
@@ -216,6 +241,9 @@ public final class JaliApplication {
             LOGGER.info("Project database explorer API is registered under /api/projects/{projectCode}/database/{environment}/...");
             LOGGER.info("Jali Workbench: http://127.0.0.1:" + port + "/");
             LOGGER.info("Database Explorer: http://127.0.0.1:" + port + "/database");
+            LOGGER.info("Production HTTP listener ports: " + stageRuntime.productionPorts()
+                    + " (configured per project; bindAddress="
+                    + core.configuration().getPanelProperty("production.bindAddress", "0.0.0.0") + ")");
 
             // Keep the main thread alive until the process is stopped.
             shutdownSignal.await();

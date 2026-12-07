@@ -138,8 +138,9 @@ public final class HTTP implements AutoCloseable {
     private static final ObjectMapper JSON =
             new ObjectMapper();
 
+    /** Shared request-body ceiling; file uploads use a 16 MiB per-file limit. */
     private static final int DEFAULT_MAX_BODY_SIZE =
-            1024 * 1024;
+            16 * 1024 * 1024;
 
     private static final int MAX_THREAD_QUEUE =
             512;
@@ -173,7 +174,7 @@ public final class HTTP implements AutoCloseable {
     /**
      * Creates an HTTP subsystem with default settings.
      *
-     * Default maximum request body: 1 MB.
+     * Default maximum request body: 16 MB, matching the runtime file-upload limit.
      */
     public HTTP() {
 
@@ -483,17 +484,25 @@ public final class HTTP implements AutoCloseable {
             InetSocketAddress address,
             int backlog
     ) throws IOException {
+        return startHttp(id, address, backlog, null);
+    }
 
+    /**
+     * Starts an HTTP listener with an optional listener-scoped handler.
+     * When supplied, the handler receives every request on this listener
+     * after the normal request parsing, size limits, security headers and
+     * global middleware. It is useful for project listeners whose routing
+     * depends on the local port as well as the request path.
+     */
+    public synchronized Listener startHttp(
+            String id,
+            InetSocketAddress address,
+            int backlog,
+            Handler listenerHandler
+    ) throws IOException {
         validateListener(id, address, backlog);
-
-        HttpServer server =
-                HttpServer.create(address, backlog);
-
-        return installListener(
-                id,
-                server,
-                false
-        );
+        HttpServer server = HttpServer.create(address, backlog);
+        return installListener(id, server, false, listenerHandler);
     }
 
 
@@ -590,7 +599,8 @@ public final class HTTP implements AutoCloseable {
         return installListener(
                 id,
                 server,
-                true
+                true,
+                null
         );
     }
 
@@ -602,7 +612,8 @@ public final class HTTP implements AutoCloseable {
     private Listener installListener(
             String id,
             HttpServer server,
-            boolean secure
+            boolean secure,
+            Handler listenerHandler
     ) throws IOException {
 
         ensureOpen();
@@ -620,7 +631,7 @@ public final class HTTP implements AutoCloseable {
 
             server.createContext(
                     "/",
-                    exchange -> dispatch(exchange, secure)
+                    exchange -> dispatch(exchange, secure, listenerHandler)
             );
 
             server.start();
@@ -745,6 +756,14 @@ public final class HTTP implements AutoCloseable {
             HttpExchange exchange,
             boolean secure
     ) {
+        dispatch(exchange, secure, null);
+    }
+
+    private void dispatch(
+            HttpExchange exchange,
+            boolean secure,
+            Handler listenerHandler
+    ) {
 
         try {
 
@@ -774,8 +793,9 @@ public final class HTTP implements AutoCloseable {
             // ROUTE MATCHING
             // --------------------------------------------
 
-            RouteMatch match =
-                    findRoute(method, path);
+            RouteMatch match = listenerHandler == null
+                    ? findRoute(method, path)
+                    : new RouteMatch(null, Map.of());
 
 
             if (match == null) {
@@ -852,8 +872,9 @@ public final class HTTP implements AutoCloseable {
             // HANDLER PIPELINE
             // --------------------------------------------
 
-            Handler pipeline =
-                    match.route.handler;
+            Handler pipeline = listenerHandler != null
+                    ? listenerHandler
+                    : match.route.handler;
 
 
             List<Middleware> middlewareSnapshot =
@@ -959,35 +980,25 @@ public final class HTTP implements AutoCloseable {
             }
 
 
-            if (route.segments.size()
-                    != requestSegments.size()) {
-
+            boolean hasWildcard = !route.segments.isEmpty()
+                    && route.segments.get(route.segments.size() - 1).wildcard;
+            int fixedCount = hasWildcard ? route.segments.size() - 1 : route.segments.size();
+            if ((!hasWildcard && route.segments.size() != requestSegments.size())
+                    || (hasWildcard && requestSegments.size() <= fixedCount)) {
                 continue;
             }
 
-
-            Map<String, String> parameters =
-                    new LinkedHashMap<>();
+            Map<String, String> parameters = new LinkedHashMap<>();
 
             boolean matched = true;
 
 
-            for (int i = 0; i < route.segments.size(); i++) {
-
-                PathSegment expected =
-                        route.segments.get(i);
-
-                String actual =
-                        requestSegments.get(i);
-
+            for (int i = 0; i < fixedCount; i++) {
+                PathSegment expected = route.segments.get(i);
+                String actual = requestSegments.get(i);
 
                 if (expected.parameter != null) {
-
-                    parameters.put(
-                            expected.parameter,
-                            actual
-                    );
-
+                    parameters.put(expected.parameter, actual);
                 } else if (!expected.literal.equals(actual)) {
 
                     matched = false;
@@ -998,11 +1009,11 @@ public final class HTTP implements AutoCloseable {
 
 
             if (matched) {
-
-                return new RouteMatch(
-                        route,
-                        Map.copyOf(parameters)
-                );
+                if (hasWildcard) {
+                    String wildcardName = route.segments.get(route.segments.size() - 1).parameter;
+                    parameters.put(wildcardName, String.join("/", requestSegments.subList(fixedCount, requestSegments.size())));
+                }
+                return new RouteMatch(route, Map.copyOf(parameters));
             }
         }
 
@@ -1024,17 +1035,17 @@ public final class HTTP implements AutoCloseable {
 
         for (Route route : routes) {
 
-            if (route.segments.size()
-                    != requestSegments.size()) {
-
+            boolean hasWildcard = !route.segments.isEmpty()
+                    && route.segments.get(route.segments.size() - 1).wildcard;
+            int fixedCount = hasWildcard ? route.segments.size() - 1 : route.segments.size();
+            if ((!hasWildcard && route.segments.size() != requestSegments.size())
+                    || (hasWildcard && requestSegments.size() <= fixedCount)) {
                 continue;
             }
 
-
             boolean matched = true;
 
-
-            for (int i = 0; i < route.segments.size(); i++) {
+            for (int i = 0; i < fixedCount; i++) {
 
                 PathSegment expected =
                         route.segments.get(i);
@@ -1084,17 +1095,17 @@ public final class HTTP implements AutoCloseable {
 
         for (Route route : routes) {
 
-            if (route.segments.size()
-                    != requestSegments.size()) {
-
+            boolean hasWildcard = !route.segments.isEmpty()
+                    && route.segments.get(route.segments.size() - 1).wildcard;
+            int fixedCount = hasWildcard ? route.segments.size() - 1 : route.segments.size();
+            if ((!hasWildcard && route.segments.size() != requestSegments.size())
+                    || (hasWildcard && requestSegments.size() <= fixedCount)) {
                 continue;
             }
 
-
             boolean matched = true;
 
-
-            for (int i = 0; i < route.segments.size(); i++) {
+            for (int i = 0; i < fixedCount; i++) {
 
                 PathSegment expected =
                         route.segments.get(i);
@@ -1194,20 +1205,14 @@ public final class HTTP implements AutoCloseable {
             }
 
 
-            if (segment.startsWith("{")
-                    && segment.endsWith("}")) {
-
-                String parameter =
-                        segment.substring(
-                                1,
-                                segment.length() - 1
-                        );
-
+            if (segment.startsWith("{") && segment.endsWith("}")) {
+                boolean wildcard = segment.startsWith("{*");
+                String parameter = segment.substring(wildcard ? 2 : 1, segment.length() - 1);
                 if (!parameter.matches("[A-Za-z][A-Za-z0-9_]*")) {
-
-                    throw new IllegalArgumentException(
-                            "Invalid route parameter: " + parameter
-                    );
+                    throw new IllegalArgumentException("Invalid route parameter: " + parameter);
+                }
+                if (wildcard && !segment.equals(segments[segments.length - 1])) {
+                    throw new IllegalArgumentException("A wildcard route parameter must be the final segment.");
                 }
 
             } else if (segment.contains("{")
@@ -2664,24 +2669,16 @@ public final class HTTP implements AutoCloseable {
                     if (part.startsWith("{")
                             && part.endsWith("}")) {
 
-                        parsed.add(
-                                new PathSegment(
-                                        null,
-                                        part.substring(
-                                                1,
-                                                part.length() - 1
-                                        )
-                                )
-                        );
+                        boolean wildcard = part.startsWith("{*");
+                        parsed.add(new PathSegment(
+                                null,
+                                part.substring(wildcard ? 2 : 1, part.length() - 1),
+                                wildcard
+                        ));
 
                     } else {
 
-                        parsed.add(
-                                new PathSegment(
-                                        part,
-                                        null
-                                )
-                        );
+                        parsed.add(new PathSegment(part, null, false));
 
                         staticCount++;
                     }
@@ -2705,7 +2702,8 @@ public final class HTTP implements AutoCloseable {
 
     private record PathSegment(
             String literal,
-            String parameter
+            String parameter,
+            boolean wildcard
     ) {}
 
 

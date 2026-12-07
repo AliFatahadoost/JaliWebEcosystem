@@ -180,7 +180,8 @@ public final class ArtifactIndex implements Core.Subsystem {
      * Only after the filesystem snapshot has been collected does it begin
      * modifying the SQL index.
      *
-     * Existing SQL records for the project are removed and recreated.
+     * Existing version IDs are preserved and metadata is synchronized in place
+     * because deployment history holds foreign keys to those version IDs.
      *
      * @param projectCode project identifier
      * @return indexing report
@@ -210,11 +211,11 @@ public final class ArtifactIndex implements Core.Subsystem {
 
             /*
              * Phase 2:
-             * Rebuild the SQL index.
-             *
-             * Both dependency records and version records are replaced.
-             * The database transaction ensures the project index is
-             * either rebuilt successfully or rolled back.
+             * Synchronize the SQL index without deleting version rows.
+             * DeploymentArtifacts keeps foreign keys to version IDs, so a
+             * destructive delete/reinsert rebuild would break deployment
+             * history. Existing rows are updated in place; missing versions
+             * are inserted while preserving stable IDs.
              */
             return database.transactionSystem(transaction -> {
 
@@ -240,105 +241,101 @@ public final class ArtifactIndex implements Core.Subsystem {
                         getColumn(projectRows.get(0), "ProjectId")
                 );
 
-                /*
-                 * Dependencies reference version IDs, so delete them
-                 * before deleting the version records.
-                 */
-                transaction.update(
+                // Keep version IDs stable: deployed artifacts reference them.
+                List<Map<String, Object>> existingRows = transaction.query(
+                        MAX_INDEX_ROWS,
                         """
-                        DELETE FROM Artifacts.Dependencies
-                        WHERE FromVersionId IN (
-                            SELECT Id
-                            FROM Artifacts.Versions
-                            WHERE ProjectId = ?
-                        )
-                        """,
-                        projectId
-                );
-
-                transaction.update(
-                        """
-                        DELETE FROM Artifacts.Versions
+                        SELECT Id, Kind, Name, Version
+                        FROM Artifacts.Versions
                         WHERE ProjectId = ?
                         """,
                         projectId
                 );
+                Map<String, Long> existingIds = new HashMap<>();
+                for (Map<String, Object> row : existingRows) {
+                    String key = indexKey(
+                            String.valueOf(getColumn(row, "Kind")),
+                            String.valueOf(getColumn(row, "Name")),
+                            String.valueOf(getColumn(row, "Version")));
+                    existingIds.put(key, toLong(getColumn(row, "Id")));
+                }
 
                 int versionCount = 0;
                 int dependencyCount = 0;
 
                 /*
-                 * Recreate every version and its declared dependencies.
+                 * Upsert every version from the filesystem. Existing IDs are
+                 * retained because deployment history points to those IDs.
                  */
                 for (VersionSnapshot snapshot : snapshots) {
 
                     ArtifactStore.ArtifactVersion version =
                             snapshot.version();
 
-                    transaction.update(
-                            """
-                            INSERT INTO Artifacts.Versions
-                            (
-                                ProjectId,
-                                Kind,
-                                Name,
-                                Version,
-                                AuthorId,
-                                Message,
-                                Purpose,
-                                CreatedAt,
-                                IsActive,
-                                Status
-                            )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            projectId,
-                            snapshot.kindId(),
-                            snapshot.artifactName(),
-                            version.version(),
-                            version.authorId(),
-                            version.message(),
-                            version.purpose(),
-                            Timestamp.from(Instant.parse(version.createdAt())),
-                            version.active(),
-                            INDEXED_STATUS
-                    );
+                    String versionKey = indexKey(snapshot.kindId(), snapshot.artifactName(), version.version());
+                    Long existingId = existingIds.get(versionKey);
+                    long versionId;
 
-                    /*
-                     * Retrieve the database-generated ID.
-                     *
-                     * Dependencies refer to this ID rather than using
-                     * artifact names as foreign keys.
-                     */
-                    List<Map<String, Object>> versionRows =
-                            transaction.query(
-                                    1,
-                                    """
-                                    SELECT Id
-                                    FROM Artifacts.Versions
-                                    WHERE ProjectId = ?
-                                      AND Kind = ?
-                                      AND Name = ?
-                                      AND Version = ?
-                                    """,
-                                    projectId,
-                                    snapshot.kindId(),
-                                    snapshot.artifactName(),
-                                    version.version()
-                            );
-
-                    if (versionRows.isEmpty()) {
-                        throw new IllegalStateException(
-                                "Could not retrieve indexed version ID: "
-                                        + snapshot.artifactName()
-                                        + " "
-                                        + version.version()
+                    if (existingId == null) {
+                        transaction.update(
+                                """
+                                INSERT INTO Artifacts.Versions
+                                (
+                                    ProjectId, Kind, Name, Version, AuthorId,
+                                    Message, Purpose, CreatedAt, IsActive, Status
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                projectId,
+                                snapshot.kindId(),
+                                snapshot.artifactName(),
+                                version.version(),
+                                version.authorId(),
+                                version.message(),
+                                version.purpose(),
+                                Timestamp.from(Instant.parse(version.createdAt())),
+                                version.active(),
+                                INDEXED_STATUS
+                        );
+                        List<Map<String, Object>> versionRows = transaction.query(
+                                1,
+                                """
+                                SELECT Id
+                                FROM Artifacts.Versions
+                                WHERE ProjectId = ? AND Kind = ? AND Name = ? AND Version = ?
+                                """,
+                                projectId, snapshot.kindId(), snapshot.artifactName(), version.version());
+                        if (versionRows.isEmpty()) {
+                            throw new IllegalStateException("Could not retrieve indexed version ID: "
+                                    + snapshot.artifactName() + " " + version.version());
+                        }
+                        versionId = toLong(getColumn(versionRows.get(0), "Id"));
+                        existingIds.put(versionKey, versionId);
+                    } else {
+                        versionId = existingId;
+                        transaction.update(
+                                """
+                                UPDATE Artifacts.Versions
+                                SET AuthorId = ?, Message = ?, Purpose = ?, CreatedAt = ?,
+                                    IsActive = ?, Status = ?
+                                WHERE Id = ? AND ProjectId = ?
+                                """,
+                                version.authorId(),
+                                version.message(),
+                                version.purpose(),
+                                Timestamp.from(Instant.parse(version.createdAt())),
+                                version.active(),
+                                INDEXED_STATUS,
+                                versionId,
+                                projectId
                         );
                     }
 
-                    long versionId = toLong(
-                            getColumn(versionRows.get(0), "Id")
-                    );
+                    // Rebuild dependencies for this version only. Previous
+                    // deployed versions retain their existing dependency rows.
+                    transaction.update(
+                            "DELETE FROM Artifacts.Dependencies WHERE FromVersionId = ?",
+                            versionId);
 
                     /*
                      * Recreate dependency declarations.
@@ -393,6 +390,10 @@ public final class ArtifactIndex implements Core.Subsystem {
      */
     public IndexReport synchronizeProject(String projectCode) {
         return rebuildProjectIndex(projectCode);
+    }
+
+    private static String indexKey(String kind, String name, String version) {
+        return String.valueOf(kind) + "\u001f" + String.valueOf(name) + "\u001f" + String.valueOf(version);
     }
 
     /*
