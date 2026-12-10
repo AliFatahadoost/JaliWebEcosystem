@@ -5,6 +5,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (v = '') => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const defaultDeveloperFilters = { search: '', status: 'all', project: '' };
   const state = {
     view: 'login', previousView: 'dashboard', project: '', env: 'STAGE', dbEnv: 'STAGE', locale: localStorage.getItem('jali-locale') || 'en',
     theme: localStorage.getItem('jali-theme') === 'light' ? 'light' : 'dark', activeEditor: 'page', editorTab: 'Home.page', editorEditable: false, serviceEditable: false,
@@ -28,6 +29,7 @@
     serviceProcedures: [], serviceCompatibility: [], serviceMetadataError: '', serviceTestResult: null,
     dbLoadError: null, liveError: null, projectPermissions: [],
     adminUsers: [], adminRoles: [], permissionCatalog: [], accessLoaded: false,
+    developerFilters: { ...defaultDeveloperFilters }, developerProjectMembers: null,
     accessTab: 'users', selectedAccessUser: null, signingOut: false, templateMode: 'PRODUCTION', templateFile: null,
     serverLogs: [], serverLogsError: '', serverLogsHealthy: null, serverLogsQueueSize: 0, serverLogsLastWriteError: '',
     serverLogSeverity: 'ALL', serverLogSearch: '',
@@ -2031,11 +2033,148 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       <div id="workspace-search-results" class="workspace-search-results">${state.searchLoading&&!results.length?'<div class="docs-state-card"><div class="loading-spinner"></div><p>Searching project metadata and source files…</p></div>':results.map((result,index)=>`<button class="workspace-search-result" data-action="search-open-result" data-index="${index}"><span class="search-result-icon">${ico(result.icon||'file',16)}</span><span class="search-result-main"><b>${esc(result.title)}</b><small>${esc(result.detail||'')}</small>${result.snippet?`<p>${esc(result.snippet)}</p>`:''}</span><span class="search-result-type">${esc(result.category)}</span>${ico('chevron',13)}</button>`).join('') || (!state.searchLoading&&query?'<div class="docs-state-card">No matches were found in the accessible project workspace.</div>':'')}</div></section>`;
   }
 
+  function normalizeDeveloperSearch(value) {
+    return String(value ?? '').normalize('NFKC').toLowerCase()
+      .replaceAll('ي', 'ی').replaceAll('ك', 'ک').replaceAll('\u200c', ' ');
+  }
+
+  function renderDeveloperRow(user) {
+    const username = readField(user, 'Username') || '';
+    const displayName = readField(user, 'DisplayName') || '';
+    const userId = esc(readField(user, 'UserId'));
+    const active = Boolean(readField(user, 'IsActive'));
+    const mustChange = Boolean(readField(user, 'MustChangePassword'));
+    return `<tr>
+      <td><div class="user-cell"><span class="avatar-mini" aria-hidden="true">${esc(username.slice(0, 2).toUpperCase())}</span><span><b><bdi>${esc(username)}</bdi></b><small><bdi>${esc(displayName)}</bdi></small></span></div></td>
+      <td>${active ? chip(adminCopy('Active', 'فعال'), 'success') : chip(adminCopy('Inactive', 'غیرفعال'), 'warning')}</td>
+      <td>${esc(readField(user, 'ProjectCount') ?? 0)}</td>
+      <td>${esc(readField(user, 'ActiveSessionCount') ?? 0)}</td>
+      <td>${mustChange ? chip(adminCopy('Password change required', 'تغییر گذرواژه الزامی است'), 'warning') : chip(adminCopy('Ready', 'آماده'), 'muted')}</td>
+      <td><div class="row-actions">
+        <button type="button" class="tool-btn" data-action="manage-user-access" data-user-id="${userId}">${esc(adminCopy('Project access', 'دسترسی پروژه'))}</button>
+        <button type="button" class="tool-btn" data-action="edit-dev-user" data-user-id="${userId}">${esc(adminCopy('Edit', 'ویرایش'))}</button>
+        <button type="button" class="tool-btn" data-action="reset-dev-password" data-user-id="${userId}">${esc(adminCopy('Reset password', 'بازنشانی گذرواژه'))}</button>
+      </div></td>
+    </tr>`;
+  }
+
+  function developerDirectoryResults() {
+    const { search, status, project } = state.developerFilters;
+    const projectMembers = state.developerProjectMembers;
+    if (project && !projectMembers?.ids) {
+      return {
+        summary: projectMembers?.error
+          ? adminCopy('Project access could not be loaded. Refresh to try again.', 'بارگیری دسترسی پروژه ممکن نبود. برای تلاش دوباره، تازه‌سازی کنید.')
+          : adminCopy('Loading project access…', 'در حال بارگیری دسترسی پروژه…'),
+        rows: null
+      };
+    }
+
+    const tokens = normalizeDeveloperSearch(search).trim().split(/\s+/).filter(Boolean);
+    const users = state.adminUsers.filter(user => {
+      if (status !== 'all' && Boolean(readField(user, 'IsActive')) !== (status === 'active')) return false;
+      if (project && !projectMembers.ids.has(String(readField(user, 'UserId')))) return false;
+      if (!tokens.length) return true;
+      const identity = normalizeDeveloperSearch([readField(user, 'Username'), readField(user, 'DisplayName')].join(' '));
+      return tokens.every(token => identity.includes(token));
+    });
+    const number = new Intl.NumberFormat(state.locale === 'fa' ? 'fa' : 'en');
+    const shown = number.format(users.length);
+    const total = number.format(state.adminUsers.length);
+    const empty = state.adminUsers.length
+      ? adminCopy('No developer accounts match these filters.', 'هیچ حسابی با این فیلترها مطابقت ندارد.')
+      : adminCopy('No developer accounts have been created yet.', 'هنوز هیچ حساب توسعه‌دهنده‌ای ایجاد نشده است.');
+    return {
+      summary: adminCopy(`Showing ${shown} of ${total} developer accounts`, `نمایش ${shown} از ${total} حساب توسعه‌دهنده`),
+      rows: users.map(renderDeveloperRow).join('') || `<tr><td colspan="6">${esc(empty)}</td></tr>`
+    };
+  }
+
+  function hasDeveloperFilters() {
+    const { search, status, project } = state.developerFilters;
+    return Boolean(search || status !== 'all' || project);
+  }
+
+  function renderDeveloperAccounts() {
+    const { search, status, project } = state.developerFilters;
+    const { summary, rows } = developerDirectoryResults();
+    const resultsLabel = adminCopy('Developer account results', 'نتیجه‌های حساب توسعه‌دهندگان');
+    const heading = adminCopy('Developer accounts', 'حساب‌های توسعه‌دهندگان');
+    const columns = [
+      adminCopy('Developer', 'توسعه‌دهنده'), adminCopy('Status', 'وضعیت'),
+      adminCopy('Projects', 'پروژه‌ها'), adminCopy('Active sessions', 'نشست‌های فعال'),
+      adminCopy('Password state', 'وضعیت گذرواژه'), adminCopy('Actions', 'اقدام‌ها')
+    ];
+    const projectOptions = projects.filter(item => item.active).map(item =>
+      `<option value="${esc(item.code)}"${project === item.code ? ' selected' : ''}>${esc(item.name && item.name !== item.code ? `${item.name} (${item.code})` : item.code)}</option>`
+    ).join('');
+    return `<section class="workbench-panel table-panel developer-accounts" aria-labelledby="developer-accounts-title">
+      <div class="table-toolbar">
+        <h2 id="developer-accounts-title">${esc(heading)}</h2>
+        ${btn(esc(adminCopy('Refresh', 'تازه‌سازی')), 'refresh-admin-access', 'secondary', 'refresh')}
+      </div>
+      <div class="developer-account-filters">
+        <label for="users-search">${esc(adminCopy('Search developers', 'جستجوی توسعه‌دهندگان'))}
+          <input id="users-search" type="search" dir="auto" autocomplete="off" value="${esc(search)}"
+            placeholder="${esc(adminCopy('Name or username', 'نام یا نام کاربری'))}" aria-controls="developer-account-results">
+        </label>
+        <label for="developer-account-status">${esc(adminCopy('Account status', 'وضعیت حساب'))}
+          <select id="developer-account-status" aria-controls="developer-account-results">
+            <option value="all"${status === 'all' ? ' selected' : ''}>${esc(adminCopy('All statuses', 'همهٔ وضعیت‌ها'))}</option>
+            <option value="active"${status === 'active' ? ' selected' : ''}>${esc(adminCopy('Active', 'فعال'))}</option>
+            <option value="inactive"${status === 'inactive' ? ' selected' : ''}>${esc(adminCopy('Inactive', 'غیرفعال'))}</option>
+          </select>
+        </label>
+        <label for="developer-account-project">${esc(adminCopy('Project access', 'دسترسی پروژه'))}
+          <select id="developer-account-project" aria-controls="developer-account-results">
+            <option value="">${esc(adminCopy('All projects', 'همهٔ پروژه‌ها'))}</option>
+            ${projectOptions}
+          </select>
+        </label>
+      </div>
+      <div class="developer-account-summary">
+        <p id="developer-account-count" role="status">${esc(summary)}</p>
+        <button type="button" class="secondary" data-action="clear-developer-filters"${hasDeveloperFilters() ? '' : ' disabled'}>${esc(adminCopy('Clear filters', 'پاک کردن فیلترها'))}</button>
+      </div>
+      <div id="developer-account-results" class="table-scroll" role="region" aria-label="${esc(resultsLabel)}" tabindex="0"${rows === null ? ' hidden' : ''}>
+        <table class="data-table">
+          <thead><tr>${columns.map(label => `<th scope="col">${esc(label)}</th>`).join('')}</tr></thead>
+          <tbody>${rows ?? ''}</tbody>
+        </table>
+      </div>
+    </section>`;
+  }
+
+  function updateDeveloperDirectory() {
+    const results = $('#developer-account-results');
+    if (!results) return;
+    const { summary, rows } = developerDirectoryResults();
+    const count = $('#developer-account-count');
+    if (count.textContent !== summary) count.textContent = summary;
+    results.hidden = rows === null;
+    $('tbody', results).innerHTML = rows ?? '';
+    $('[data-action="clear-developer-filters"]').disabled = !hasDeveloperFilters();
+  }
+
+  function clearDeveloperFilters() {
+    state.developerFilters = { ...defaultDeveloperFilters };
+    state.developerProjectMembers = null;
+    const search = $('#users-search');
+    search.value = defaultDeveloperFilters.search;
+    $('#developer-account-status').value = defaultDeveloperFilters.status;
+    $('#developer-account-project').value = defaultDeveloperFilters.project;
+    updateDeveloperDirectory();
+    search.focus();
+  }
+
   function renderUsers() {
     if(!state.userInfo?.administrator) return `${pageHead('Users & Access','This section is restricted to the local main administrator.',chip('ADMINISTRATOR ONLY','warning'))}<div class="notice-box warning">Developer accounts cannot administer other identities.</div>`;
     if (state.accessLoading) return `${adminHeading(adminCopy('Users & Access','کاربران و دسترسی‌ها'), adminCopy('Manage developer accounts and their project permissions.','حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت کنید.'))}<p class="notice-box" role="status">${esc(adminCopy('Loading accounts and roles…','در حال بارگیری حساب‌ها و نقش‌ها…'))}</p>`;
     if (state.accessError) return `${adminHeading(adminCopy('Users & Access','کاربران و دسترسی‌ها'), adminCopy('Manage developer accounts and their project permissions.','حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت کنید.'), btn(esc(adminCopy('Retry','تلاش دوباره')),'refresh-admin-access','secondary','refresh'))}<p class="notice-box warning" role="alert">${esc(state.accessError)}</p>`;
-    const tabs=`<div class="segmented access-tabs"><button class="${state.accessTab==='users'?'selected':''}" data-action="access-tab" data-tab="users">Developer accounts <small>${state.adminUsers.length}</small></button><button class="${state.accessTab==='roles'?'selected':''}" data-action="access-tab" data-tab="roles">Reusable role templates <small>${state.adminRoles.length}</small></button></div>`;
+    const tabs=`<div class="segmented access-tabs" role="group" aria-label="${esc(adminCopy('User and role management', 'مدیریت کاربران و نقش‌ها'))}">
+      <button type="button" class="${state.accessTab === 'users' ? 'selected' : ''}" aria-pressed="${state.accessTab === 'users'}" data-action="access-tab" data-tab="users">${esc(adminCopy('Developer accounts', 'حساب‌های توسعه‌دهندگان'))}</button>
+      <button type="button" class="${state.accessTab === 'roles' ? 'selected' : ''}" aria-pressed="${state.accessTab === 'roles'}" data-action="access-tab" data-tab="roles">${esc(adminCopy('Reusable role templates', 'الگوهای نقش'))}</button>
+    </div>`;
     if(!state.accessLoaded) return `${pageHead('Users & Access','Manage database-backed developer identities and project-scoped permissions.',btn('Load access data','load-admin-access','primary','refresh'))}<div class="notice-box">User management uses the existing Auth.Users, Auth.Roles, Auth.Permissions, Auth.RolePermissions and Projects.Memberships tables.</div>`;
     if(state.accessTab==='roles') {
       const rows=state.adminRoles.map(role=>{
@@ -2045,12 +2184,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       }).join('');
       return `${pageHead('Users & Access','Reusable permission templates. For exact per-project access, configure each project from a developer account.',btn('Create role','new-custom-role','primary','plus'))}${tabs}<section class="workbench-panel table-panel"><div class="table-toolbar"><div><b>Reusable role templates</b><small>Optional presets. A developer can have a different permission profile in every project.</small></div><span class="flex-spacer"></span>${btn('Refresh','refresh-admin-access','secondary','refresh')}</div><table class="data-table"><thead><tr><th>ROLE</th><th>TYPE</th><th>PERMISSIONS</th><th>GRANTS</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="5">No roles are registered. Check the system database migrations.</td></tr>'}</tbody></table></section><div class="notice-box">Built-in roles are read-only. Reusable templates are convenient starting points; project-specific access is configured separately for each user and project from the Developer accounts tab.</div>`;
     }
-    const rows=state.adminUsers.map(user=>{
-      const active=Boolean(readField(user,'IsActive'));
-      const mustChange=Boolean(readField(user,'MustChangePassword'));
-      return `<tr><td><div class="user-cell"><span class="avatar-mini">${esc(String(readField(user,'Username')||'U').slice(0,2).toUpperCase())}</span><span><b>${esc(readField(user,'Username'))}</b><small>${esc(readField(user,'DisplayName')||'')}</small></span></div></td><td>${active?chip('ACTIVE','success'):chip('INACTIVE','warning')}</td><td>${esc(readField(user,'ProjectCount')??0)}</td><td>${esc(readField(user,'ActiveSessionCount')??0)}</td><td>${mustChange?chip('PASSWORD CHANGE REQUIRED','warning'):chip('READY','muted')}</td><td><div class="row-actions"><button class="tool-btn" data-action="manage-user-access" data-user-id="${esc(readField(user,'UserId'))}">Project access</button><button class="tool-btn" data-action="edit-dev-user" data-user-id="${esc(readField(user,'UserId'))}">Edit</button><button class="tool-btn" data-action="reset-dev-password" data-user-id="${esc(readField(user,'UserId'))}">Reset password</button></div></td></tr>`;
-    }).join('');
-    return `${pageHead('Users & Access','Manage developer identities separately from the local main administrator.',btn('Create developer','new-dev-user','primary','plus'))}${tabs}<section class="workbench-panel table-panel"><div class="table-toolbar"><div><b>Developer accounts</b><small>The main administrator is stored locally and is not listed here.</small></div><span class="flex-spacer"></span><input id="users-search" class="compact-search" placeholder="Filter developer accounts...">${btn('Refresh','refresh-admin-access','secondary','refresh')}</div><div class="table-scroll"><table class="data-table"><thead><tr><th>DEVELOPER</th><th>STATUS</th><th>PROJECTS</th><th>ACTIVE SESSIONS</th><th>ACCOUNT STATE</th><th>ACTIONS</th></tr></thead><tbody>${rows||'<tr><td colspan="6">No developer accounts have been created yet.</td></tr>'}</tbody></table></div></section><div class="notice-box">Deactivation immediately revokes the developer's active sessions. Accounts are retained rather than physically deleted so audit and deployment history remain attributable.</div>`;
+    return `${adminHeading(
+      adminCopy('Users & Access', 'کاربران و دسترسی‌ها'),
+      adminCopy('Manage developer accounts and their project permissions.', 'حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت کنید.'),
+      btn(esc(adminCopy('Create developer', 'ایجاد حساب توسعه‌دهنده')), 'new-dev-user', 'primary', 'plus')
+    )}${tabs}${renderDeveloperAccounts()}`;
   }
 
   function renderSecurity() {
@@ -2878,6 +3016,14 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if(e.target.id==='shared-import-library') await refreshSharedImportVersions();
     if(e.target.id==='shared-import-version') await refreshSharedImportFiles();
     if(e.target.id==='project-select'){/* live capture handler updates project context and reloads its data */}
+    if (e.target.id === 'developer-account-status') {
+      state.developerFilters.status = e.target.value;
+      updateDeveloperDirectory();
+    }
+    if (e.target.id === 'developer-account-project') {
+      state.developerFilters.project = e.target.value;
+      void loadDeveloperProjectMembers();
+    }
     if(e.target.id==='settings-language'){updateAppearancePreference('locale',e.target.value);state.ecosystemMarkdown='';state.projectDocs=null;render();}
     if(e.target.id==='setting-navbar-side'){updateAppearancePreference('navbarSide',e.target.value);render();}
     if(e.target.name==='template-export-mode'){state.templateMode=e.target.value==='STAGE'?'STAGE':'PRODUCTION';render();}
@@ -2952,7 +3098,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       Object.assign(state, {
         project: '', projectInfo: null, deployments: [], dependencyGraph: null,
         adminUsers: [], adminRoles: [], permissionCatalog: [], accessLoaded: false,
-        accessLoading: false, accessError: '', selectedAccessUser: null,
+        accessLoading: false, accessError: '', accessTab: 'users', selectedAccessUser: null,
+        developerFilters: { ...defaultDeveloperFilters }, developerProjectMembers: null,
         settingsConfig: null, settingsError: '', projectPermissions: [],
         serverLogs: [], serverLogsError: '', serverLogsHealthy: null,
         serverLogsQueueSize: 0, serverLogsLastWriteError: '', serverLogsUpdatedAt: '', serverLogSearch: ''
@@ -2977,6 +3124,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       databaseName:p.databaseName, port:p.stagePort, context:p.stageContext,
       stage:p.active?'Registered':'Inactive', prod:'Not deployed', raw:p
     })));
+    if (state.developerFilters.project && !projects.some(project => project.active && project.code === state.developerFilters.project)) {
+      state.developerFilters.project = '';
+      state.developerProjectMembers = null;
+    }
     let selected = keepCurrent ? projects.find(p=>p.code===state.project) : null;
     if (!selected) selected = projects[0] || null;
     if (selected) {
@@ -3150,6 +3301,24 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
   }
 
+  async function loadDeveloperProjectMembers() {
+    const project = state.developerFilters.project;
+    const membership = project ? { ids: null, error: false } : null;
+    state.developerProjectMembers = membership;
+    updateDeveloperDirectory();
+    if (!membership) return;
+
+    try {
+      const { members } = await jaliApi(`/api/admin/projects/${encodeURIComponent(project)}/members`);
+      membership.ids = new Set(members
+        .filter(member => readField(member, 'MembershipIsActive'))
+        .map(member => String(readField(member, 'UserId'))));
+    } catch {
+      membership.error = true;
+    }
+    if (state.developerProjectMembers === membership) updateDeveloperDirectory();
+  }
+
   async function loadAdminAccess(force=false) {
     if (!state.userInfo?.administrator) {
       toast('User and role administration is available to the local main administrator only.','warning');
@@ -3178,6 +3347,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     } finally {
       if (version === sessionVersion) {
         state.accessLoading = false;
+        if (state.accessLoaded && state.developerFilters.project) void loadDeveloperProjectMembers();
         if (state.view === 'users') render();
       }
     }
@@ -5075,7 +5245,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const action=e.target.closest('[data-action]');
     if (!action) return;
     const a=action.dataset.action;
-    const intercept=new Set(['menu-file','menu-edit','menu-view','menu-go','menu-run','menu-help','execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
+    const intercept=new Set(['menu-file','menu-edit','menu-view','menu-go','menu-run','menu-help','execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','clear-developer-filters','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
     if (!intercept.has(a)) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
     const pending = pendingAdminActions.has(a);
@@ -5120,6 +5290,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'load-admin-access': await loadAdminAccess(true); break;
         case 'refresh-admin-access': await loadAdminAccess(true); break;
         case 'access-tab': state.accessTab=action.dataset.tab==='roles'?'roles':'users'; render(); break;
+        case 'clear-developer-filters': clearDeveloperFilters(); break;
         case 'new-dev-user': openCreateDeveloperDialog(); break;
         case 'create-dev-user': await submitDeveloperAccount(); break;
         case 'edit-dev-user': openEditDeveloperDialog(action.dataset.userId); break;
@@ -5509,9 +5680,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       $$('.builder-folder-entry').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q));
       $$('.builder-file').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q));
     }
-    if(e.target.id==='project-search' || e.target.id==='users-search') {
+    if(e.target.id==='project-search') {
       const q=e.target.value.toLowerCase();
       $$('.data-table tbody tr').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(q));
+    }
+    if (e.target.id === 'users-search') {
+      state.developerFilters.search = e.target.value;
+      updateDeveloperDirectory();
     }
     if(e.target.id==='object-filter') {
       const q=e.target.value.toLowerCase();
