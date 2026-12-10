@@ -15,7 +15,7 @@ import java.util.logging.Logger;
 /**
  * Serves the integrated Jali Workbench browser application.
  *
- * <p>This subsystem serves only four fixed classpath resources. It does not
+ * <p>This subsystem serves only fixed classpath resources. It does not
  * map request paths to arbitrary filesystem paths, does not create another
  * listener, and does not replace any backend API. All API requests continue
  * to use the Core shared HTTP server and their existing authentication and
@@ -35,12 +35,14 @@ public final class WorkbenchResources implements Core.Subsystem {
     private static final String DASHBOARD_ROUTE = "/dashboard";
     private static final String SCRIPT_ROUTE = "/assets/workbench/app.js";
     private static final String STYLE_ROUTE = "/assets/workbench/styles.css";
+    private static final String ADMIN_STYLE_ROUTE = "/assets/workbench/admin.css";
     private static final String DOC_EN_ROUTE = "/assets/docs/jali-ecosystem.en.md";
     private static final String DOC_FA_ROUTE = "/assets/docs/jali-ecosystem.fa.md";
 
     private static final String PAGE_RESOURCE = "/web/workbench/index.html";
     private static final String SCRIPT_RESOURCE = "/assets/workbench/app.js";
     private static final String STYLE_RESOURCE = "/assets/workbench/styles.css";
+    private static final String ADMIN_STYLE_RESOURCE = "/assets/workbench/admin.css";
     private static final String DOC_EN_RESOURCE = "/assets/docs/jali-ecosystem.en.md";
     private static final String DOC_FA_RESOURCE = "/assets/docs/jali-ecosystem.fa.md";
 
@@ -63,6 +65,7 @@ public final class WorkbenchResources implements Core.Subsystem {
     private volatile byte[] pageBytes;
     private volatile byte[] scriptBytes;
     private volatile byte[] styleBytes;
+    private volatile byte[] adminStyleBytes;
     private volatile byte[] docEnBytes;
     private volatile byte[] docFaBytes;
     private volatile List<String> routes = List.of();
@@ -82,6 +85,7 @@ public final class WorkbenchResources implements Core.Subsystem {
             pageBytes = readResource(PAGE_RESOURCE);
             scriptBytes = readResource(SCRIPT_RESOURCE);
             styleBytes = readResource(STYLE_RESOURCE);
+            adminStyleBytes = readResource(ADMIN_STYLE_RESOURCE);
             docEnBytes = readResource(DOC_EN_RESOURCE);
             docFaBytes = readResource(DOC_FA_RESOURCE);
 
@@ -99,6 +103,8 @@ public final class WorkbenchResources implements Core.Subsystem {
                     "text/javascript; charset=UTF-8", scriptBytes));
             register(shared, added, STYLE_ROUTE, request -> serveAsset(request,
                     "text/css; charset=UTF-8", styleBytes));
+            register(shared, added, ADMIN_STYLE_ROUTE, request -> serveAsset(request,
+                    "text/css; charset=UTF-8", adminStyleBytes));
             register(shared, added, DOC_EN_ROUTE, request -> serveAsset(request,
                     "text/markdown; charset=UTF-8", docEnBytes));
             register(shared, added, DOC_FA_ROUTE, request -> serveAsset(request,
@@ -202,6 +208,7 @@ public final class WorkbenchResources implements Core.Subsystem {
         pageBytes = null;
         scriptBytes = null;
         styleBytes = null;
+        adminStyleBytes = null;
         docEnBytes = null;
         docFaBytes = null;
     }

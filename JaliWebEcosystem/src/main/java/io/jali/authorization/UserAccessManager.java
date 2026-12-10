@@ -2,7 +2,6 @@ package io.jali.authorization;
 
 import io.jali.authentication.Authentication;
 import io.jali.authentication.Authentication.Session;
-import io.jali.config.Configuration;
 import io.jali.core.Core;
 import io.jali.database.Database;
 import io.jali.http.HTTP;
@@ -1036,27 +1035,22 @@ public final class UserAccessManager implements Core.Subsystem {
 
         try {
             if (session.administrator()) {
-                Configuration configuration = core.configuration();
-                String configuredUsername = configuration.getPanelProperty("admin.username", "");
-                String storedHash = configuration.getPanelProperty("admin.passHash", "");
-                if (!session.username().equals(configuredUsername)
-                        || !Authentication.verifyPassword(input.currentPassword(), storedHash)) {
-                    return HTTP.Response.json(403, Map.of("error", "current_password_incorrect", "message", "Current password is incorrect."));
-                }
                 char[] newPassword = input.newPassword().toCharArray();
-                String newHash;
+                boolean changed;
                 try {
-                    newHash = Authentication.hashPassword(newPassword);
+                    changed = authentication.changeAdministratorPassword(request, input.currentPassword(), newPassword);
                 } finally {
                     java.util.Arrays.fill(newPassword, '\0');
                 }
-                configuration.setPanelProperty("admin.passHash", newHash);
+                if (!changed) {
+                    return HTTP.Response.json(403, Map.of("error", "current_password_incorrect", "message", "Current password is incorrect."));
+                }
                 recordSecurity(session, request, "MAIN_ADMIN_PASSWORD_CHANGED", "SUCCESS", Map.of());
                 return HTTP.Response.json(200, Map.of(
                         "success", true,
                         "passwordChanged", true,
-                        "reloginRequired", false,
-                        "message", "Local administrator password changed."
+                        "reloginRequired", true,
+                        "message", "Local administrator password changed. Sign in again with the new password."
                 ));
             }
 

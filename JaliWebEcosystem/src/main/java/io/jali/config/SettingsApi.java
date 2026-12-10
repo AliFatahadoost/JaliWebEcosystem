@@ -106,11 +106,17 @@ public final class SettingsApi implements Core.Subsystem {
     private HTTP.Response handlePut(HTTP.Request request) {
         HTTP.Response rejected = authorize(request);
         if (rejected != null) return rejected;
+        if (!request.hasJsonContentType()) {
+            return error(415, "unsupported_media_type", "Send settings as application/json.");
+        }
 
         final Map<String, Object> body;
         try {
             body = request.json(Map.class);
         } catch (HTTP.HttpException exception) {
+            return error(400, "invalid_settings_request", "A JSON settings object is required.");
+        }
+        if (body == null) {
             return error(400, "invalid_settings_request", "A JSON settings object is required.");
         }
 

@@ -7,6 +7,7 @@ import java.io.IOException;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URI;
 
 import java.nio.file.Path;
 
@@ -119,6 +120,7 @@ public final class Core implements AutoCloseable {
     // ========================================================
 
     private static final int PANEL_BACKLOG = 64;
+    private static final Set<String> SAFE_PANEL_METHODS = Set.of("GET", "HEAD", "OPTIONS");
 
 
     // ========================================================
@@ -374,7 +376,7 @@ public final class Core implements AutoCloseable {
             // PANEL SECURITY
             // ----------------------------------------
 
-            registerPanelHostProtection();
+            registerPanelRequestProtection();
 
 
             // ----------------------------------------
@@ -518,10 +520,8 @@ public final class Core implements AutoCloseable {
     // ========================================================
 
     /**
-     * Protects the local management panel against
-     * unexpected Host headers.
-     *
-     * This is an anti-DNS-rebinding protection.
+     * Protects the local management panel against unexpected Host headers
+     * and cross-origin browser writes.
      *
      * Only requests reaching the configured panel port
      * are checked here.
@@ -529,7 +529,7 @@ public final class Core implements AutoCloseable {
      * Future project listeners will use their own
      * domain and host configuration.
      */
-    private void registerPanelHostProtection() {
+    private void registerPanelRequestProtection() {
 
         int panelPort =
                 configuration.getPanelInt(
@@ -564,6 +564,13 @@ public final class Core implements AutoCloseable {
                         );
                     }
 
+                    if (!SAFE_PANEL_METHODS.contains(request.method())
+                            && !isSameOriginPanelWrite(request, host, panelPort)) {
+                        return HTTP.Response.json(403, Map.of(
+                                "error", "invalid_origin",
+                                "message", "Management requests must originate from the Jali panel."
+                        ));
+                    }
 
                     return next.handle(request);
                 }
@@ -600,6 +607,40 @@ public final class Core implements AutoCloseable {
 
                 || normalized.equals("::1")
                 || normalized.equals("::1:" + port);
+    }
+
+    private static boolean isSameOriginPanelWrite(HTTP.Request request, String host, int port) {
+        String fetchSite = request.header("Sec-Fetch-Site");
+        if (fetchSite != null && !fetchSite.equals("same-origin")) return false;
+
+        String originHeader = request.header("Origin");
+        if (originHeader == null) {
+            // Local command-line clients may omit browser-origin headers.
+            return true;
+        }
+
+        String expectedHost = host.trim();
+        String portSuffix = ":" + port;
+        if (!expectedHost.equals("::1") && expectedHost.endsWith(portSuffix)) {
+            expectedHost = expectedHost.substring(0, expectedHost.length() - portSuffix.length());
+        }
+        if (expectedHost.equals("::1")) expectedHost = "[::1]";
+
+        String scheme = request.isSecure() ? "https" : "http";
+        try {
+            URI origin = URI.create(originHeader);
+            int originPort = origin.getPort() < 0 ? (request.isSecure() ? 443 : 80) : origin.getPort();
+            return scheme.equalsIgnoreCase(origin.getScheme())
+                    && expectedHost.equalsIgnoreCase(origin.getHost())
+                    && originPort == port
+                    && !origin.getRawAuthority().endsWith(":")
+                    && origin.getRawUserInfo() == null
+                    && origin.getRawPath().isEmpty()
+                    && origin.getRawQuery() == null
+                    && origin.getRawFragment() == null;
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
     }
 
 

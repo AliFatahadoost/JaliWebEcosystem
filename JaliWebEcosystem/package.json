@@ -1,0 +1,11 @@
+{
+  "name": "jali-workbench",
+  "private": true,
+  "scripts": {
+    "build:admin-css": "tailwindcss -i frontend/admin.css -o src/main/resources/assets/workbench/admin.css --minify"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

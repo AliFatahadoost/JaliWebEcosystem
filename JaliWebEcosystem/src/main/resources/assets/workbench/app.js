@@ -34,10 +34,19 @@
     templateProjectCode: 'NEW_PROJECT', templateProjectName: '', templateProdPort: '9101', templateStagePort: '9102', templateProdContext: '/new-project/', templateStageContext: '/stage/new-project/', templateRootPage: 'Home'
   };
   let serverLogsPollTimer = null;
+  let serverLogsRequest = null;
+  let serverLogsRenderPending = false;
+  let sessionVersion = 0;
+  let modalTrigger = null;
+  let signInPending = false;
+  let signInError = '';
+  let workbenchBooting = true;
+  const pendingAdminActions = new Set(['save-settings','create-dev-user','save-dev-user','save-dev-password','save-user-project-access','create-custom-role','save-custom-role','save-own-password']);
   document.documentElement.dataset.theme = state.theme;
 
   const icons = {
     logo:'<path d="M4 4h16v16H4z"/><path d="M8 16V8l8 8V8"/>',
+    dashboard:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     explorer:'<path d="M3 6h7l2 2h9v11H3z"/><path d="M3 9h18"/>',
     search:'<circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 5 5"/>',
     source:'<circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v5a4 4 0 0 0 4 4h6M18 7v10"/>',
@@ -95,6 +104,59 @@
     {group:'REFERENCE',groupFa:'مستندات',items:[['docs','Documentation','docs']]},
     {group:'ADMINISTRATION',groupFa:'مدیریت',items:[['users','Users & Access','users'],['security','Security','shield'],['servers','Servers','server'],['logs','Server Logs','terminal'],['settings','Jali Engine Settings','settings']]}
   ];
+  const adminViews = new Set(['dashboard','projects','templates','users','security','settings','servers','logs']);
+  const adminNav = [
+    ['Workspace', 'فضای کاری', [['dashboard','Overview','dashboard'],['projects','Projects','folder'],['templates','Project Templates','grid']]],
+    ['Administration', 'مدیریت', [['users','Users & Access','users'],['security','Security','shield'],['servers','Servers','server'],['logs','Server Logs','terminal'],['settings','Jali Engine Settings','settings']]],
+    ['Development', 'توسعه', [['database','Database','db'],['ui','UI Builder','code'],['services','Web Services','web'],['libraries','Custom Packages & Libs','grid'],['vc','Version Control','source'],['deploy','Stage / Production','deploy'],['files','File Explorer','folder'],['docs','Documentation','docs']]]
+  ];
+  const adminCopy = (english, persian) => state.locale === 'fa' ? persian : english;
+  const adminLabel = (view, english) => view === 'dashboard' ? adminCopy(english, 'نمای کلی') : text(view, english);
+  const isAdminView = () => Boolean(state.userInfo?.administrator && adminViews.has(state.view));
+
+  function renderAdminShell() {
+    const activeEntry = adminNav.flatMap(([, , items]) => items).find(([id]) => id === state.view);
+    const title = adminLabel(activeEntry[0], activeEntry[1]);
+    const user = esc(state.userInfo.displayName || state.userInfo.username);
+    const navigation = adminNav.map(([english,persian,items]) => `
+      <section class="jali-admin-nav-group">
+        <h2>${esc(adminCopy(english,persian))}</h2>
+        ${items.map(([id,label,icon]) => `<button type="button" class="jali-admin-nav-link" data-view="${id}"${state.view === id ? ' aria-current="page"' : ''}>${ico(icon,17)}<span>${esc(adminLabel(id,label))}</span></button>`).join('')}
+      </section>`).join('');
+
+    return `<div class="jali-admin" data-sidebar="${esc(state.navbarSide)}">
+      <aside class="jali-admin-sidebar">
+        <button type="button" class="jali-admin-brand" data-view="dashboard">
+          <span class="jali-admin-brand-icon">${ico('logo',23)}</span>
+          <span><strong>Jali</strong><small>${esc(adminCopy('Administration', 'مدیریت'))}</small></span>
+        </button>
+        <label class="jali-admin-project" for="project-select"><span>${esc(adminCopy('Active project','پروژهٔ فعال'))}</span>
+          <select id="project-select" ${projects.length ? '' : 'disabled'}>
+            ${projects.map(project => `<option value="${esc(project.code)}" ${state.project === project.code ? 'selected' : ''}>${esc(project.name || project.code)}</option>`).join('') || `<option>${esc(adminCopy('No projects','پروژه‌ای وجود ندارد'))}</option>`}
+          </select>
+        </label>
+        <nav class="jali-admin-navigation" aria-label="${esc(adminCopy('Administration','مدیریت'))}">${navigation}</nav>
+        <button type="button" class="jali-admin-account" data-action="profile">
+          <span class="jali-admin-avatar">${esc(userInitials())}</span>
+          <span><strong>${user}</strong><small>${esc(adminCopy('Local administrator','مدیر محلی'))}</small></span>
+          ${ico('more',18)}
+        </button>
+      </aside>
+      <div class="jali-admin-main">
+        <header class="jali-admin-topbar">
+          <div class="jali-admin-breadcrumb"><button type="button" data-view="dashboard">${esc(adminCopy('Workspace','فضای کاری'))}</button><span aria-hidden="true">/</span><strong>${esc(title)}</strong></div>
+          <div class="jali-admin-topbar-tools">
+            <div class="command-center jali-admin-command">${ico('search',16)}<input aria-label="${esc(adminCopy('Search the workbench','جستجو در فضای کاری'))}" id="command-search" autocomplete="off" placeholder="${esc(adminCopy('Search workbench','جستجو در فضای کاری'))}"><kbd>Ctrl P</kbd><div id="command-results" class="command-results hidden"></div></div>
+            <button type="button" class="jali-admin-icon-button jali-admin-mobile-search" data-view="search" aria-label="${esc(adminCopy('Search the workbench','جستجو در فضای کاری'))}">${ico('search',18)}</button>
+            <button type="button" class="jali-admin-icon-button" data-action="theme" aria-label="${esc(adminCopy('Toggle theme','تغییر پوسته'))}">${ico(state.theme === 'dark' ? 'sun' : 'moon',18)}</button>
+            <button type="button" class="jali-admin-icon-button" data-action="language" aria-label="${esc(adminCopy('Switch to Persian','تغییر زبان به انگلیسی'))}">${state.locale === 'en' ? 'FA' : 'EN'}</button>
+            <button type="button" class="jali-admin-icon-button jali-admin-mobile-account" data-action="profile" aria-label="${esc(adminCopy('Account','حساب کاربری'))}">${ico('users',18)}</button>
+          </div>
+        </header>
+        <main class="jali-admin-content" id="workspace-view">${renderView()}</main>
+      </div>
+    </div>`;
+  }
 
   const projects = [];
   const artifacts = [];
@@ -147,7 +209,22 @@
 
 
   function renderLogin() {
-    return `<div class="login-screen"><div class="login-brand">${ico('logo',30)}<div><b>JALI</b><small>ECOSYSTEM WORKBENCH</small></div></div><div class="login-window"><div class="login-tabs"><span class="active">${tr('signIn','Sign in')}</span><span class="quiet">Self-hosted development workspace</span></div><div class="login-content"><div class="login-heading"><div class="login-mark">J</div><div><h1>Welcome back</h1><p>Sign in to your Jali workspace.</p></div></div><label>${tr('username','Username')}<input id="login-user" value="" autocomplete="username"></label><label>${tr('password','Password')}<div class="password-wrap"><input id="login-pass" type="password" value="" autocomplete="current-password"><button class="icon-btn" data-action="toggle-password">${ico('eye')}</button></div></label><div class="login-options"><span class="login-hint">Your session is protected by the Jali session policy.</span><a href="#" data-action="forgot-password">Forgot password?</a></div><button class="primary wide" data-action="login">Sign in <span>↵</span></button><div class="login-footer"><span class="status-dot"></span> Jali control plane <b>Local</b><span>·</span><a href="#" data-action="installation">Installation</a></div></div></div><div class="login-foot">Jali Ecosystem <span>·</span> Self-hosted development platform <span>·</span> Workbench</div></div>`;
+    return `<main class="jali-sign-in">
+      <div class="jali-sign-in-card">
+        <div class="jali-sign-in-brand"><span class="jali-admin-brand-icon">${ico('logo',25)}</span><strong>Jali Workbench</strong></div>
+        <h1>${tr('signIn','Sign in')}</h1>
+        <p>${esc(adminCopy('Use your Jali account to open the workspace.','با حساب جالی خود وارد فضای کاری شوید.'))}</p>
+        <form id="jali-login-form">
+          <label for="login-user">${tr('username','Username')}</label>
+          <input id="login-user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          <label for="login-pass">${tr('password','Password')}</label>
+          <div class="jali-sign-in-password"><input id="login-pass" type="password" autocomplete="current-password" required><button type="button" class="jali-admin-icon-button" data-sign-in-password-toggle aria-pressed="false" aria-label="${esc(adminCopy('Show password','نمایش گذرواژه'))}">${ico('eye',18)}</button></div>
+          <p class="jali-sign-in-error" id="jali-login-error" role="alert" ${signInError ? '' : 'hidden'}>${esc(signInError)}</p>
+          <button type="submit" class="primary" ${workbenchBooting ? 'disabled' : ''}>${tr('signIn','Sign in')}${ico('forward',16)}</button>
+        </form>
+        <div class="jali-sign-in-footer"><span>${esc(adminCopy('Local management panel','پنل مدیریت محلی'))}</span><button type="button" data-action="installation">${esc(adminCopy('Installation','نصب'))}</button></div>
+      </div>
+    </main>`;
   }
 
   function renderInstall() {
@@ -272,7 +349,47 @@
   const btn = (label, action, cls='secondary', ic='') => `<button type="button" class="${cls}" data-action="${action}">${ic?ico(ic,14):''}${label}</button>`;
   const chip = (label, cls='') => `<span class="chip ${cls}">${label}</span>`;
 
+  function adminHeading(title, description, actions='') {
+    return `<header class="jali-admin-heading">
+      <div><h1>${esc(title)}</h1><p>${esc(description)}</p></div>
+      ${actions ? `<div class="jali-admin-heading-actions">${actions}</div>` : ''}
+    </header>`;
+  }
+
+  function adminMetric(icon, label, value, note) {
+    return `<article class="jali-admin-card jali-admin-metric"><span class="jali-admin-tile-icon">${ico(icon,19)}</span><div><h2>${esc(label)}</h2><strong>${esc(value)}</strong><p>${esc(note)}</p></div></article>`;
+  }
+
+  function renderAdminDashboard() {
+    const project = state.projectInfo || projects.find(item => item.code === state.project);
+    const latestDeployment = state.deployments.find(deployment => deployment.status === 'SUCCEEDED');
+    const activeArtifacts = artifacts.filter(artifact => artifact.activeVersion).length;
+    const shortcuts = [
+      ['users','Users & Access','users','Manage accounts and project permissions','مدیریت حساب‌ها و دسترسی پروژه'],
+      ['security','Security','shield','Review sessions and login policy','بررسی نشست‌ها و سیاست ورود'],
+      ['logs','Server Logs','terminal','Inspect startup messages and exceptions','بررسی پیام‌های راه‌اندازی و خطاها']
+    ];
+    return `${adminHeading(adminCopy('Overview','نمای کلی'), adminCopy('Manage projects, developer access, and the local Jali engine.','مدیریت پروژه‌ها، دسترسی توسعه‌دهندگان و موتور محلی جالی.'), btn(esc(adminCopy('New project','پروژهٔ جدید')), 'new-project', 'primary', 'plus'))}
+      <section class="jali-admin-metrics" aria-label="${esc(adminCopy('Workspace summary','خلاصهٔ فضای کاری'))}">
+        ${adminMetric('folder', adminCopy('Projects','پروژه‌ها'), projects.length, adminCopy('In the project registry','در فهرست پروژه‌ها'))}
+        ${adminMetric('source', adminCopy('Active artifacts','آثار فعال'), project ? activeArtifacts : '—', project ? adminCopy('In the selected project','در پروژهٔ انتخاب‌شده') : adminCopy('Select a project to view artifacts','برای مشاهدهٔ آثار، پروژه‌ای انتخاب کنید'))}
+        ${adminMetric('deploy', adminCopy('Deployments','استقرارها'), project ? state.deployments.length : '—', project ? adminCopy('In the selected project history','در تاریخچهٔ پروژهٔ انتخاب‌شده') : adminCopy('Select a project to view deployments','برای مشاهدهٔ استقرارها، پروژه‌ای انتخاب کنید'))}
+      </section>
+      <div class="jali-admin-overview-grid">
+        <section class="jali-admin-card jali-admin-project-card">
+          <div class="jali-admin-card-heading"><span class="jali-admin-tile-icon">${ico('folder',20)}</span><div><h2>${esc(adminCopy('Current project','پروژهٔ جاری'))}</h2><p>${esc(project?.name || project?.code || adminCopy('No project selected','پروژه‌ای انتخاب نشده است'))}</p></div></div>
+          ${project ? `<dl class="jali-admin-facts"><div><dt>${esc(adminCopy('Project code','کد پروژه'))}</dt><dd class="mono">${esc(project.code || state.project)}</dd></div><div><dt>${esc(adminCopy('Stage context','مسیر مرحله'))}</dt><dd class="mono">${esc(project.stageContext || '—')}</dd></div><div><dt>${esc(adminCopy('Latest successful deployment','آخرین استقرار موفق'))}</dt><dd>${esc(latestDeployment?.deploymentCode || '—')}</dd></div></dl>` : `<p class="jali-admin-empty-text">${esc(adminCopy('Open the project registry to select an existing project or create a new workspace.','برای انتخاب پروژه یا ایجاد فضای کاری جدید، فهرست پروژه‌ها را باز کنید.'))}</p>`}
+          <div class="jali-admin-card-actions"><button type="button" class="secondary" data-view="projects">${ico('folder',16)}${esc(adminCopy('Open projects','باز کردن پروژه‌ها'))}</button>${project ? btn(esc(adminCopy('Open Stage','باز کردن مرحله')), 'open-stage', 'secondary', 'run') : ''}</div>
+        </section>
+        <section class="jali-admin-card jali-admin-shortcuts">
+          <h2>${esc(adminCopy('Administration','مدیریت'))}</h2>
+          ${shortcuts.map(([view,label,icon,english,persian]) => `<button type="button" class="jali-admin-shortcut" data-view="${view}"><span class="jali-admin-tile-icon">${ico(icon,18)}</span><span><strong>${esc(adminLabel(view,label))}</strong><small>${esc(adminCopy(english,persian))}</small></span>${ico('chevron',16)}</button>`).join('')}
+        </section>
+      </div>`;
+  }
+
   function renderDashboard() {
+    if (state.userInfo?.administrator) return renderAdminDashboard();
     const activeArtifacts=artifacts.filter(a=>a.activeVersion).length;
     const latestDeployment=state.deployments?.find(d=>d.status==='SUCCEEDED');
     const current=state.projectInfo || {};
@@ -1215,12 +1332,12 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         : ['js','mjs','cjs'].includes(ext) ? 'JavaScript'
         : ext==='css' ? 'CSS' : ext==='java' ? 'Java' : ext==='sql' ? 'SQL'
         : ext==='json' ? 'JSON' : 'Text';
-      openModal(`${esc(item.name)} · ${language}`,
+      openModal(`${item.name} · ${language}`,
         `<div class="file-preview-meta">${chip('READ ONLY','info')} <span>${esc(item.path)} · ${esc(preview.sizeBytes)} bytes</span></div><pre class="file-preview">${esc(content)}</pre>`,
         `${btn('Close','close-modal','secondary')}<button class="primary" data-action="file-download-selected" data-path="${esc(item.path)}">${ico('download',14)} Download</button>`);
     } catch (error) {
       if (error.status === 415) {
-        openModal(esc(item.name), `<div class="file-preview-meta">${chip('BINARY FILE','info')} <span>${esc(item.path)}</span></div><p class="muted-note">This file cannot be shown as text. Download it to inspect it with the appropriate application.</p>`,
+        openModal(item.name, `<div class="file-preview-meta">${chip('BINARY FILE','info')} <span>${esc(item.path)}</span></div><p class="muted-note">This file cannot be shown as text. Download it to inspect it with the appropriate application.</p>`,
           `${btn('Close','close-modal','secondary')}<button class="primary" data-action="file-download-selected" data-path="${esc(item.path)}">${ico('download',14)} Download</button>`);
       } else {
         toast(`Preview failed: ${error.message}`,'error');
@@ -1346,8 +1463,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function renderServerLogs() {
     const healthy=state.serverLogsHealthy===null?null:!!state.serverLogsHealthy;
     return `${pageHead('Server Logs','Live Jali process log. Includes startup information, JUL logger entries, warnings, failures and exception stack traces.',`<button class="secondary" data-action="refresh-server-logs">${ico('refresh',14)} Refresh</button>`)}
-      <section class="workbench-panel server-log-status-panel"><div class="server-log-status"><div><small>LOGGER</small><b>${healthy===null?'UNAVAILABLE':healthy?'HEALTHY':'WRITE ERROR'}</b></div><div><small>PENDING QUEUE</small><b>${Number(state.serverLogsQueueSize||0)}</b></div><div><small>ENTRIES LOADED</small><b>${(state.serverLogs||[]).length}</b></div><span class="flex-spacer"></span><span class="server-log-live-dot"></span><span class="server-log-live-label">LIVE · 2.5s refresh</span></div>${state.serverLogsLastWriteError?`<div class="notice-box warning">Logging write error: ${esc(state.serverLogsLastWriteError)}</div>`:''}</section>
-      <section class="workbench-panel server-log-console"><div class="server-log-toolbar"><label>Severity<select id="server-log-severity"><option value="ALL" ${state.serverLogSeverity==='ALL'?'selected':''}>All levels</option>${['SEVERE','WARNING','INFO','FINE'].map(level=>`<option value="${level}" ${state.serverLogSeverity===level?'selected':''}>${level}</option>`).join('')}</select></label><label class="server-log-search">Filter log text<input id="server-log-search" type="search" value="${esc(state.serverLogSearch)}" placeholder="Logger, method, message or exception..."></label><span class="flex-spacer"></span><span id="server-log-updated">Updated ${esc(new Date().toLocaleTimeString())}</span></div><div class="server-log-feed" id="server-log-feed">${renderServerLogEntries()}</div></section>`;
+      <section class="workbench-panel server-log-status-panel"><div class="server-log-status"><div><small>LOGGER</small><b>${healthy===null?'UNAVAILABLE':healthy?'HEALTHY':'WRITE ERROR'}</b></div><div><small>PENDING QUEUE</small><b>${Number(state.serverLogsQueueSize||0)}</b></div><div><small>ENTRIES LOADED</small><b>${(state.serverLogs||[]).length}</b></div><span class="flex-spacer"></span><span class="server-log-live-label">Refreshes every 2.5s</span></div><div class="notice-box warning" id="server-log-connection" role="status" ${state.serverLogsError ? '' : 'hidden'}>${esc(state.serverLogsError)}</div>${state.serverLogsLastWriteError?`<div class="notice-box warning" id="server-log-write-error">Logging write error: ${esc(state.serverLogsLastWriteError)}</div>`:''}</section>
+      <section class="workbench-panel server-log-console"><div class="server-log-toolbar"><label>Severity<select id="server-log-severity"><option value="ALL" ${state.serverLogSeverity==='ALL'?'selected':''}>All levels</option>${['SEVERE','WARNING','INFO','FINE'].map(level=>`<option value="${level}" ${state.serverLogSeverity===level?'selected':''}>${level}</option>`).join('')}</select></label><label class="server-log-search">Filter log text<input id="server-log-search" type="search" value="${esc(state.serverLogSearch)}" placeholder="Logger, method, message or exception..."></label><span class="flex-spacer"></span><span id="server-log-updated">${state.serverLogsUpdatedAt ? `Updated ${esc(state.serverLogsUpdatedAt)}` : 'Waiting for first update'}</span></div><div class="server-log-feed" id="server-log-feed">${renderServerLogEntries()}</div></section>`;
   }
 
   async function exportProjectTemplate() {
@@ -1382,32 +1499,48 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   function stopServerLogsPolling() {
     if(serverLogsPollTimer!==null){clearInterval(serverLogsPollTimer);serverLogsPollTimer=null;}
+    serverLogsRequest?.abort();
+    serverLogsRequest = null;
   }
 
   function startServerLogsPolling() {
     stopServerLogsPolling();
-    serverLogsPollTimer=setInterval(()=>{if(state.view==='logs')loadServerLogs(true);else stopServerLogsPolling();},2500);
+    if (state.view !== 'logs' || !state.userInfo?.administrator) return;
+    serverLogsPollTimer=setInterval(()=>{if(state.view!=='logs')stopServerLogsPolling();else if(!document.hidden)loadServerLogs(true);},2500);
   }
 
   async function loadServerLogs(silent=false) {
+    if (serverLogsRequest) return;
+    const request = new AbortController();
+    serverLogsRequest = request;
+    const version = sessionVersion;
     try {
-      const response=await jaliApi('/api/system/logs?limit=500');
-      state.serverLogs=Array.isArray(response?.entries)?response.entries:[];
+      const response=await jaliApi('/api/system/logs?limit=500', {signal:request.signal});
+      if (version !== sessionVersion || request.signal.aborted) return;
+      const entries=Array.isArray(response?.entries)?response.entries:[];
+      serverLogsRenderPending ||= JSON.stringify(entries) !== JSON.stringify(state.serverLogs);
+      state.serverLogs=entries;
       state.serverLogsHealthy=!!response?.loggingHealthy;
       state.serverLogsQueueSize=Number(response?.queueSize||0);
       state.serverLogsLastWriteError=response?.lastWriteError||'';
       state.serverLogsError='';
+      state.serverLogsUpdatedAt = new Date().toLocaleTimeString();
     } catch(error) {
+      if (version !== sessionVersion || request.signal.aborted) return;
       state.serverLogsError=error.message||'Could not load server logs.';
       if(!silent) toast(`Could not load server logs: ${state.serverLogsError}`,'error');
+    } finally {
+      if (serverLogsRequest === request) serverLogsRequest = null;
     }
     if(state.view==='logs'){
-      const feed=$('#server-log-feed');if(feed){const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;const previousScroll=feed.scrollTop;feed.innerHTML=renderServerLogEntries();feed.scrollTop=nearBottom?feed.scrollHeight:previousScroll;}
-      const updated=$('#server-log-updated');if(updated)updated.textContent=`Updated ${new Date().toLocaleTimeString()}`;
+      const feed=$('#server-log-feed');if(feed&&serverLogsRenderPending&&!feed.contains(document.activeElement)){const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;const previousScroll=feed.scrollTop;feed.innerHTML=renderServerLogEntries();feed.scrollTop=nearBottom?feed.scrollHeight:previousScroll;serverLogsRenderPending=false;}
+      const updated=$('#server-log-updated');if(updated&&state.serverLogsUpdatedAt)updated.textContent=`Updated ${state.serverLogsUpdatedAt}`;
+      const connection=$('#server-log-connection');if(connection){connection.hidden=!state.serverLogsError;connection.textContent=state.serverLogsError;}
       const status=$('.server-log-status-panel .server-log-status');
       if(status){const blocks=status.querySelectorAll('div b');if(blocks[0])blocks[0].textContent=state.serverLogsHealthy===null?'UNAVAILABLE':state.serverLogsHealthy?'HEALTHY':'WRITE ERROR';if(blocks[1])blocks[1].textContent=String(state.serverLogsQueueSize);if(blocks[2])blocks[2].textContent=String(state.serverLogs.length);}
-      const errorBox=$('.server-log-status-panel .notice-box');
-      if(state.serverLogsLastWriteError && !errorBox){const panel=$('.server-log-status-panel');if(panel)panel.insertAdjacentHTML('beforeend',`<div class="notice-box warning">Logging write error: ${esc(state.serverLogsLastWriteError)}</div>`);}
+      const errorBox=$('#server-log-write-error');
+      if(state.serverLogsLastWriteError && !errorBox){const panel=$('.server-log-status-panel');if(panel)panel.insertAdjacentHTML('beforeend',`<div class="notice-box warning" id="server-log-write-error">Logging write error: ${esc(state.serverLogsLastWriteError)}</div>`);}
+      else if(state.serverLogsLastWriteError && errorBox)errorBox.textContent=`Logging write error: ${state.serverLogsLastWriteError}`;
       else if(!state.serverLogsLastWriteError&&errorBox)errorBox.remove();
     }
     return state.serverLogs;
@@ -1829,7 +1962,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const server = state.settingsConfig?.panel || {};
     const security = state.settingsConfig?.security || {};
     let content = '';
-    if (active === 'General') {
+    if (!state.settingsConfig && !['Appearance','Localization','About'].includes(active)) {
+      content = state.settingsError ? '' : '<p role="status">Loading server settings…</p>';
+    } else if (active === 'General') {
       content = `<h2>General</h2><p>Manage the local Jali control plane. Configuration is persisted to the installation's panel properties file.</p>
         <div class="settings-row"><div><b>Management panel port</b><small>Changing the port requires restarting Jali and reconnecting on the new port. It cannot overlap an active project Stage or Production port.</small></div><input id="setting-panel-port" class="setting-input mono" type="number" min="1" max="65535" value="${esc(server.port ?? 9090)}"></div>
         <div class="settings-row"><div><b>Panel bind address</b><small>The management panel remains loopback-only by design in this build.</small></div><code class="setting-readonly">${esc(server.bindAddress || '127.0.0.1')}</code></div>
@@ -1869,7 +2004,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       content = `<h2>About Jali</h2><p>Jali is a self-hosted application development workbench.</p><div class="settings-about-grid"><div><small>APPLICATION</small><b>Jali Ecosystem</b></div><div><small>CONFIG STORAGE</small><b>Local files</b></div><div><small>SYSTEM DATABASE</small><b>SQL Server</b></div><div><small>PROJECT ENVIRONMENT</small><b>Stage / Production</b></div></div><button class="secondary" data-view="docs">Open developer handbook</button>`;
     }
     const error = state.settingsError ? `<div class="notice-box warning">${esc(state.settingsError)}</div>` : '';
-    const saveButton = ['Appearance','Localization','About'].includes(active) ? '' : `${btn('Save server settings','save-settings','primary','check')}<small class="settings-save-note">Saved to local Jali configuration files. Some settings require a restart.</small>`;
+    const saveButton = ['Appearance','Localization','About'].includes(active) || !state.settingsConfig ? '' : `${btn('Save server settings','save-settings','primary','check')}<small class="settings-save-note">Saved to local Jali configuration files. Some settings require a restart.</small>`;
     return `${pageHead('Jali Settings','Manage effective panel settings and personal workbench appearance.',`<button class="secondary" data-action="refresh-settings">${ico('refresh',14)} Reload</button>`)}
       <div class="settings-layout"><aside class="settings-nav">${sections.map(name=>`<button class="${selected(name)}" data-action="setting-section" data-name="${esc(name)}">${esc(name)}</button>`).join('')}</aside><section class="settings-content">${error}${content}${saveButton}</section></div>`;
   }
@@ -1898,6 +2033,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   function renderUsers() {
     if(!state.userInfo?.administrator) return `${pageHead('Users & Access','This section is restricted to the local main administrator.',chip('ADMINISTRATOR ONLY','warning'))}<div class="notice-box warning">Developer accounts cannot administer other identities.</div>`;
+    if (state.accessLoading) return `${adminHeading(adminCopy('Users & Access','کاربران و دسترسی‌ها'), adminCopy('Manage developer accounts and their project permissions.','حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت کنید.'))}<p class="notice-box" role="status">${esc(adminCopy('Loading accounts and roles…','در حال بارگیری حساب‌ها و نقش‌ها…'))}</p>`;
+    if (state.accessError) return `${adminHeading(adminCopy('Users & Access','کاربران و دسترسی‌ها'), adminCopy('Manage developer accounts and their project permissions.','حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت کنید.'), btn(esc(adminCopy('Retry','تلاش دوباره')),'refresh-admin-access','secondary','refresh'))}<p class="notice-box warning" role="alert">${esc(state.accessError)}</p>`;
     const tabs=`<div class="segmented access-tabs"><button class="${state.accessTab==='users'?'selected':''}" data-action="access-tab" data-tab="users">Developer accounts <small>${state.adminUsers.length}</small></button><button class="${state.accessTab==='roles'?'selected':''}" data-action="access-tab" data-tab="roles">Reusable role templates <small>${state.adminRoles.length}</small></button></div>`;
     if(!state.accessLoaded) return `${pageHead('Users & Access','Manage database-backed developer identities and project-scoped permissions.',btn('Load access data','load-admin-access','primary','refresh'))}<div class="notice-box">User management uses the existing Auth.Users, Auth.Roles, Auth.Permissions, Auth.RolePermissions and Projects.Memberships tables.</div>`;
     if(state.accessTab==='roles') {
@@ -1917,7 +2054,36 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderSecurity() {
-    return `${pageHead('Security','Security controls and policies for the Jali management plane.',chip('SECURITY ADMIN API PENDING','warning'))}<div class="settings-layout"><aside class="settings-nav">${['Authentication','Rate limits','IP allow list','Session policy','Audit log','TLS / HTTPS'].map((x,i)=>`<button class="${i===0?'active':''}">${x}</button>`).join('')}</aside><section class="settings-content"><h2>Authentication & Session Policy</h2><p>Review access policies. Controls that are not implemented yet remain clearly marked as planned.</p><div class="settings-row"><div><b>Developer session lifetime</b><small>Configured default: 3 hours</small></div><select disabled><option>3 hours</option></select></div><div class="settings-row"><div><b>Login rate limit</b><small>Prevent repeated credential guessing.</small></div>${chip('PLANNED','warning')}</div><div class="settings-row"><div><b>Allowed client IP ranges</b><small>Remote management access is not enabled in this build.</small></div>${chip('PLANNED','warning')}</div><div class="settings-row"><div><b>Audit trail</b><small>Review authentication and sensitive configuration events.</small></div><button class="secondary" disabled>Open audit log · API pending</button></div></section></div>`;
+    const security = state.settingsConfig?.security;
+    const effects = state.settingsConfig?.effects;
+    const panel = state.settingsConfig?.panel;
+    const unavailable = adminCopy('Unavailable','در دسترس نیست');
+    const asCount = value => Number.isInteger(value) ? String(value) : unavailable;
+    const ipPolicy = security?.ipMode === 'allowlist' ? adminCopy('Allowlist only','فقط فهرست مجاز') : security?.ipMode === 'all' ? adminCopy('All clients','همهٔ کارخواه‌ها') : unavailable;
+    const settings = `<button type="button" class="primary" data-view="settings" data-settings-section="Security">${ico('settings',16)}${esc(adminCopy('Edit security settings','ویرایش تنظیمات امنیت'))}</button>`;
+    const status = (title, definition, value) => `<div><dt>${esc(title)}<small>${esc(definition)}</small></dt><dd>${esc(value)}</dd></div>`;
+    return `${adminHeading(adminCopy('Security','امنیت'), adminCopy('Review the access policy for this Jali installation.','سیاست دسترسی این نصب جالی را بررسی کنید.'), settings)}
+      ${state.settingsError ? `<p class="notice-box warning" role="alert">${esc(state.settingsError)}</p>` : !state.settingsConfig ? `<p class="notice-box" role="status">${esc(adminCopy('Loading security settings…','در حال بارگیری تنظیمات امنیت…'))}</p>` : ''}
+      <div class="jali-admin-overview-grid jali-admin-security-grid">
+        <section class="jali-admin-card jali-admin-project-card">
+          <div class="jali-admin-card-heading"><span class="jali-admin-tile-icon">${ico('shield',20)}</span><div><h2>${esc(adminCopy('Sign-in policy','سیاست ورود'))}</h2><p>${esc(adminCopy('Settings reported by the Jali engine','تنظیمات گزارش‌شده توسط موتور جالی'))}</p></div></div>
+          <dl class="jali-admin-facts">
+            ${status(adminCopy('Session lifetime','مدت نشست'), adminCopy('Minutes for newly issued sessions','دقیقه برای نشست‌های تازه'), asCount(security?.sessionTtlMinutes))}
+            ${status(adminCopy('Failed sign-in limit','سقف تلاش‌های ورود ناموفق'), adminCopy('Attempts per rate-limit window','تلاش در هر بازهٔ محدودیت'), asCount(security?.loginMaxAttempts))}
+            ${status(adminCopy('Rate-limit window','بازهٔ محدودیت'), adminCopy('Seconds','ثانیه'), asCount(security?.loginWindowSeconds))}
+            ${status(adminCopy('Login IP policy','سیاست آی‌پی ورود'), adminCopy('Client addresses allowed to attempt sign-in','نشانی‌های مجاز برای تلاش ورود'), ipPolicy)}
+          </dl>
+        </section>
+        <section class="jali-admin-card jali-admin-project-card">
+          <div class="jali-admin-card-heading"><span class="jali-admin-tile-icon">${ico('server',20)}</span><div><h2>${esc(adminCopy('Management listener','شنوندهٔ مدیریت'))}</h2><p>${esc(adminCopy('Local administration boundary','مرز مدیریت محلی'))}</p></div></div>
+          <dl class="jali-admin-facts">
+            ${status(adminCopy('Bind address','نشانی اتصال'), adminCopy('Configured management interface','رابط مدیریت پیکربندی‌شده'), panel?.bindAddress || unavailable)}
+            ${status(adminCopy('Management port','درگاه مدیریت'), adminCopy('Port in the saved configuration','درگاه در پیکربندی ذخیره‌شده'), asCount(panel?.port))}
+            ${status(adminCopy('Built-in HTTPS listener','شنوندهٔ داخلی HTTPS'), adminCopy('Jali engine capability','قابلیت موتور جالی'), effects?.httpsListenerImplemented === false ? adminCopy('Unsupported','پشتیبانی نمی‌شود') : effects?.httpsListenerImplemented === true ? adminCopy('Supported','پشتیبانی می‌شود') : unavailable)}
+          </dl>
+          <div class="jali-admin-card-actions"><button type="button" class="secondary" data-view="logs">${ico('terminal',16)}${esc(adminCopy('Open server logs','باز کردن گزارش‌های سرور'))}</button></div>
+        </section>
+      </div>`;
   }
 
   async function uploadProjectFiles(files) {
@@ -1946,6 +2112,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderServers() {
+    if (isAdminView()) return renderAdminServers();
     const project = state.projectInfo || projects.find(item => item.code === state.project) || {};
     const prodPort = Number(project.prodPort ?? project.ProdPort ?? 0);
     let prodContext = String(project.prodContext ?? project.ProdContext ?? '/').trim() || '/';
@@ -1957,6 +2124,25 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     return `${pageHead('Servers','Management, Stage preview and dedicated Production application listeners.',`<button class="secondary" disabled title="Additional server registry is not implemented yet">Add server · planned</button>`)}<section class="workbench-panel table-panel"><div class="panel-title"><div><b>Runtime listeners</b><small>Project listeners are managed automatically by Jali.</small></div>${chip('LOCAL ENGINE','info')}</div><table class="data-table"><thead><tr><th>SERVER</th><th>ADDRESS</th><th>ROLE</th><th>STATUS</th><th>HEALTH</th></tr></thead><tbody><tr><td><b>Jali Management</b></td><td class="mono">127.0.0.1:9090</td><td>Control plane</td><td>${chip('ONLINE','success')}</td><td>Healthy</td></tr>${state.project?`<tr><td><b>${esc(state.project)} Stage</b></td><td class="mono">127.0.0.1:9090/stage/${esc(state.project)}</td><td>Shared-listener Stage preview</td><td>${chip('ROUTE ACTIVE','success')}</td><td>Serves committed ACTIVE versions automatically</td></tr>${productionRow}`:'<tr><td colspan="5">Select a project to see its Stage and Production listener settings.</td></tr>'}</tbody></table></section><div class="notice-box">Production binds to each project's configured Production port on <code>production.bindAddress</code> (default <code>0.0.0.0</code>). It serves only explicitly promoted versions. Listener start/stop and bind failures are recorded in the Jali startup log. This batch provides HTTP; HTTPS for project listeners remains a separate TLS configuration task.</div>`;
   }
 
+  function renderAdminServers() {
+    const project = state.projectInfo || projects.find(item => item.code === state.project);
+    const productionPort = Number(project?.prodPort);
+    const productionConfigured = Number.isInteger(productionPort) && productionPort > 0 && productionPort <= 65535;
+    const stage = project?.stageContext || (project?.code ? `/stage/${project.code}` : '');
+    const rows = [
+      ['Jali Management', window.location.host, 'Control plane', 'Current connection']
+    ];
+    if (project) {
+      rows.push([`${project.code} Stage`, stage, 'Stage preview', 'Configured route']);
+      rows.push([`${project.code} Production`, productionConfigured ? `${window.location.hostname}:${productionPort}${project.prodContext || '/'}` : '—', 'Dedicated listener', productionConfigured ? 'Configured port' : 'Port unavailable']);
+    }
+    return `${adminHeading(adminCopy('Servers','سرورها'), adminCopy('Review the management listener and the selected project’s runtime configuration.','شنوندهٔ مدیریت و پیکربندی اجرای پروژهٔ انتخاب‌شده را بررسی کنید.'), `<button type="button" class="secondary" data-view="logs">${ico('terminal',16)}${esc(adminCopy('Open server logs','باز کردن گزارش‌های سرور'))}</button>`)}
+      <section class="workbench-panel table-panel"><table class="data-table"><thead><tr><th>Listener</th><th>Address or route</th><th>Role</th><th>Configuration</th></tr></thead><tbody>
+        ${rows.map(([name,address,role,configuration])=>`<tr><td><strong>${esc(name)}</strong></td><td class="mono">${esc(address)}</td><td>${esc(role)}</td><td>${esc(configuration)}</td></tr>`).join('')}
+      </tbody></table></section>
+      ${project ? '' : `<p class="notice-box">${esc(adminCopy('Select a project to see its Stage and Production configuration.','برای مشاهدهٔ پیکربندی Stage و Production، پروژه‌ای انتخاب کنید.'))}</p>`}`;
+  }
+
   function renderView() {
     state.showDeps = !!state.showDeps;
     switch(state.view){
@@ -1966,6 +2152,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderShell() {
+    if (isAdminView()) {
+      $('#app').innerHTML = renderAdminShell();
+      return;
+    }
     $('#app').innerHTML = `<div class="workbench" data-navbar-side="${esc(state.navbarSide)}">${renderTopbar()}<div class="workbench-body">${renderNav()}<main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active">${ico('logo',13)} ${state.view==='ui'?esc(state.editorTab):state.view==='services'?(state.serviceTab==='easy'?'GetCustomerSummary.json':'CustomerSummary.java'):state.view==='libraries'?(state.libraryTab==='java'?'Java Packages':state.libraryTab==='js'?'JavaScript Lib':'CSS Lib'):state.view==='database'?'Database':state.view==='files'?(state.project ? state.project+' · Files' : 'File Explorer'):state.view==='docs'?'Documentation':state.view[0].toUpperCase()+state.view.slice(1)} <button>×</button></div><span class="flex-spacer"></span><button class="icon-btn tiny">${ico('more',13)}</button></div><div class="workspace-view" id="workspace-view">${renderView()}</div></main></div>${renderStatus()}</div>`;
     bindEditor();
   }
@@ -2015,12 +2205,16 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function loadSettings() {
+    const version = sessionVersion;
     state.settingsError = '';
     try {
       const config = await jaliApi('/api/settings', { headers: { Accept: 'application/json' } });
+      if (version !== sessionVersion) return;
       state.settingsConfig = { panel: config?.panel || {}, security: config?.security || {}, effects: config?.effects || {} };
       return state.settingsConfig;
     } catch (error) {
+      if (version !== sessionVersion) return;
+      state.settingsConfig = null;
       state.settingsError = error?.message || 'Could not load Jali settings.';
       throw error;
     }
@@ -2365,7 +2559,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         const failure = outcomes.find(item => item.status === 'rejected');
         if (failure) state.projectDocsError = failure.reason?.message || 'Documentation source unavailable.';
         render();
-      } else if (view === 'settings') {
+      } else if (view === 'settings' || view === 'security') {
         try { await loadSettings(); } catch (_) { }
         render();
       } else if (view === 'search') {
@@ -2427,9 +2621,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function openModal(title,body,actions='') {
     const root=$('#modal-root');
     if(!root) return;
-    root.innerHTML=`<div class="modal-backdrop" data-action="backdrop-close"><section class="modal-window" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-head"><b>${title}</b><button type="button" class="icon-btn" data-modal-close data-action="close-modal" aria-label="Close dialog">×</button></div><div class="modal-body">${body}</div><div class="modal-actions">${actions||btn('Close','close-modal','secondary')}</div></section></div>`;
+    if (!root.contains(document.activeElement)) modalTrigger = document.activeElement;
+    root.innerHTML=`<div class="modal-backdrop" data-action="backdrop-close"><section class="modal-window" role="dialog" aria-modal="true" aria-labelledby="jali-modal-title"><div class="modal-head"><b id="jali-modal-title">${esc(title)}</b><button type="button" class="icon-btn" data-modal-close data-action="close-modal" aria-label="Close dialog">×</button></div><div class="modal-body">${body}</div><div class="modal-actions">${actions||btn('Close','close-modal','secondary')}</div></section></div>`;
     document.body.classList.add('jali-modal-open');
-    queueMicrotask(() => root.querySelector('.modal-window input:not([type=hidden]), .modal-window select, .modal-window textarea')?.focus());
+    queueMicrotask(() => {
+      const field = root.querySelector('.modal-window :is(input:not([type=hidden]), select, textarea):not([disabled])');
+      (field || root.querySelector('[data-modal-close]'))?.focus();
+    });
   }
   function closeModal(force = false) {
     const root = $('#modal-root');
@@ -2437,6 +2635,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (root) root.replaceChildren();
     document.body.classList.remove('jali-modal-open');
     state.pendingSqlScript = null;
+    if (modalTrigger?.isConnected) modalTrigger.focus();
+    modalTrigger = null;
     return true;
   }
   function projectModal() { openModal('Create project',`<label>Project name<input id="new-project-name" placeholder="My Application"></label><label>Project code<input id="new-project-code" placeholder="MYAPP"></label><div class="two-fields"><label>Stage port<input id="new-project-stage-port" value="8081"></label><label>Production port<input id="new-project-prod-port" value="8082"></label></div><label>Stage context<input id="new-project-stage-context" value="/stage/MYAPP/"></label><label>Production context<input id="new-project-prod-context" value="/myapp/"></label><p class="muted-note">Jali creates the project registry and project filesystem. Database provisioning is handled by the project service.</p>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="new-project-confirm">Create project</button>`); }
@@ -2719,6 +2919,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function jaliApi(url, options = {}) {
+    const version = sessionVersion;
     const headers = new Headers(options.headers || {});
     if (options.body && !headers.has('Content-Type')) headers.set('Content-Type','application/json');
     if (!headers.has('Accept')) headers.set('Accept','application/json');
@@ -2727,6 +2928,14 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     let payload = raw;
     try { payload = raw ? JSON.parse(raw) : null; } catch (_) { }
     if (!response.ok) {
+      if (response.status === 401 && version === sessionVersion && state.authenticated
+          && !['/api/auth/login','/api/auth/logout','/api/auth/change-password'].includes(url)) {
+        closeModal(true);
+        setSessionUser(null);
+        state.view = 'login';
+        signInError = adminCopy('Your session expired. Sign in again.', 'نشست شما پایان یافته است. دوباره وارد شوید.');
+        render();
+      }
       const message = payload?.message || payload?.error || `Jali API returned HTTP ${response.status}`;
       throw new JaliApiError(message, response.status, payload);
     }
@@ -2734,6 +2943,21 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function setSessionUser(user) {
+    if (!user || state.userInfo?.username !== user.username) {
+      sessionVersion += 1;
+      stopServerLogsPolling();
+      serverLogsRenderPending = false;
+      projects.length = 0;
+      artifacts.length = 0;
+      Object.assign(state, {
+        project: '', projectInfo: null, deployments: [], dependencyGraph: null,
+        adminUsers: [], adminRoles: [], permissionCatalog: [], accessLoaded: false,
+        accessLoading: false, accessError: '', selectedAccessUser: null,
+        settingsConfig: null, settingsError: '', projectPermissions: [],
+        serverLogs: [], serverLogsError: '', serverLogsHealthy: null,
+        serverLogsQueueSize: 0, serverLogsLastWriteError: '', serverLogsUpdatedAt: '', serverLogSearch: ''
+      });
+    }
     state.userInfo = user || null;
     state.user = user?.username || 'Jali User';
     state.authenticated = !!user;
@@ -2932,24 +3156,37 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       return;
     }
     if (state.accessLoaded && !force) return;
+    if (state.accessLoading) return;
+    const version = sessionVersion;
+    state.accessLoading = true;
+    state.accessError = '';
+    if (state.view === 'users') render();
     try {
       const [userResult, roleResult] = await Promise.all([
         jaliApi('/api/admin/users'),
         jaliApi('/api/admin/access/roles')
       ]);
+      if (version !== sessionVersion) return;
       state.adminUsers = userResult?.users || [];
       state.adminRoles = roleResult?.roles || [];
       state.permissionCatalog = roleResult?.permissions || [];
       state.accessLoaded = true;
-      render();
     } catch (error) {
+      if (version !== sessionVersion) return;
       state.accessLoaded = false;
-      toast('Could not load User & Access data: '+error.message,'error');
+      state.accessError = error.message;
+    } finally {
+      if (version === sessionVersion) {
+        state.accessLoading = false;
+        if (state.view === 'users') render();
+      }
     }
   }
 
   async function loadUserAccessDetail(userId) {
+    const version = sessionVersion;
     const result = await jaliApi(`/api/admin/users/${encodeURIComponent(userId)}`);
+    if (version !== sessionVersion) return null;
     state.selectedAccessUser = {user:result.user, memberships:result.memberships || []};
     return state.selectedAccessUser;
   }
@@ -2958,9 +3195,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     {id:'db',title:'Database',description:'Browse Stage database objects and perform permitted database operations.',actions:[['read','Read objects'],['write','Change schema and data'],['execute','Execute Stage queries']]},
     {id:'component',title:'UI Builder',description:'Read and edit Page and Component source folders.',actions:[['read','View pages and components'],['write','Edit and commit UI source']]},
     {id:'webservice',title:'Web Services',description:'Manage Easy Web Services, Java Modules and reusable Custom Packages.',actions:[['read','View service definitions'],['write','Edit and commit services']]},
-    {id:'vc',title:'Version Control',description:'Review cross-module history, activate Stage versions and resolve dependency alerts. Source commits are granted by the owning module.',actions:[['read','Read history and versions'],['activate','Change active Stage version'],['acknowledge','Acknowledge dependency changes'],['manage','Manage version-control operations']]},
+    {id:'vc',title:'Version Control',description:'Review cross-module history, activate Stage versions and resolve dependency alerts.',actions:[['read','Read history and versions'],['commit','Commit versions'],['activate','Change active Stage version'],['acknowledge','Acknowledge dependency changes'],['manage','Manage version-control operations']]},
     {id:'deploy',title:'Stage / Production',description:'Deployment permissions are independent from source editing.',actions:[['read','View deployment history'],['stage','Create and execute Stage deployments'],['production','Promote to Production'],['rollback','Rollback Stage deployments'],['approve','Approve deployment operations']]},
-    {id:'config',title:'Project Configuration & Files',description:'Project configuration and writable-folder management.',actions:[['read','Read project configuration'],['write','Modify project configuration']]},
+    {id:'config',title:'Project Configuration',description:'View or modify project configuration.',actions:[['read','Read project configuration'],['write','Modify project configuration']]},
+    {id:'files',title:'File Explorer',description:'Browse project files and manage content in the writable folder.',actions:[['read','Read project files'],['write','Manage writable files']]},
     {id:'server',title:'Project Servers',description:'View or manage project runtime bindings.',actions:[['read','View server information'],['manage','Manage project server bindings']]},
     {id:'members',title:'Project Membership',description:'View and manage access within this project.',actions:[['read','View project memberships'],['manage','Manage project memberships']]}
   ];
@@ -2977,7 +3215,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const grants = new Set(permissionCodes || []);
     const visible = [
       ['db','Database'],['component','UI Builder'],['webservice','Web Services'],
-      ['vc','Version Control'],['deploy','Deployments'],['config','Files & Config'],
+      ['vc','Version Control'],['deploy','Deployments'],['config','Configuration'],['files','File Explorer'],
       ['server','Servers'],['members','Project Access']
     ];
     return visible.filter(([module]) =>
@@ -2986,6 +3224,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderUserAccessModal() {
+    if (!state.userInfo?.administrator) return;
     const detail=state.selectedAccessUser;
     if(!detail) return;
     const user=detail.user;
@@ -3005,8 +3244,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         <td><button class="tool-btn" data-action="edit-project-permissions" data-user-id="${esc(readField(user,'UserId'))}" data-project="${esc(project.code)}">${membership?'Configure access':'Assign access'}</button></td>
       </tr>`;
     }).join('');
-    openModal(`Project access · ${esc(readField(user,'Username'))}`,
-      `<div class="project-access-intro"><p>Configure this developer independently in every project. Choose the exact modules and actions they need; changes to JALITEST do not change IFMS.</p><div class="project-access-legend"><span><i class="access-dot active"></i> Active membership</span><span><i class="access-dot inactive"></i> No access / inactive</span></div></div><div class="table-scroll project-access-table-wrap"><table class="data-table project-access-table"><thead><tr><th>PROJECT</th><th>ALLOWED MODULES</th><th>STATUS</th><th></th></tr></thead><tbody>${table||'<tr><td colspan="4">No active projects are available.</td></tr>'}</tbody></table></div>`,
+    openModal(`Project access · ${readField(user,'Username')}`,
+      `<div class="project-access-intro"><p>Choose the modules and actions this developer needs in each project.</p><div class="project-access-legend"><span><i class="access-dot active"></i> Active membership</span><span><i class="access-dot inactive"></i> No access / inactive</span></div></div><div class="table-scroll project-access-table-wrap"><table class="data-table project-access-table"><thead><tr><th>PROJECT</th><th>ALLOWED MODULES</th><th>STATUS</th><th></th></tr></thead><tbody>${table||'<tr><td colspan="4">No active projects are available.</td></tr>'}</tbody></table></div>`,
       btn('Close','close-modal','secondary'));
   }
 
@@ -3031,8 +3270,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       <div class="notice-box project-permission-note">Each project has its own access profile. UI Builder, Database and Web Services use their own module permissions. Version Control has a separate navigation grant, and artifact contents are additionally filtered by the matching module's read permission.</div>
       <div class="project-permission-grid">${groups || '<div class="notice-box warning">The permission catalog is empty. Run the Jali database migrations before configuring access.</div>'}</div>
       <p class="muted-note project-permission-footnote">Permissions are enforced by the Java APIs. Hiding a tab in the browser is only a usability feature, not the security boundary.</p>`;
-    openModal(`Configure ${esc(projectCode)} access`,body,
-      `${btn('Back to projects','back-to-project-access','secondary')}<button class="primary" data-action="save-user-project-access" data-user-id="${esc(userId)}" data-project="${esc(projectCode)}">Save project permissions</button>`);
+    const target = `data-user-id="${esc(userId)}" data-project="${esc(projectCode)}"`;
+    openModal(`Configure ${projectCode} access`,body,
+      `${membership ? `<button type="button" class="secondary danger" data-remove-project-access ${target}>Remove access</button>` : ''}${btn('Back to projects','back-to-project-access','secondary')}<button class="primary" data-action="save-user-project-access" ${target} ${groups ? '' : 'disabled'}>Save project permissions</button>`);
   }
 
   function openRoleEditor(role=null) {
@@ -3098,24 +3338,44 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   async function saveUserProjectAccess(action) {
     const userId=action.dataset.userId;
     const projectCode=action.dataset.project;
-    const existing=state.selectedAccessUser?.memberships?.find(m=>String(readField(m,'ProjectCode')).toLowerCase()===String(projectCode).toLowerCase());
     const url=`/api/admin/projects/${encodeURIComponent(projectCode)}/members/${encodeURIComponent(userId)}`;
     const selected=[...new Set($$('[data-project-permission]:checked').map(input=>input.dataset.projectPermission))];
     const permissionCodes=projectPermissionCodesForSelection(selected);
     const active=$('#member-access-active')?.checked ?? true;
 
-    if(permissionCodes.length===0) {
-      if(existing) await jaliApi(url,{method:'DELETE'});
-      else { toast('Select at least one permission to grant project access.','warning'); return; }
-    } else {
-      await jaliApi(url,{method:'PUT',body:JSON.stringify({permissionCodes,isActive:active})});
-    }
+    if (!permissionCodes.length) { toast('Select at least one permission, or use Remove access.','warning'); return; }
+    await jaliApi(url,{method:'PUT',body:JSON.stringify({permissionCodes,isActive:active})});
 
     await loadUserAccessDetail(userId);
     await loadAdminAccess(true);
     renderUserAccessModal();
     toast(`Project permissions saved for ${projectCode}.`,'success');
   }
+
+  document.addEventListener('click', async event => {
+    const action = event.target.closest('[data-remove-project-access], [data-confirm-remove-project-access]');
+    if (!action || !state.userInfo?.administrator || !$('#modal-root')?.contains(action)) return;
+    const {userId,project} = action.dataset;
+    if (action.hasAttribute('data-remove-project-access')) {
+      const username = readField(state.selectedAccessUser?.user,'Username');
+      openModal(`Remove access to ${project}?`,
+        `<p>${esc(username)} will lose their membership and permissions for this project.</p>`,
+        `<button type="button" class="secondary" data-action="edit-project-permissions" data-user-id="${esc(userId)}" data-project="${esc(project)}">Cancel</button><button type="button" class="primary" data-confirm-remove-project-access data-user-id="${esc(userId)}" data-project="${esc(project)}">Remove access</button>`);
+      return;
+    }
+    action.disabled = true;
+    try {
+      await jaliApi(`/api/admin/projects/${encodeURIComponent(project)}/members/${encodeURIComponent(userId)}`, {method:'DELETE'});
+      await loadUserAccessDetail(userId);
+      await loadAdminAccess(true);
+      renderUserAccessModal();
+      toast(`Access removed for ${project}.`, 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      action.disabled = false;
+    }
+  });
 
   async function submitDeveloperAccount() {
     const username=$('#dev-username')?.value?.trim()||'';
@@ -3214,17 +3474,35 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       state.view = 'login';
       render();
       toast('Could not read Jali installation status: '+error.message,'error');
+    } finally {
+      workbenchBooting = false;
+      const submit = $('#jali-login-form [type=submit]');
+      if (submit) submit.disabled = false;
     }
   }
 
   async function signInFromForm() {
+    if (workbenchBooting || signInPending || state.signingOut) return;
     const username = $('#login-user')?.value?.trim() || '';
-    const password = $('#login-pass')?.value || '';
-    if (!username || !password) { toast('Enter your username and password.','warning'); return; }
+    const passwordInput = $('#login-pass');
+    const password = passwordInput?.value || '';
+    if (!username || !password) return;
+    const form = $('#jali-login-form');
+    const submit = form?.querySelector('[type=submit]');
+    const errorMessage = $('#jali-login-error');
+    const version = sessionVersion;
+    signInPending = true;
+    signInError = '';
+    if (submit) submit.disabled = true;
+    if (errorMessage) errorMessage.hidden = true;
+    form?.setAttribute('aria-busy','true');
     try {
       const result = await jaliApi('/api/auth/login',{method:'POST',body:JSON.stringify({username,password})});
       if (!result?.success) throw new Error('Authentication was not successful.');
-      setSessionUser(result.user || {username,displayName:username,administrator:username==='mainadmin'});
+      const user = result.user || (await jaliApi('/api/auth/me'))?.user;
+      if (version !== sessionVersion) return;
+      if (!user?.username) throw new Error('The server did not confirm the signed-in account.');
+      setSessionUser(user);
       state.view='dashboard';
       if(state.userInfo?.mustChangePassword) {
         render();
@@ -3236,13 +3514,43 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       render();
       toast('Signed in successfully.','success');
     } catch (error) {
-      toast(error.message || 'Sign in failed.','error');
+      if (state.view !== 'login') return;
+      signInError = error.message || adminCopy('Sign in failed.','ورود ناموفق بود.');
+      if (errorMessage) {
+        errorMessage.textContent = signInError;
+        errorMessage.hidden = false;
+      }
+      if (passwordInput?.isConnected) {
+        passwordInput.value = '';
+        passwordInput.focus();
+      }
+    } finally {
+      signInPending = false;
+      if (submit) submit.disabled = false;
+      form?.removeAttribute('aria-busy');
     }
   }
+
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'jali-login-form') return;
+    event.preventDefault();
+    void signInFromForm();
+  });
+
+  document.addEventListener('click', event => {
+    const toggle = event.target.closest('[data-sign-in-password-toggle]');
+    const password = $('#login-pass');
+    if (!toggle || !password) return;
+    const show = password.type === 'password';
+    password.type = show ? 'text' : 'password';
+    toggle.setAttribute('aria-pressed',String(show));
+    toggle.setAttribute('aria-label',show ? adminCopy('Hide password','پنهان کردن گذرواژه') : adminCopy('Show password','نمایش گذرواژه'));
+  });
 
   async function signOutFromWorkbench() {
     if (state.signingOut) return;
     state.signingOut = true;
+    signInError = '';
 
     // Close the overlay and render Login before waiting for the network.
     // The modal root is outside #app, so both layers must be reset explicitly.
@@ -4739,6 +5047,21 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }, true);
 
   document.addEventListener('keydown', e => {
+    if (e.key === 'Tab' && (isAdminView() || $('.mandatory-password-backdrop'))) {
+      const dialog = $('#modal-root [role=dialog]');
+      if (!dialog) return;
+      const items = $$('button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]', dialog)
+        .filter(item => item.getClientRects().length > 0);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length-1];
+      const focus = document.activeElement;
+      if (!dialog.contains(focus) || (e.shiftKey ? focus === first : focus === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+      return;
+    }
     if (e.key !== 'Escape') return;
     const modalRoot = $('#modal-root');
     if (modalRoot?.querySelector('.modal-backdrop:not(.mandatory-password-backdrop)')) {
@@ -4755,6 +5078,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const intercept=new Set(['menu-file','menu-edit','menu-view','menu-go','menu-run','menu-help','execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
     if (!intercept.has(a)) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    const pending = pendingAdminActions.has(a);
+    if (pending && action.disabled) return;
+    if (pending) action.disabled = true;
     try {
       switch(a) {
         case 'menu-file': case 'menu-edit': case 'menu-view': case 'menu-go': case 'menu-run': case 'menu-help':
@@ -5086,6 +5412,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     } catch(error) {
       console.error('Workbench action failed:',error);
       toast(error.message || 'The operation failed.','error');
+    } finally {
+      if (pending) action.disabled = false;
     }
   }, true);
 
@@ -5105,6 +5433,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
     e.preventDefault();
     try {
+      if (view === 'settings' && trigger.dataset.settingsSection === 'Security') state.settingsSection = 'Security';
       await setView(view);
     } catch (error) {
       console.error('Workbench navigation failed:', error);

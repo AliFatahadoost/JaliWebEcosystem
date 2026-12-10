@@ -4,6 +4,8 @@ import io.jali.core.Core;
 import io.jali.database.Database;
 import io.jali.http.HTTP;
 
+import java.io.IOException;
+
 import java.net.InetAddress;
 
 import java.nio.charset.StandardCharsets;
@@ -415,6 +417,13 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             HTTP.Request request
     ) throws Exception {
 
+        if (!request.hasJsonContentType()) {
+            return HTTP.Response.json(415, Map.of(
+                    "error", "unsupported_media_type",
+                    "message", "Send login credentials as application/json."
+            ));
+        }
+
         LoginRequest input;
 
 
@@ -440,7 +449,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         // INPUT VALIDATION
         // --------------------------------------------
 
-        if (input.username() == null
+        if (input == null || input.username() == null
                 || input.password() == null) {
 
             return HTTP.Response.json(
@@ -649,7 +658,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
      * Even if admin.localOnly is manually changed,
      * this implementation does not permit remote access.
      */
-    private HTTP.Response authenticateAdministrator(
+    private synchronized HTTP.Response authenticateAdministrator(
             HTTP.Request request,
             String username,
             String password,
@@ -782,6 +791,32 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 session,
                 ttlMinutes
         );
+    }
+
+    /** Changes the local administrator password and invalidates every administrator session. */
+    public synchronized boolean changeAdministratorPassword(
+            HTTP.Request request, String currentPassword, char[] newPassword
+    ) throws IOException {
+        Session session = currentSession(request);
+        if (core == null || session == null || !session.administrator()
+                || !session.expiresAt().isAfter(Instant.now())) {
+            return false;
+        }
+        String token = readSessionCookie(request);
+        if (token == null || administratorSessions.get(hashToken(token)) != session) {
+            return false;
+        }
+
+        var configuration = core.configuration();
+        String username = configuration.getPanelProperty("admin.username", "");
+        String storedHash = configuration.getPanelProperty("admin.passHash", "");
+        if (!session.username().equals(username) || !verifyPassword(currentPassword, storedHash)) {
+            return false;
+        }
+
+        configuration.setPanelProperty("admin.passHash", hashPassword(newPassword));
+        administratorSessions.clear();
+        return true;
     }
 
 

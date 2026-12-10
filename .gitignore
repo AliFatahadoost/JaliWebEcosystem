@@ -34,6 +34,7 @@ keys/
 #  Maven build output
 # ------------------------------------------------------------
 target/
+node_modules/
 !.mvn/wrapper/maven-wrapper.jar
 *.war
 *.ear

@@ -2111,6 +2111,14 @@ public final class HTTP implements AutoCloseable {
             );
         }
 
+        public boolean hasJsonContentType() {
+            String contentType = header("Content-Type");
+            if (contentType == null) return false;
+            int parameters = contentType.indexOf(';');
+            String mediaType = parameters < 0 ? contentType : contentType.substring(0, parameters);
+            return mediaType.trim().equalsIgnoreCase("application/json");
+        }
+
 
         /**
          * Converts the request JSON body into a Java object.
