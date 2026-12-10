@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.jali.artifacts.ArtifactStore;
+import io.jali.config.PublishedServiceCors;
 import io.jali.core.Core;
 import io.jali.http.HTTP;
 import io.jali.projects.Projects;
@@ -317,7 +318,9 @@ public final class StageRuntime implements Core.Subsystem {
             }
             String contextBase = normalizedContextBase(contextPath);
 
-            if ("OPTIONS".equalsIgnoreCase(request.method())) {
+            boolean serviceRoute = localPath.equals("/api") || localPath.startsWith("/api/");
+            if ("OPTIONS".equalsIgnoreCase(request.method())
+                    && !(serviceRoute && PublishedServiceCors.isPreflight(request))) {
                 return productionSecuredResponse(HTTP.Response.noContent()
                         .withHeader("Allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"));
             }
@@ -346,7 +349,7 @@ public final class StageRuntime implements Core.Subsystem {
                 return productionSecuredResponse(writeBrowserUpload(projectRoot(project.code()).resolve("production").resolve("writable"),
                         projectRoot(project.code()), request, contextBase));
             }
-            if (localPath.equals("/api") || localPath.startsWith("/api/")) {
+            if (serviceRoute) {
                 if (webServices == null) {
                     return productionSecuredResponse(HTTP.Response.json(503,
                             Map.of("error", "production_webservices_unavailable")));

@@ -290,7 +290,7 @@ public final class Configuration {
     ) {
 
         return getProperty(
-                panelProperties,
+                true,
                 key,
                 fallback
         );
@@ -377,7 +377,7 @@ public final class Configuration {
     ) {
 
         return getProperty(
-                securityProperties,
+                false,
                 key,
                 fallback
         );
@@ -448,7 +448,7 @@ public final class Configuration {
     // ========================================================
 
     private String getProperty(
-            Map<String, String> properties,
+            boolean panel,
             String key,
             String fallback
     ) {
@@ -464,6 +464,7 @@ public final class Configuration {
 
         try {
 
+            Map<String, String> properties = panel ? panelProperties : securityProperties;
             return properties.getOrDefault(
                     key,
                     fallback
@@ -807,7 +808,7 @@ public final class Configuration {
      * Atomic replacement is used when supported by
      * the underlying filesystem.
      */
-    private static void saveProperties(
+    static void saveProperties(
             Path destination,
             Map<String, String> values,
             String description
@@ -1049,6 +1050,7 @@ public final class Configuration {
                 "cors.allowedOrigins",
                 ""
         );
+        defaults.put(PublishedServiceCors.ORIGINS_PROPERTY, "");
 
 
         // Logging configuration

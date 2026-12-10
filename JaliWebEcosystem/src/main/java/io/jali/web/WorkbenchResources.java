@@ -1,5 +1,6 @@
 package io.jali.web;
 
+import io.jali.authentication.ConnectionPing;
 import io.jali.core.Core;
 import io.jali.http.HTTP;
 
@@ -34,6 +35,7 @@ public final class WorkbenchResources implements Core.Subsystem {
     private static final String LOGIN_ROUTE = "/login";
     private static final String DASHBOARD_ROUTE = "/dashboard";
     private static final String SCRIPT_ROUTE = "/assets/workbench/app.js";
+    private static final String DRAFT_SCRIPT_ROUTE = "/assets/workbench/local-drafts.js";
     private static final String STYLE_ROUTE = "/assets/workbench/styles.css";
     private static final String ADMIN_STYLE_ROUTE = "/assets/workbench/admin.css";
     private static final String DOC_EN_ROUTE = "/assets/docs/jali-ecosystem.en.md";
@@ -59,16 +61,22 @@ public final class WorkbenchResources implements Core.Subsystem {
             + "style-src 'self' 'unsafe-inline'";
 
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final ConnectionPing connectionPing;
 
     private volatile HTTP http;
     private volatile int panelPort = 9090;
     private volatile byte[] pageBytes;
     private volatile byte[] scriptBytes;
+    private volatile byte[] draftScriptBytes;
     private volatile byte[] styleBytes;
     private volatile byte[] adminStyleBytes;
     private volatile byte[] docEnBytes;
     private volatile byte[] docFaBytes;
     private volatile List<String> routes = List.of();
+
+    public WorkbenchResources(ConnectionPing connectionPing) {
+        this.connectionPing = Objects.requireNonNull(connectionPing);
+    }
 
     @Override
     public synchronized void start(Core core) {
@@ -84,6 +92,7 @@ public final class WorkbenchResources implements Core.Subsystem {
         try {
             pageBytes = readResource(PAGE_RESOURCE);
             scriptBytes = readResource(SCRIPT_RESOURCE);
+            draftScriptBytes = readResource(DRAFT_SCRIPT_ROUTE);
             styleBytes = readResource(STYLE_RESOURCE);
             adminStyleBytes = readResource(ADMIN_STYLE_RESOURCE);
             docEnBytes = readResource(DOC_EN_RESOURCE);
@@ -101,6 +110,8 @@ public final class WorkbenchResources implements Core.Subsystem {
             register(shared, added, DASHBOARD_ROUTE, this::servePage);
             register(shared, added, SCRIPT_ROUTE, request -> serveAsset(request,
                     "text/javascript; charset=UTF-8", scriptBytes));
+            register(shared, added, DRAFT_SCRIPT_ROUTE, request -> serveAsset(request,
+                    "text/javascript; charset=UTF-8", draftScriptBytes));
             register(shared, added, STYLE_ROUTE, request -> serveAsset(request,
                     "text/css; charset=UTF-8", styleBytes));
             register(shared, added, ADMIN_STYLE_ROUTE, request -> serveAsset(request,
@@ -142,7 +153,9 @@ public final class WorkbenchResources implements Core.Subsystem {
             return HTTP.Response.text(404, "Not found.");
         }
         return secure(HTTP.Response.bytes(
-                200, "text/html; charset=UTF-8", pageBytes));
+                200, "text/html; charset=UTF-8", pageBytes))
+                .withHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY.replace(
+                        "connect-src 'self';", "connect-src 'self'" + connectionPing.connectSources() + ";"));
     }
 
     private HTTP.Response serveAsset(
@@ -207,6 +220,7 @@ public final class WorkbenchResources implements Core.Subsystem {
     private void clear() {
         pageBytes = null;
         scriptBytes = null;
+        draftScriptBytes = null;
         styleBytes = null;
         adminStyleBytes = null;
         docEnBytes = null;

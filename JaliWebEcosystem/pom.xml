@@ -36,6 +36,7 @@
         <hikari.version>7.1.0</hikari.version>
 
         <jackson.version>2.23.0</jackson.version>
+        <java.websocket.version>1.6.0</java.websocket.version>
 
         <compiler.plugin.version>3.16.0</compiler.plugin.version>
 
@@ -75,6 +76,12 @@
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
             <version>${jackson.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.java-websocket</groupId>
+            <artifactId>Java-WebSocket</artifactId>
+            <version>${java.websocket.version}</version>
         </dependency>
 
     </dependencies>

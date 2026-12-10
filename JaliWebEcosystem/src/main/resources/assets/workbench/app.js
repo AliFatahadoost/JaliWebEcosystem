@@ -38,11 +38,20 @@
   let serverLogsPollTimer = null;
   let serverLogsRequest = null;
   let serverLogsRenderPending = false;
+  const databaseBackupSection = 'Database Backup';
+  const databaseBackupApi = '/api/settings/database-backup';
+  let databaseBackup = {};
   let sessionVersion = 0;
+  let localDraftContext = null;
+  let artifactSourceRequest = 0;
   let modalTrigger = null;
   let signInPending = false;
   let signInError = '';
   let workbenchBooting = true;
+  let workbenchMenuTrigger = null;
+  let workbenchSidebarWidth = Math.min(440, Math.max(0, Number(localStorage.getItem('jali-workbench-sidebar-width')) || 0));
+  let workbenchSidebarOpen = false;
+  let workbenchPaneDrag = null;
   const pendingAdminActions = new Set(['save-settings','create-dev-user','save-dev-user','save-dev-password','save-user-project-access','create-custom-role','save-custom-role','save-own-password']);
   document.documentElement.dataset.theme = state.theme;
 
@@ -56,7 +65,7 @@
     db:'<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     code:'<path d="m8 5-6 7 6 7M16 5l6 7-6 7M14 3l-4 18"/>',
     web:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
-    deploy:'<path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/>',
+    deploy:'<path d="M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5"/>',
     folder:'<path d="M3 6h7l2 2h9v11H3z"/>',
     docs:'<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12h7M9 16h7"/>',
     users:'<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-5 6-5s6 1.7 6 5M16 5a3 3 0 0 1 0 6M18 15c2.3.5 3 2 3 4"/>',
@@ -73,6 +82,11 @@
     plus:'<path d="M12 5v14M5 12h14"/>',
     close:'<path d="m6 6 12 12M18 6 6 18"/>',
     more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+    sidebar:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    archive:'<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
+    external:'<path d="M13 4h7v7m0-7-9 9m-2-8H4v15h15v-5"/>',
+    home:'<path d="m3 10 9-7 9 7M5 9v12h14V9m-9 12v-7h4v7"/>',
     terminal:'<path d="m4 6 6 6-6 6M12 18h8"/>',
     table:'<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 9h18M9 4v16M15 4v16"/>',
     file:'<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5"/>',
@@ -90,7 +104,8 @@
     clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     branch:'<circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v5a4 4 0 0 0 4 4h6M18 7v10"/>',
   };
-  const ico = (name, size=16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.file}</svg>`;
+  const iconAliases = { projects: 'folder', database: 'db', history: 'clock' };
+  const ico = (name, size=16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${icons[iconAliases[name] || name] || icons.file}</svg>`;
 
   const fa = {
     dashboard:'داشبورد', projects:'پروژه‌ها', templates:'قالب‌های پروژه', database:'مدیریت پایگاه داده', ui:'صفحات و کامپوننت‌ها', vc:'کنترل نسخه', deploy:'مرحله و پروداکشن', files:'مدیریت فایل‌ها', services:'وب‌سرویس‌ها', libraries:'بسته‌ها و کتابخانه‌ها', docs:'مستندات', users:'کاربران و دسترسی‌ها', security:'امنیت', servers:'سرورها', settings:'تنظیمات Jali', logs:'گزارش‌های سرور',
@@ -140,7 +155,7 @@
         <nav class="jali-admin-navigation" aria-label="${esc(adminCopy('Administration','مدیریت'))}">${navigation}</nav>
         <button type="button" class="jali-admin-account" data-action="profile">
           <span class="jali-admin-avatar">${esc(userInitials())}</span>
-          <span><strong>${user}</strong><small>${esc(adminCopy('Local administrator','مدیر محلی'))}</small></span>
+          <span><strong>${user}</strong><small>${esc(adminCopy('Local owner','مالک محلی'))}</small></span>
           ${ico('more',18)}
         </button>
       </aside>
@@ -156,6 +171,7 @@
           </div>
         </header>
         <main class="jali-admin-content" id="workspace-view">${renderView()}</main>
+        <footer class="jali-admin-statusbar" aria-label="${esc(adminCopy('Jali workspace status', 'وضعیت فضای کاری Jali'))}">${renderConnectionStatus()}</footer>
       </div>
     </div>`;
   }
@@ -213,20 +229,39 @@
   function renderLogin() {
     return `<main class="jali-sign-in">
       <div class="jali-sign-in-card">
-        <div class="jali-sign-in-brand"><span class="jali-admin-brand-icon">${ico('logo',25)}</span><strong>Jali Workbench</strong></div>
+        <div class="jali-sign-in-brand"><span class="jali-admin-brand-icon">${ico('logo',25)}</span><strong>Jali Workbench</strong><button type="button" class="jali-admin-icon-button jali-sign-in-language" data-action="language" aria-label="${esc(adminCopy('Switch to Persian', 'تغییر زبان به انگلیسی'))}">${state.locale === 'en' ? 'FA' : 'EN'}</button></div>
         <h1>${tr('signIn','Sign in')}</h1>
-        <p>${esc(adminCopy('Use your Jali account to open the workspace.','با حساب جالی خود وارد فضای کاری شوید.'))}</p>
-        <form id="jali-login-form">
+        <p>${esc(adminCopy('Sign in with your local owner or developer account.', 'با حساب مالک محلی یا توسعه‌دهنده وارد شوید.'))}</p>
+        <form id="jali-login-form" method="post" action="/api/auth/login">
           <label for="login-user">${tr('username','Username')}</label>
-          <input id="login-user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          <input id="login-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" required>
           <label for="login-pass">${tr('password','Password')}</label>
-          <div class="jali-sign-in-password"><input id="login-pass" type="password" autocomplete="current-password" required><button type="button" class="jali-admin-icon-button" data-sign-in-password-toggle aria-pressed="false" aria-label="${esc(adminCopy('Show password','نمایش گذرواژه'))}">${ico('eye',18)}</button></div>
+          <div class="jali-sign-in-password"><input id="login-pass" name="password" type="password" dir="ltr" autocomplete="current-password" required><button type="button" class="jali-admin-icon-button" data-sign-in-password-toggle aria-pressed="false" aria-label="${esc(adminCopy('Show password','نمایش گذرواژه'))}">${ico('eye',18)}</button></div>
           <p class="jali-sign-in-error" id="jali-login-error" role="alert" ${signInError ? '' : 'hidden'}>${esc(signInError)}</p>
           <button type="submit" class="primary" ${workbenchBooting ? 'disabled' : ''}>${tr('signIn','Sign in')}${ico('forward',16)}</button>
         </form>
-        <div class="jali-sign-in-footer"><span>${esc(adminCopy('Local management panel','پنل مدیریت محلی'))}</span><button type="button" data-action="installation">${esc(adminCopy('Installation','نصب'))}</button></div>
+        <div class="jali-sign-in-footer"><span>${esc(adminCopy('Local management panel','پنل مدیریت محلی'))}</span>${state.installerStatus?.installationComplete ? '' : `<button type="button" data-action="installation">${esc(adminCopy('Installation','نصب'))}</button>`}</div>
       </div>
     </main>`;
+  }
+
+  const minimumNewPasswordLength = 15;
+  const maximumPasswordUnits = 1024;
+  const newPasswordAttributes = `type="password" maxlength="${maximumPasswordUnits}" autocomplete="new-password"`;
+
+  function newPasswordHelp() {
+    return adminCopy(`Use at least ${minimumNewPasswordLength} characters.`, 'از دست‌کم ۱۵ نویسه استفاده کنید.');
+  }
+
+  function validateNewPassword(input) {
+    const value = input?.value ?? '';
+    const message = value.length > maximumPasswordUnits
+      ? adminCopy('This password is too long.', 'این گذرواژه بیش از حد طولانی است.')
+      : Array.from(value).length < minimumNewPasswordLength ? newPasswordHelp() : '';
+    if (!message) return true;
+    toast(message, 'warning');
+    input?.focus();
+    return false;
   }
 
   function renderInstall() {
@@ -247,8 +282,8 @@
         ${m?.missingDefinitions?.length || m?.checksumMismatches?.length || m?.versionGaps?.length ? `<pre class="file-preview">${esc(JSON.stringify(m,null,2))}</pre>` : ''}`;
     }
     if(page===3) body=`<div class="eyebrow">PAGE 03 / 04</div><h1>Create the local System Administrator</h1><p class="lead">This account is stored in the local Jali configuration, is limited to loopback access and is created only once.</p>
-      <div class="form-grid"><label>Administrator username<input id="install-admin-user" value="mainadmin" autocomplete="username"></label><label>Administrator password<input id="install-admin-pass" type="password" minlength="6" autocomplete="new-password"></label><label class="full">Confirm password<input id="install-admin-confirm" type="password" minlength="6" autocomplete="new-password"></label></div>
-      <div class="notice-line">Minimum password length: 6 characters. Use a unique password even though this account is local-only.</div>
+      <div class="form-grid"><label>Administrator username<input id="install-admin-user" value="mainadmin" autocomplete="username"></label><label>Administrator password<input id="install-admin-pass" ${newPasswordAttributes} aria-describedby="install-password-help"></label><label class="full">Confirm password<input id="install-admin-confirm" ${newPasswordAttributes}></label></div>
+      <div class="notice-line" id="install-password-help">${esc(newPasswordHelp())}</div>
       <div class="install-actions"><button class="text-btn" data-action="install-back">Back</button><span class="flex-spacer"></span><button class="primary" data-action="install-create-admin">Create administrator ${ico('forward',14)}</button></div>`;
     if(page===4) body=`<div class="eyebrow">PAGE 04 / 04</div><h1>Complete installation</h1><p class="lead">Sign in once with the local administrator so Jali can close the installer and mark setup as complete.</p>
       <div class="form-grid"><label>Administrator username<input id="install-finish-user" value="${esc(state.installAdminUsername || 'mainadmin')}" autocomplete="username"></label><label class="full">Administrator password<input id="install-finish-pass" type="password" autocomplete="current-password"></label></div>
@@ -277,6 +312,332 @@
     if (['shared.js','shared.css'].includes(String(kind).toLowerCase())) return 'component:read';
     return null;
   }
+  function canWriteLocalDraft(kind) {
+    const read = artifactReadPermission(kind);
+    return ['component:read','webservice:read'].includes(read)
+      && permissionAllows([read, read.replace(':read', ':write')]);
+  }
+
+  function localDraftWorkspace() {
+    const user = state.userInfo;
+    const project = state.projectInfo?.code === state.project
+      ? state.projectInfo : projects.find(candidate => candidate.code === state.project);
+    if (!user || user.mustChangePassword || !project?.code) return '';
+    const account = user.administrator ? ['admin', user.username] : ['developer', user.userId, user.username];
+    return JSON.stringify([account, project.raw?.projectId ?? project.code, project.code, project.raw?.createdAt ?? '']);
+  }
+
+  function draftMatchesEditor(context) {
+    return !!context && context === localDraftContext && context.artifact === state.activeArtifact
+      && context.session === sessionVersion && context.workspace === localDraftWorkspace()
+      && localDraftKinds().includes(context.artifact.kind) && canWriteLocalDraft(context.artifact.kind);
+  }
+
+  function localDraftKinds() {
+    if (state.view === 'ui') return ['page','component'];
+    if (state.view === 'services') return ['ws.easy','ws.java','ws.package'];
+    if (state.view === 'libraries') return ['ws.package','shared.js','shared.css'];
+    return [];
+  }
+
+  function localDraftKey(workspace, kind, name, base, baseTime = '') {
+    return JSON.stringify([workspace, kind, name, base, baseTime]);
+  }
+
+  function setLocalDraftContext(artifact, version = null, versionCreatedAt = '') {
+    const workspace = localDraftWorkspace();
+    localDraftContext = workspace ? {
+      workspace, artifact, session: sessionVersion, version, versionCreatedAt,
+      key: localDraftKey(workspace, artifact.kind, artifact.name, version, versionCreatedAt),
+      status: '', pending: null, operation: null, revision: null, restoring: false
+    } : null;
+    return localDraftContext;
+  }
+
+  function isArtifactEditing() {
+    return state.view === 'ui' && state.editorEditable
+      || state.view === 'services' && state.serviceEditable
+      || state.view === 'libraries' && state.libraryEditable;
+  }
+
+  function localDraftMessage(context = localDraftContext) {
+    if (!draftMatchesEditor(context) || !isArtifactEditing()) return '';
+    const messages = {
+      pending: ['Saving locally…', 'در حال ذخیرهٔ محلی…'],
+      saved: ['Local draft saved', 'پیش‌نویس محلی ذخیره شد'],
+      restored: ['Local draft restored', 'پیش‌نویس محلی بازیابی شد'],
+      conflict: ['Draft changed in another tab. Copy these edits before reopening.', 'پیش‌نویس در زبانه‌ای دیگر تغییر کرد. پیش از باز کردن دوباره، از این ویرایش‌ها کپی بگیرید.'],
+      failed: ['Local save failed. Keep this editor open.', 'ذخیرهٔ محلی ناموفق بود. ویرایشگر را باز نگه دارید.']
+    };
+    return messages[context.status] ? adminCopy(...messages[context.status]) : '';
+  }
+
+  function updateLocalDraftStatus(context, status) {
+    context.status = status;
+    if (!draftMatchesEditor(context)) return;
+    const indicator = $('[data-local-draft-status]');
+    if (indicator && indicator.textContent !== localDraftMessage(context)) {
+      indicator.textContent = localDraftMessage(context);
+    }
+  }
+
+  function rememberLocalDraft() {
+    const context = localDraftContext;
+    if (!draftMatchesEditor(context) || !isArtifactEditing() || context.restoring) return;
+    const { workspace, key, artifact, version, versionCreatedAt } = context;
+    state.editorDirty = true;
+    context.pending = {
+      key, workspace, kind: artifact.kind, name: artifact.name, version, versionCreatedAt,
+      files: Object.entries(state.activeFiles), path: state.activeFilePath,
+      dependencies: state.dependencies.map(item => ({ kind:item.kind, name:item.name, version:item.version })),
+      purpose: state.pendingArtifactPurpose || '', savedAt: new Date().toISOString()
+    };
+    flushLocalDraft(context);
+  }
+
+  function flushLocalDraft(context) {
+    updateLocalDraftStatus(context, 'pending');
+    if (context.operation) return;
+    context.operation = (async () => {
+      while (context.pending) {
+        const draft = context.pending;
+        context.pending = null;
+        try {
+          if (!window.JaliDrafts) throw new Error('Browser draft store unavailable.');
+          context.revision = await window.JaliDrafts.save(draft, context.revision);
+          if (!context.pending) updateLocalDraftStatus(context, 'saved');
+        } catch (error) {
+          if (!context.pending) updateLocalDraftStatus(context, error.name === 'DraftChangedError' ? 'conflict' : 'failed');
+        }
+      }
+    })().finally(() => {
+      context.operation = null;
+      if (context.pending) flushLocalDraft(context);
+    });
+  }
+
+  function applyLocalDraft(draft) {
+    state.activeFiles = Object.assign(Object.create(null), Object.fromEntries(draft.files));
+    state.activeFilePaths = Object.keys(state.activeFiles);
+    if (Object.hasOwn(state.activeFiles, draft.path)) state.activeFilePath = draft.path;
+    else state.activeFilePath = state.activeFilePaths[0] || null;
+    state.dependencies = draft.dependencies;
+    state.pendingArtifactPurpose = draft.purpose || '';
+    state.editorDirty = true;
+  }
+
+  async function restoreLocalDraft(context = localDraftContext) {
+    if (!window.JaliDrafts || !draftMatchesEditor(context) || !isArtifactEditing()) return;
+    context.restoring = true;
+    try {
+      await context.operation;
+      const draft = await window.JaliDrafts.get(context.key);
+      if (draft && !state.editorDirty && draftMatchesEditor(context) && isArtifactEditing()) {
+        context.revision = draft.revision ?? 0;
+        applyLocalDraft(draft);
+        updateLocalDraftStatus(context, 'restored');
+      }
+    } catch {
+      updateLocalDraftStatus(context, 'failed');
+    } finally {
+      context.restoring = false;
+      if (draftMatchesEditor(context) && isArtifactEditing()) render();
+    }
+  }
+
+  async function clearLocalDraft(context) {
+    if (!context || !window.JaliDrafts) return true;
+    await context.operation;
+    try {
+      if (context.revision !== null) await window.JaliDrafts.remove(context.key, context.revision);
+      updateLocalDraftStatus(context, '');
+      return true;
+    } catch {
+      updateLocalDraftStatus(context, 'failed');
+      toast(adminCopy('The local draft could not be removed.', 'پیش‌نویس محلی حذف نشد.'), 'warning');
+      return false;
+    }
+  }
+
+  function localDraftButton() {
+    return localDraftWorkspace() && localDraftKinds().some(canWriteLocalDraft)
+      ? `<button type="button" class="secondary" data-local-draft-action="open">${esc(adminCopy('Local drafts','پیش‌نویس‌های محلی'))}</button>` : '';
+  }
+
+  function localDraftIndicator() {
+    return `<span class="draft-indicator" data-local-draft-status role="status">${esc(localDraftMessage())}</span>`;
+  }
+
+  document.addEventListener('change', event => {
+    const field = event.target;
+    if (!field.matches('input:not([type=password]),select,textarea') || field.disabled
+        || !draftMatchesEditor(localDraftContext) || !isArtifactEditing()) return;
+    try {
+      if (field.matches('#page-context,#page-authentication-required,#page-authorization-required,#component-tag-name,#component-attributes,#component-access-code')) {
+        syncUiArtifactDefinitionFromForm();
+      } else if (field.closest('.service-config-card')) {
+        const { kind } = state.activeArtifact;
+        if (kind === 'shared.js' || kind === 'shared.css') syncSharedLibraryManifestFromForm();
+        else syncServiceFileFromForm();
+      } else return;
+      rememberLocalDraft();
+    } catch {
+      // Incomplete configuration remains editable. Only save validated source definitions.
+    }
+  });
+
+  function newLocalDraft() {
+    const context = setLocalDraftContext(state.activeArtifact);
+    state.editorDirty = false;
+    return restoreLocalDraft(context).then(() => {
+      if (draftMatchesEditor(context) && isArtifactEditing() && !state.editorDirty) rememberLocalDraft();
+    });
+  }
+
+  async function showLocalDrafts() {
+    const workspace = localDraftWorkspace();
+    const view = state.view;
+    const session = sessionVersion;
+    if (!workspace || !localDraftKinds().some(canWriteLocalDraft)) return;
+    let drafts;
+    try {
+      await localDraftContext?.operation;
+      drafts = await window.JaliDrafts.list(workspace);
+    } catch {
+      toast(adminCopy('Local drafts are unavailable in this browser.', 'پیش‌نویس‌های محلی در این مرورگر در دسترس نیستند.'), 'warning');
+      return;
+    }
+    if (session !== sessionVersion || workspace !== localDraftWorkspace() || view !== state.view) return;
+    const allowed = drafts.filter(draft => localDraftKinds().includes(draft.kind) && canWriteLocalDraft(draft.kind));
+    allowed.sort((a,b) => b.savedAt.localeCompare(a.savedAt));
+    const rows = allowed.map(draft => {
+      const active = artifacts.find(artifact => artifact.kind === draft.kind && artifact.name === draft.name);
+      const canResume = draft.version ? active?.activeVersion === draft.version : !active;
+      const timestamp = new Date(draft.savedAt).toLocaleString(state.locale === 'fa' ? 'fa' : 'en');
+      const data = `data-draft-key="${esc(draft.key)}"`;
+      return `<li><div><strong><bdi>${esc(draft.name)}</bdi></strong><small>${esc(`${draft.kind} · ${draft.version || adminCopy('New source folder','پوشهٔ منبع جدید')} · ${timestamp}`)}</small>
+        ${canResume ? '' : `<small>${esc(adminCopy('The Stage base changed. Download this draft to review it.', 'نسخهٔ پایه تغییر کرده است. برای بررسی، پیش‌نویس را دانلود کنید.'))}</small>`}</div>
+        <div class="draft-row-actions">${canResume ? `<button type="button" class="secondary" data-local-draft-action="resume" ${data}>${esc(adminCopy('Resume','ادامه'))}</button>` : ''}
+        <button type="button" class="secondary" data-local-draft-action="download" ${data}>${esc(adminCopy('Download','دانلود'))}</button>
+        <button type="button" class="secondary" data-local-draft-action="discard" ${data}>${esc(adminCopy('Discard','حذف پیش‌نویس'))}</button></div></li>`;
+    }).join('');
+    openModal(adminCopy('Local drafts','پیش‌نویس‌های محلی'),
+      `<p>${esc(adminCopy('Drafts stay in this browser profile. Commit to create a version on the server.', 'پیش‌نویس‌ها در این نمایهٔ مرورگر می‌مانند. برای ساخت نسخه در سرور، تغییرات را ثبت کنید.'))}</p>
+      ${rows ? `<ul class="local-draft-list">${rows}</ul>` : `<p>${esc(adminCopy('No drafts for this workspace and editor.', 'برای این فضای کاری و ویرایشگر پیش‌نویسی وجود ندارد.'))}</p>`}`);
+  }
+
+  async function beginArtifactEdit() {
+    const artifact = state.activeArtifact;
+    if (!artifact || !localDraftKinds().includes(artifact.kind) || !canWriteLocalDraft(artifact.kind)) return;
+    if (localDraftContext?.restoring) return;
+    if (!state.sourceLoaded || localDraftContext?.artifact !== artifact) {
+      toast(adminCopy('Open the source folder again before editing.', 'پیش از ویرایش پوشهٔ منبع را دوباره باز کنید.'), 'warning');
+      return;
+    }
+    state.editorEditable = state.view === 'ui';
+    state.serviceEditable = state.view === 'services' || (state.view === 'libraries' && artifact.kind === 'ws.package');
+    state.libraryEditable = state.view === 'libraries';
+    const restoring = restoreLocalDraft();
+    render();
+    await restoring;
+    if (artifact === state.activeArtifact && isArtifactEditing()) $('#code-input')?.focus();
+  }
+
+  async function discardCurrentDraft() {
+    const context = localDraftContext;
+    if (!draftMatchesEditor(context) || !isArtifactEditing()) return;
+    if (state.editorDirty && !window.confirm(adminCopy('Discard this local draft?', 'این پیش‌نویس محلی حذف شود؟'))) return;
+    const { artifact, version } = context;
+    if (version) {
+      await loadArtifactSource(artifact.kind, artifact.name, version);
+      if (state.activeArtifact === artifact || state.activeArtifact?.name !== artifact.name) return;
+    } else {
+      state.activeArtifact = null;
+      state.activeFiles = {};
+      state.activeFilePaths = [];
+      state.activeFilePath = null;
+      state.sourceLoaded = false;
+      localDraftContext = null;
+    }
+    state.editorEditable = false;
+    state.serviceEditable = false;
+    state.libraryEditable = false;
+    state.editorDirty = false;
+    render();
+    if (await clearLocalDraft(context)) toast(adminCopy('Draft discarded.', 'پیش‌نویس حذف شد.'), 'success');
+  }
+
+  function downloadLocalDraft(draft) {
+    const payload = JSON.stringify({
+      artifact: draft.name, kind: draft.kind, baseVersion: draft.version, files: Object.fromEntries(draft.files),
+      dependencies: draft.dependencies, purpose: draft.purpose
+    }, null, 2);
+    const url = URL.createObjectURL(new Blob([payload], { type:'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${draft.name.replace(/[^A-Za-z0-9._-]/g, '_')}-local-draft.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-local-draft-action]');
+    if (!button) return;
+    const action = button.dataset.localDraftAction;
+    if (action === 'open') return showLocalDrafts();
+    const workspace = localDraftWorkspace();
+    const view = state.view;
+    const session = sessionVersion;
+    const currentScope = () => workspace === localDraftWorkspace() && view === state.view && session === sessionVersion;
+    button.disabled = true;
+    try {
+      await localDraftContext?.operation;
+      const draft = await window.JaliDrafts.get(button.dataset.draftKey);
+      if (!draft || !currentScope() || draft.workspace !== workspace || !localDraftKinds().includes(draft.kind) || !canWriteLocalDraft(draft.kind)) return;
+      if (action === 'download') return downloadLocalDraft(draft);
+      if (action === 'discard') {
+        if (draft.key === localDraftContext?.key && isArtifactEditing()) {
+          closeModal(true);
+          await discardCurrentDraft();
+          return;
+        }
+        if (!window.confirm(adminCopy('Permanently remove this local draft?', 'این پیش‌نویس محلی برای همیشه حذف شود؟'))) return;
+        await window.JaliDrafts.remove(draft.key, draft.revision ?? 0);
+        await showLocalDrafts();
+        return;
+      }
+      if (action !== 'resume') return;
+      const active = artifacts.find(artifact => artifact.kind === draft.kind && artifact.name === draft.name);
+      if ((draft.version && active?.activeVersion !== draft.version) || (!draft.version && active)) {
+        toast(adminCopy('The Stage base changed. Download this draft to review it.', 'نسخهٔ پایه تغییر کرده است. برای بررسی، پیش‌نویس را دانلود کنید.'), 'warning');
+        return;
+      }
+      closeModal(true);
+      if (draft.version) {
+        if (view === 'ui') await openArtifactInBuilder(draft.kind, draft.name);
+        if (view === 'services') await openServiceInEditor(draft.kind, draft.name);
+        if (view === 'libraries') await openSharedArtifact(draft.kind, draft.name);
+        if (currentScope() && draft.key === localDraftContext?.key) await beginArtifactEdit();
+        return;
+      }
+      state.activeArtifact = { kind:draft.kind, name:draft.name, activeVersion:null, dependencies:[] };
+      if (view === 'ui') state.builderKind = draft.kind;
+      if (view === 'services') state.serviceTab = draft.kind === 'ws.easy' ? 'easy' : 'java';
+      if (view === 'libraries') state.libraryTab = draft.kind === 'ws.package' ? 'java' : draft.kind.split('.')[1];
+      state.editorTab = draft.name;
+      state.vcArtifact = draft.name;
+      state.sourceLoaded = true;
+      setLocalDraftContext(state.activeArtifact);
+      applyLocalDraft(draft);
+      localDraftContext.revision = draft.revision ?? 0;
+      localDraftContext.status = 'restored';
+      await beginArtifactEdit();
+    } catch {
+      if (currentScope()) toast(adminCopy('Could not open or update the local draft.', 'باز کردن یا به‌روزرسانی پیش‌نویس محلی ممکن نبود.'), 'warning');
+    } finally {
+      button.disabled = false;
+    }
+  });
   function permissionAllows(required) {
     if (state.userInfo?.administrator) return true;
     if (!required || !state.project) return false;
@@ -302,24 +663,281 @@
     const activity = [['explorer','projects','Explorer'],['search','search','Search'],['source','vc','Source Control'],['run','deploy','Run and Deploy'],['web','services','Web Services'],['docs','docs','Documentation']]
       .filter(([,view]) => canOpenView(view));
     const visibleGroups = nav.map(group => ({...group, items:group.items.filter(([id])=>canOpenView(id))})).filter(group=>group.items.length);
-    return `<div class="activity-bar">${activity.map(([ic,v,l])=>`<button class="activity-item ${state.view===v?'active':''}" title="${l}" data-view="${v}">${ico(ic,19)}</button>`).join('')}<div class="activity-spacer"></div>${state.userInfo?.administrator?`<button class="activity-item" title="Settings" data-view="settings">${ico('settings',19)}</button>`:''}<button class="activity-user" data-action="profile">${esc(userInitials())}</button></div><aside class="side-panel"><div class="side-heading"><span>JALI WORKSPACE</span><button class="icon-btn tiny" data-action="side-more" title="More actions">${ico('more')}</button></div><div class="project-chooser"><div class="project-badge">J</div><div class="project-chooser-meta"><small>PROJECT</small><select id="project-select">${projects.map(p=>`<option value="${esc(p.code)}" ${state.project===p.code?'selected':''}>${esc(p.code)}</option>`).join('')}</select></div><span class="online-led"></span></div><div class="nav-scroll">${visibleGroups.map(group=>`<section class="nav-group"><div class="nav-group-title"><span>${state.locale==='fa'?`<span class="fa-text" lang="fa">${group.groupFa}</span>`:group.group}</span><button class="icon-btn tiny" data-action="nav-group">⌄</button></div>${group.items.map(([id,label,ic])=>`<button class="nav-link ${state.view===id?'active':''}" data-view="${id}">${ico(ic,16)}<span>${tr(id,label)}</span>${id==='vc' && ((state.dependencyGraph?.dirtyCount||0)+(state.dependencyGraph?.blockedCount||0)>0) ? `<i class="dirty-pill">${(state.dependencyGraph?.dirtyCount||0)+(state.dependencyGraph?.blockedCount||0)}</i>` : ''}</button>`).join('')}</section>`).join('')}</div><div class="side-bottom"><div class="avatar-mini">${esc(userInitials())}</div><div class="side-user"><b>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</b><small>${state.userInfo?.administrator ? 'Local administrator' : 'Developer'}</small></div><button class="icon-btn" data-action="profile">${ico('more')}</button></div></aside>`;
+    const accountLabel = esc(adminCopy('Account menu', 'منوی حساب'));
+    const projectLabel = esc(adminCopy('Project', 'پروژه'));
+    const dirtyCount = (state.dependencyGraph?.dirtyCount || 0) + (state.dependencyGraph?.blockedCount || 0);
+    return `<nav class="activity-bar" aria-label="${esc(adminCopy('Workspace shortcuts', 'میان‌برهای فضای کاری'))}">
+      ${activity.map(([icon,view,label])=>`<button type="button" class="activity-item ${state.view===view?'active':''}" aria-label="${esc(text(view,label))}"${state.view===view?' aria-current="page"':''} title="${esc(text(view,label))}" data-view="${view}">${ico(icon,19)}</button>`).join('')}
+      <div class="activity-spacer"></div>
+      ${state.userInfo?.administrator ? `<button type="button" class="activity-item" aria-label="${esc(text('settings','Settings'))}" data-view="settings">${ico('settings',19)}</button>` : ''}
+      <button type="button" class="activity-user" aria-label="${accountLabel}" data-action="profile">${esc(userInitials())}</button>
+    </nav>
+    <aside class="side-panel" id="workbench-sidebar" aria-label="${esc(adminCopy('Workspace explorer', 'کاوشگر فضای کاری'))}">
+      <div class="side-heading"><span>${esc(adminCopy('JALI WORKSPACE', 'فضای کاری Jali'))}</span></div>
+      <div class="project-chooser"><div class="project-badge" aria-hidden="true">J</div><div class="project-chooser-meta"><label for="project-select"><small>${projectLabel}</small></label><select id="project-select">${projects.map(p=>`<option value="${esc(p.code)}"${state.project===p.code?' selected':''}>${esc(p.code)}</option>`).join('')}</select></div></div>
+      <div class="nav-scroll">${visibleGroups.map(group=>`<section class="nav-group">
+        <div class="nav-group-title" role="heading" aria-level="2">${esc(state.locale==='fa'?group.groupFa:group.group)}</div>
+        ${group.items.map(([id,label,icon])=>`<button type="button" class="nav-link ${state.view===id?'active':''}"${state.view===id?' aria-current="page"':''} data-view="${id}">${ico(icon,16)}<span>${tr(id,label)}</span>${id==='vc' && dirtyCount > 0 ? `<i class="dirty-pill">${dirtyCount}</i>` : ''}</button>`).join('')}
+      </section>`).join('')}</div>
+      <div class="side-bottom"><div class="avatar-mini" aria-hidden="true">${esc(userInitials())}</div><div class="side-user"><b>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</b><small>${esc(state.userInfo?.administrator ? adminCopy('Local administrator','مدیر محلی') : adminCopy('Developer','توسعه‌دهنده'))}</small></div><button type="button" class="icon-btn" aria-label="${accountLabel}" data-action="profile">${ico('more')}</button></div>
+      <div data-workbench-pane-resizer class="workbench-pane-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-sidebar" aria-label="${esc(adminCopy('Resize workspace explorer','تغییر اندازهٔ کاوشگر فضای کاری'))}"></div>
+    </aside>
+    <div class="workbench-sidebar-backdrop" aria-hidden="true"></div>`;
   }
 
+  const workbenchMenuNames = {
+    file: ['File', 'فایل'], edit: ['Edit', 'ویرایش'], view: ['View', 'نمایش'],
+    go: ['Go', 'رفتن به'], run: ['Run', 'اجرا'], help: ['Help', 'راهنما']
+  };
+
   function renderTopbar() {
-    return `<header class="titlebar"><div class="titlebar-left"><span class="window-dot red"></span><span class="window-dot yellow"></span><span class="window-dot green"></span><nav class="menubar"><button data-action="menu-file">File</button><button data-action="menu-edit">Edit</button><button data-action="menu-view">View</button><button data-action="menu-go">Go</button><button data-action="menu-run">Run</button><button data-action="menu-help">Help</button></nav></div><div class="command-center"><span>⌕</span><input aria-label="Command Center" placeholder="Search files, commands, projects...  (Ctrl+P)" id="command-search" autocomplete="off"><kbd>Ctrl P</kbd><div id="command-results" class="command-results hidden"></div></div><div class="titlebar-right"><span class="panel-live"><i></i> PANEL ONLINE</span><button class="icon-btn" data-action="theme" title="Toggle theme">${ico(state.theme==='dark'?'sun':'moon')}</button><button class="lang-toggle" data-action="language">${state.locale==='en'?'FA':'EN'}</button><button class="user-menu" data-action="profile"><span class="avatar-mini">${esc(userInitials())}</span><span>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</span>⌄</button></div></header>`;
+    const commandLabel = esc(adminCopy('Command Center','مرکز فرمان'));
+    const menuLabel = esc(adminCopy('Workbench menus','منوهای محیط کار'));
+    const explorerLabel = esc(adminCopy('Workspace explorer','کاوشگر فضای کاری'));
+    return `<header class="titlebar">
+      <div class="titlebar-left">
+        <span class="workbench-title-mark" aria-hidden="true">${ico('logo',17)}</span>
+        <button type="button" class="icon-btn workbench-sidebar-toggle" data-workbench-sidebar-toggle aria-label="${explorerLabel}" aria-controls="workbench-sidebar" aria-expanded="${workbenchSidebarOpen}">${ico('sidebar')}</button>
+        <nav class="menubar" aria-label="${menuLabel}">
+          <div class="workbench-menubar-triggers" role="menubar" aria-label="${menuLabel}">
+            ${Object.entries(workbenchMenuNames).map(([name,label],index)=>`<button type="button" id="workbench-menu-${name}" role="menuitem" tabindex="${index ? -1 : 0}" data-workbench-menu="${name}" aria-haspopup="menu" aria-expanded="false" aria-controls="workbench-header-menu">${esc(adminCopy(...label))}</button>`).join('')}
+          </div>
+          <button type="button" class="workbench-compact-menu" id="workbench-menu-compact" data-workbench-menu="compact" aria-haspopup="menu" aria-controls="workbench-header-menu" aria-expanded="false" aria-label="${menuLabel}">${ico('menu')}</button>
+          <div id="workbench-header-menu" class="workbench-header-menu" role="menu" hidden></div>
+        </nav>
+      </div>
+      <div class="command-center">${ico('search',15)}<input aria-label="${commandLabel}" placeholder="${esc(adminCopy('Search the workspace','جستجو در فضای کاری'))}" id="command-search" autocomplete="off"><kbd>Ctrl P</kbd><div id="command-results" class="command-results hidden"></div></div>
+      <div class="titlebar-right">
+        <button type="button" class="icon-btn" data-action="theme" aria-label="${esc(adminCopy('Toggle theme','تغییر پوسته'))}">${ico(state.theme==='dark'?'sun':'moon')}</button>
+        <button type="button" class="lang-toggle" data-action="language" aria-label="${esc(adminCopy('Switch to Persian','تغییر زبان به انگلیسی'))}">${state.locale==='en'?'FA':'EN'}</button>
+        <button type="button" class="user-menu" data-action="profile" aria-label="${esc(adminCopy('Account menu','منوی حساب'))}"><span class="avatar-mini" aria-hidden="true">${esc(userInitials())}</span><span>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</span><span aria-hidden="true">⌄</span></button>
+      </div>
+    </header>`;
   }
 
   function renderStatus() {
-    const projectLabel = state.project ? `Project: ${esc(state.project)}` : 'No project selected';
+    const projectLabel = state.project
+      ? adminCopy(`Project: ${state.project}`, `پروژه: ${state.project}`)
+      : adminCopy('No project selected', 'پروژه‌ای انتخاب نشده است');
     const environmentLabel = state.view === 'deploy'
-      ? (state.env === 'PRODUCTION' ? 'Production view' : 'Stage workspace')
-      : state.view === 'files' ? 'Project filesystem · writable folder protected' : 'Management workspace';
-    const sessionLabel = state.authenticated ? 'Session active' : 'Signed out';
-    return `<footer class="statusbar" aria-label="Jali workspace status">
-      <div class="status-left"><span class="status-brand">${ico('logo',12)} JALI</span><span class="status-connection"><i></i>${sessionLabel}</span></div>
-      <div class="status-right"><span>${projectLabel}</span><span>${environmentLabel}</span></div>
+      ? state.env === 'PRODUCTION' ? adminCopy('Production view', 'نمای پروداکشن') : adminCopy('Stage workspace', 'فضای کاری مرحله')
+      : adminCopy('Management workspace', 'فضای کاری مدیریت');
+    return `<footer class="statusbar" aria-label="${esc(adminCopy('Jali workspace status', 'وضعیت فضای کاری Jali'))}">
+      <div class="status-left"><span class="status-brand">${ico('logo',12)} JALI</span>${renderConnectionStatus()}</div>
+      <div class="status-right"><span dir="auto">${esc(projectLabel)}</span><span>${esc(environmentLabel)}</span></div>
     </footer>`;
   }
+
+  const connectionInterval = 30_000;
+  const connection = { state: 'checking', transport: null, latency: null, checkedAt: null };
+  let connectionTimer = null;
+  let connectionRequest = null;
+  let connectionSocketPort;
+
+  function connectionCopy() {
+    const draftStatus = window.JaliDrafts?.getStorageStatus() || 'checking';
+    const latency = connection.latency === null ? '—'
+      : connection.latency === 0 ? adminCopy('<1 ms', 'کمتر از ۱ میلی‌ثانیه')
+      : adminCopy(`${connection.latency} ms`, `${new Intl.NumberFormat('fa').format(connection.latency)} میلی‌ثانیه`);
+    const stateLabel = {
+      checking: adminCopy('Checking server…', 'در حال بررسی سرور…'),
+      ready: adminCopy('Server reachable', 'سرور در دسترس است'),
+      offline: adminCopy('Browser offline', 'مرورگر آفلاین است'),
+      unavailable: adminCopy('Server unreachable', 'سرور در دسترس نیست'),
+      session: adminCopy('Session unavailable', 'نشست در دسترس نیست')
+    }[connection.state];
+    const drafts = {
+      checking: adminCopy('Checking drafts…', 'در حال بررسی پیش‌نویس‌ها…'),
+      ready: adminCopy('Drafts available', 'پیش‌نویس‌ها در دسترس‌اند'),
+      unavailable: adminCopy('Drafts unavailable', 'پیش‌نویس‌ها در دسترس نیستند')
+    }[draftStatus];
+    return {
+      summary: connection.state === 'ready' ? `${connection.transport} · ${latency}` : stateLabel,
+      state: stateLabel,
+      drafts,
+      latency,
+      transport: connection.transport || '—',
+      checked: connection.checkedAt?.toLocaleTimeString(state.locale === 'fa' ? 'fa' : 'en', {
+        hour: 'numeric', minute: '2-digit', second: '2-digit'
+      }) || '—'
+    };
+  }
+
+  function renderConnectionStatus() {
+    const copy = connectionCopy();
+    return `<details class="jali-connection" data-jali-connection="${connection.state}">
+      <summary aria-label="${esc(adminCopy('Connection details', 'جزئیات اتصال'))}" aria-describedby="jali-connection-summary jali-draft-summary">
+        <i class="jali-connection-dot" aria-hidden="true"></i><bdi id="jali-connection-summary" data-connection-copy="summary">${esc(copy.summary)}</bdi>
+        <span class="jali-connection-drafts" id="jali-draft-summary" data-connection-copy="drafts">${esc(copy.drafts)}</span>
+      </summary>
+      <div class="jali-connection-details">
+        <dl>
+          <div><dt>${esc(adminCopy('Server', 'سرور'))}</dt><dd data-connection-copy="state">${esc(copy.state)}</dd></div>
+          <div><dt>${esc(adminCopy('Transport', 'پروتکل'))}</dt><dd><bdi data-connection-copy="transport">${esc(copy.transport)}</bdi></dd></div>
+          <div><dt>${esc(adminCopy('Round-trip latency', 'تأخیر رفت‌وبرگشت'))}</dt><dd><bdi data-connection-copy="latency">${esc(copy.latency)}</bdi></dd></div>
+          <div><dt>${esc(adminCopy('Last check', 'آخرین بررسی'))}</dt><dd><bdi data-connection-copy="checked">${esc(copy.checked)}</bdi></dd></div>
+          <div><dt>${esc(adminCopy('Browser storage (IndexedDB)', 'ذخیره‌سازی مرورگر (IndexedDB)'))}</dt><dd data-connection-copy="drafts">${esc(copy.drafts)}</dd></div>
+        </dl>
+        <button type="button" class="jali-connection-check" data-connection-check>${esc(adminCopy('Check now', 'بررسی اکنون'))}</button>
+      </div>
+    </details>`;
+  }
+
+  function updateConnectionStatus() {
+    const indicator = $('[data-jali-connection]');
+    if (!indicator) return;
+    const copy = connectionCopy();
+    indicator.dataset.jaliConnection = connection.state;
+    $$('[data-connection-copy]', indicator).forEach(field => {
+      const value = copy[field.dataset.connectionCopy];
+      if (field.textContent !== value) field.textContent = value;
+    });
+    $('[data-connection-check]', indicator).setAttribute('aria-disabled',
+      String(Boolean(connectionRequest) || !navigator.onLine));
+  }
+
+  function stopConnectionChecks() {
+    window.clearTimeout(connectionTimer);
+    connectionTimer = null;
+    connectionRequest?.abort();
+    connectionRequest = null;
+  }
+
+  function scheduleConnectionCheck(delay = 0) {
+    if (!state.authenticated || document.hidden || connectionTimer !== null || connectionRequest) return;
+    connectionTimer = window.setTimeout(() => { void checkConnection(); }, delay);
+  }
+
+  async function connectionAttempt(signal, timeoutMs, probe) {
+    const attempt = new AbortController();
+    const cancel = () => attempt.abort();
+    signal.throwIfAborted();
+    signal.addEventListener('abort', cancel, { once: true });
+    const deadline = window.setTimeout(cancel, timeoutMs);
+    try { return await probe(attempt.signal); }
+    finally {
+      window.clearTimeout(deadline);
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  function fetchConnectionStatus(path, signal) {
+    return fetch(path, { cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal });
+  }
+
+  async function loadConnectionSocketPort(signal) {
+    if (connectionSocketPort !== undefined) return connectionSocketPort;
+    if (location.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return null;
+    if (typeof WebSocket !== 'function') return null;
+    const port = await connectionAttempt(signal, 2_500, async attemptSignal => {
+      const response = await fetchConnectionStatus('/api/auth/connection/websocket', attemptSignal);
+      if (response.status !== 200) return null;
+      const config = await response.json();
+      return Number.isInteger(config?.port) && config.port > 0 && config.port <= 65535 ? config.port : null;
+    });
+    signal.throwIfAborted();
+    connectionSocketPort = port;
+    return port;
+  }
+
+  function measureConnectionSocket(port, signal) {
+    return new Promise((resolve, reject) => {
+      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const socket = new WebSocket(`ws://${location.hostname}:${port}/jali-connection`);
+      let sentAt = null;
+      let settled = false;
+      const finish = (error, latency) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', cancel);
+        if (socket.readyState < WebSocket.CLOSING) socket.close();
+        if (error) reject(error);
+        else resolve(latency);
+      };
+      const cancel = () => finish(new Error('WebSocket connection check timed out.'));
+      signal.addEventListener('abort', cancel, { once: true });
+      socket.addEventListener('open', () => {
+        if (socket.readyState !== WebSocket.OPEN) {
+          finish(new Error('WebSocket closed before sending the check.'));
+          return;
+        }
+        sentAt = performance.now();
+        socket.send(`ping:${nonce}`);
+      }, { once: true });
+      socket.addEventListener('message', event => {
+        if (sentAt !== null && event.data === `pong:${nonce}`) finish(null, Math.round(performance.now() - sentAt));
+      });
+      socket.addEventListener('error', () => finish(new Error('WebSocket connection check failed.')), { once: true });
+      socket.addEventListener('close', () => finish(new Error('WebSocket closed before responding.')), { once: true });
+    });
+  }
+
+  async function measureJaliConnection(signal) {
+    try {
+      const port = await loadConnectionSocketPort(signal);
+      if (port) {
+        const latency = await connectionAttempt(signal, 2_500, attemptSignal => measureConnectionSocket(port, attemptSignal));
+        return { state: 'ready', transport: 'WebSocket', latency };
+      }
+    } catch {
+      signal.throwIfAborted();
+      connectionSocketPort = undefined;
+    }
+    return connectionAttempt(signal, 5_000, async attemptSignal => {
+      const started = performance.now();
+      const response = await fetchConnectionStatus('/api/auth/connection', attemptSignal);
+      if (response.status === 204) {
+        return { state: 'ready', transport: 'HTTP', latency: Math.round(performance.now() - started) };
+      }
+      return { state: response.status === 401 ? 'session' : 'unavailable', transport: null, latency: null };
+    });
+  }
+
+  async function checkConnection() {
+    window.clearTimeout(connectionTimer);
+    connectionTimer = null;
+    if (!state.authenticated || document.hidden || connectionRequest) return;
+    if (!navigator.onLine) {
+      Object.assign(connection, { state: 'offline', transport: null, latency: null });
+      updateConnectionStatus();
+      return;
+    }
+
+    const request = new AbortController();
+    connectionRequest = request;
+    updateConnectionStatus();
+    try {
+      const result = await measureJaliConnection(request.signal);
+      if (connectionRequest === request) Object.assign(connection, result);
+    } catch {
+      if (connectionRequest !== request) return;
+      Object.assign(connection, { state: navigator.onLine ? 'unavailable' : 'offline', transport: null, latency: null });
+    } finally {
+      if (connectionRequest === request) {
+        connectionRequest = null;
+        connection.checkedAt = new Date();
+        updateConnectionStatus();
+        scheduleConnectionCheck(connectionInterval);
+      }
+    }
+  }
+
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-connection-check]')) void checkConnection();
+  });
+  document.addEventListener('jali:draft-storage', updateConnectionStatus);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopConnectionChecks();
+    else scheduleConnectionCheck();
+  });
+  window.addEventListener('online', () => scheduleConnectionCheck());
+  window.addEventListener('offline', () => {
+    stopConnectionChecks();
+    Object.assign(connection, { state: 'offline', transport: null, latency: null });
+    updateConnectionStatus();
+  });
+  window.addEventListener('pagehide', stopConnectionChecks);
+  window.addEventListener('pageshow', () => scheduleConnectionCheck());
 
   const pageTitlesFa = {
     'Dashboard':'داشبورد', 'Projects':'پروژه‌ها', 'Database':'مدیریت پایگاه داده',
@@ -395,11 +1013,17 @@
     const activeArtifacts=artifacts.filter(a=>a.activeVersion).length;
     const latestDeployment=state.deployments?.find(d=>d.status==='SUCCEEDED');
     const current=state.projectInfo || {};
+    const shortcuts = [
+      ['ui', 'html', '</>', 'Pages & Components', 'صفحات و کامپوننت‌ها', 'Source folders and code editor', 'پوشه‌های سورس و ویرایشگر کد'],
+      ['services', 'java', 'WS', 'Web Services', 'وب‌سرویس‌ها', 'Service definitions and modules', 'تعریف سرویس‌ها و ماژول‌ها'],
+      ['database', 'sql', 'DB', 'Database Manager', 'مدیریت پایگاه داده', 'Project object metadata', 'اطلاعات آبجکت‌های پروژه'],
+      ['vc', 'java', 'VC', 'Version Control', 'کنترل نسخه', 'Artifact versions and dependencies', 'نسخه‌ها و وابستگی‌های آثار']
+    ].filter(([view]) => canOpenView(view));
     return `${pageHead('Dashboard','Welcome to your Jali development workspace.',state.userInfo?.administrator?btn('New project','new-project','primary','plus'):'')}
       <div class="dashboard-grid"><section class="welcome-strip"><div><div class="eyebrow">JALI WORKSPACE</div><h2>Welcome, ${esc(state.userInfo?.displayName || state.userInfo?.username || 'Developer')}.</h2><p>${state.project ? `Current project: ${esc(state.project)}` : 'Select or create a project to begin.'}</p><div class="welcome-actions"><button class="primary" data-view="projects">${ico('folder',14)}Open Project</button>${state.project ? btn('Open Stage','open-stage','secondary','run'):''}</div></div><div class="welcome-art"><div class="orbit orbit-a"></div><div class="orbit orbit-b"></div><div class="jali-glyph">J</div></div></section>
       <section class="metric-row"><div class="metric"><small>ACCESSIBLE PROJECTS</small><strong>${projects.length}</strong><span>Available to this account</span></div><div class="metric"><small>VERSIONED ARTIFACTS</small><strong>${artifacts.length}</strong><span>${activeArtifacts} with active versions</span></div><div class="metric"><small>DEPLOYMENTS</small><strong>${state.deployments?.length || 0}</strong><span>Current project history</span></div><div class="metric"><small>DEPENDENCY CONFLICTS</small><strong>${(state.dependencyGraph?.dirtyCount||0)+(state.dependencyGraph?.blockedCount||0)}</strong><span>${state.dependencyGraph?.acknowledgedCount||0} acknowledged</span></div></section>
       <div class="dashboard-columns"><section class="workbench-panel"><div class="panel-title"><div><b>Project workspace</b><small>Live project registry information</small></div>${chip(state.project?'CONNECTED':'NO PROJECT',state.project?'success':'warning')}</div><div class="health-list"><div><span class="health-icon">${ico('folder',15)}</span><span><b>${esc(current.name || state.project || 'No project selected')}</b><small>${esc(current.code || 'Select a project')}</small></span><em>${current.active?'REGISTERED':'—'}</em></div><div><span class="health-icon">${ico('db',15)}</span><span><b>Project databases</b><small>Stage and Production pools</small></span><em class="muted-text">METADATA API</em></div><div><span class="health-icon">${ico('deploy',15)}</span><span><b>Latest successful deployment</b><small>${esc(latestDeployment?.deploymentCode || 'No successful deployment found')}</small></span><em class="muted-text">${esc(latestDeployment?.status || '—')}</em></div></div></section>
-      <section class="workbench-panel"><div class="panel-title"><div><b>Quick access</b><small>Continue in a Jali module</small></div></div><div class="recent-list"><button data-view="ui"><span class="file-type html">&lt;/&gt;</span><span><b>Pages & Components</b><small>Source folders and code editor</small></span></button><button data-view="database"><span class="file-type sql">DB</span><span><b>Database Manager</b><small>Project object metadata</small></span></button><button data-view="vc"><span class="file-type java">VC</span><span><b>Version Control</b><small>Artifact versions and dependencies</small></span></button></div></section></div>
+      <section class="workbench-panel"><div class="panel-title"><div><b>${adminCopy('Quick access', 'دسترسی سریع')}</b></div></div><div class="recent-list">${shortcuts.map(([view, type, mark, en, fa, detailEn, detailFa]) => `<button type="button" data-view="${view}"><span class="file-type ${type}" aria-hidden="true">${esc(mark)}</span><span><b>${esc(adminCopy(en, fa))}</b><small>${esc(adminCopy(detailEn, detailFa))}</small></span></button>`).join('') || `<p class="muted-note">${adminCopy('No shortcuts are available for this project.', 'میانبری برای این پروژه در دسترس نیست.')}</p>`}</div></section></div>
       <section class="workbench-panel activity-panel"><div class="panel-title"><div><b>System state</b><small>Current connection and module availability</small></div>${chip('LIVE API DATA','success')}</div><div class="activity-table"><div><time>AUTH</time><b>${esc(state.userInfo?.username || 'Not signed in')}</b><span>${state.userInfo?.administrator?'Local administrator':'Developer session'}</span>${chip('AUTHENTICATED','success')}</div><div><time>PROJECT</time><b>${esc(state.project || 'None')}</b><span>${esc(current.stageContext || '')}</span>${chip(current.active?'REGISTERED':'UNAVAILABLE',current.active?'success':'warning')}</div><div><time>ARTIFACTS</time><b>${artifacts.length} artifacts</b><span>Live JaliVC listing</span>${chip('CONNECTED','success')}</div></div></section></div>`;
   }
 
@@ -415,7 +1039,7 @@
         <td>${chip(p.prodStatus || 'Not deployed','muted')}</td>
         <td class="mono">${esc(p.stagePort)} / ${esc(p.prodPort)}</td>
         <td>${p.memberCount == null ? '—' : esc(p.memberCount)}</td>
-        <td><button class="icon-btn" data-action="select-project" data-code="${esc(p.code)}">${ico('chevron')}</button>${state.userInfo?.administrator?` <button class="tool-btn danger" data-action="archive-project" data-code="${esc(p.code)}" title="Archive project; databases are preserved">Archive</button>`:''}</td>
+        <td><button type="button" class="icon-btn" data-action="select-project" data-code="${esc(p.code)}" aria-label="${esc(adminCopy(`Select project ${p.code}`, `انتخاب پروژهٔ ${p.code}`))}">${ico('chevron')}</button>${state.userInfo?.administrator?` <button class="tool-btn danger" data-action="archive-project" data-code="${esc(p.code)}" title="Archive project; databases are preserved">Archive</button>`:''}</td>
       </tr>`).join('');
     const selected = projects.find(p => p.code === state.project);
     return `${pageHead('Projects','Create and manage project workspaces, ports, contexts and user access.',state.userInfo?.administrator?btn('Create project','new-project','primary','plus'):'')}
@@ -483,7 +1107,7 @@
         <aside class="object-sidebar">
           <div class="object-sidebar-head"><b>OBJECT EXPLORER</b><div class="object-sidebar-actions">${state.dbEnv==='STAGE'&&permissionAllows('db:write')&&permissionAllows('db:execute')?`<button type="button" class="tool-btn" data-action="add-db-schema">+ Add schema</button>`:''}<button type="button" class="icon-btn tiny" data-action="db-refresh" title="Refresh">${ico('refresh',13)}</button></div></div>
           <div class="db-connection"><span class="db-led"></span><div><b title="Resolved project database">${esc(databaseLabel)}</b><small>${esc(state.project || 'No project')} · SQL Server · ${esc(state.dbEnv)}</small></div><span class="db-connection-state">${state.dbActualName?'LIVE':'CHECK'}</span></div>
-          <div class="object-filter"><input placeholder="Filter schemas and objects..." id="object-filter"><button class="icon-btn tiny" title="Refresh">${ico('filter',13)}</button></div>
+          <div class="object-filter"><input type="search" id="object-filter" aria-label="${esc(adminCopy('Filter database schemas and objects', 'فیلتر طرح‌واره‌ها و آبجکت‌های پایگاه داده'))}" placeholder="${esc(adminCopy('Filter schemas and objects…', 'فیلتر طرح‌واره‌ها و آبجکت‌ها…'))}"><span class="object-filter-icon" aria-hidden="true">${ico('filter',13)}</span></div>
           <div class="schema-list">${sidebar || '<div class="muted-note">No objects match this filter.</div>'}</div>
         </aside>
         <section class="db-content">
@@ -783,15 +1407,22 @@
     const key = kind==='sql'?'sql':kind;
     const sample = (view==='ui' || view==='services' || view==='libraries') ? (state.activeFiles?.[state.activeFilePath] ?? '')
       : view==='db-code' ? (state.dbObjectDefinitionText || '')
-      : (key==='sql' && state.queryCode ? state.queryCode : (codeSamples[key] || codeSamples.page));
+      : (key==='sql' ? (state.queryCode ?? codeSamples.sql) : (codeSamples[key] || codeSamples.page));
     const libraryWritePermission = state.activeArtifact?.kind === 'ws.package' ? 'webservice:write' : 'component:write';
     const moduleWritePermission = view==='ui' ? 'component:write' : view==='services' ? 'webservice:write' : view==='libraries' ? libraryWritePermission : null;
     const lacksModuleWrite = moduleWritePermission && !permissionAllows(moduleWritePermission);
-    const readOnly = (view==='ui' && (!state.editorEditable || lacksModuleWrite))
+    const readOnly = (moduleWritePermission && localDraftContext?.restoring)
+      || (view==='ui' && (!state.editorEditable || lacksModuleWrite))
       || (view==='services' && (!state.serviceEditable || lacksModuleWrite))
       || (view==='libraries' && (!state.libraryEditable || lacksModuleWrite))
       || (view==='db-code' && (!state.dbCodeEditable || state.dbEnv!=='STAGE' || !permissionAllows('db:write') || !permissionAllows('db:execute')));
-    return `<div class="editor-canvas" data-kind="${kind}"><div class="line-gutter" id="editor-gutter"></div><pre class="syntax-layer" id="syntax-layer" aria-hidden="true"></pre><textarea id="code-input" ${readOnly?'readonly':''} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Code editor">${esc(sample)}</textarea><div id="suggestion-list" class="suggestion-list hidden"></div></div>`;
+    const extension = state.activeFilePath?.split('.').pop().toLowerCase();
+    const language = kind === 'sql' ? 'sql' : ({html:'html', htm:'html', css:'css', js:'javascript', mjs:'javascript', java:'java', json:'json'})[extension];
+    const help = adminCopy('Use Control Space for suggestions. Use the arrow keys to select, Tab to insert, or Escape to dismiss.', 'برای پیشنهادها از کنترل و فاصله استفاده کنید. با کلیدهای جهت‌نما انتخاب کنید، با تب درج کنید و با اسکیپ ببندید.');
+    return `<div class="editor-canvas" data-kind="${kind}"><div class="line-gutter" id="editor-gutter"></div><pre class="syntax-layer" id="syntax-layer" aria-hidden="true"></pre>
+      <textarea id="code-input" ${readOnly?'readonly':''} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" data-editor-language="${language || ''}" aria-label="${esc(adminCopy('Code editor','ویرایشگر کد'))}"${readOnly || !language ? '' : ' aria-autocomplete="list" aria-controls="editor-suggestion-options" aria-describedby="editor-completion-help"'}>${esc(sample)}</textarea>
+      <p id="editor-completion-help" class="editor-assistive">${esc(help)}</p><p id="editor-suggestion-status" class="editor-assistive" role="status"></p>
+      <div id="suggestion-list" class="suggestion-list hidden"><div id="editor-suggestion-title" class="suggestion-head"></div><div id="editor-suggestion-options" role="listbox" aria-labelledby="editor-suggestion-title"></div></div></div>`;
   }
 
   function renderDependencyPanel(readOnly=false) {
@@ -812,7 +1443,7 @@
   function renderUiBuilder() {
     const kind = state.builderKind || 'page';
     const canWrite = permissionAllows('component:write');
-    const editing = canWrite && state.editorEditable;
+    const editing = canWrite && state.editorEditable && !localDraftContext?.restoring;
     const selected = (state.activeArtifact?.kind === kind ? state.activeArtifact : null)
       || artifacts.find(a => a.kind === kind && a.name === state.vcArtifact)
       || artifacts.find(a => a.kind === kind);
@@ -857,10 +1488,10 @@
       ? 'Import JS Lib' : (activePath.toLowerCase().endsWith('.css') || activePath.toLowerCase().endsWith('.html') || activePath.toLowerCase().endsWith('.htm'))
         ? 'Import CSS Lib' : '';
     return `${pageHead('UI Builder','Create Pages with one HTML entry point, multiple CSS / JavaScript files, shared CSS libraries and reusable project Components.',
-      `<span class="env-label stage-label">● STAGE SOURCE</span>${canWrite?btn('New '+(kind==='page'?'page':'component'),'new-artifact','primary','plus'):chip('READ ONLY','muted')}`)}
+      `<span class="env-label stage-label">● STAGE SOURCE</span>${localDraftButton()}${canWrite?btn('New '+(kind==='page'?'page':'component'),'new-artifact','primary','plus'):chip('READ ONLY','muted')}`)}
       <div class="builder-layout">
         <aside class="builder-explorer">
-          <div class="builder-explorer-head"><b>${esc(state.project)}</b><button class="icon-btn tiny" data-action="builder-refresh">${ico('refresh',13)}</button></div>
+          <div class="builder-explorer-head"><b>${esc(state.project)}</b><button type="button" class="icon-btn tiny" data-action="builder-refresh" aria-label="${esc(adminCopy('Refresh UI Builder files', 'تازه‌سازی فایل‌های ویرایشگر رابط'))}">${ico('refresh',13)}</button></div>
           <div class="builder-tabs"><button class="${kind==='page'?'active':''}" data-action="builder-kind" data-kind="page">Pages</button><button class="${kind==='component'?'active':''}" data-action="builder-kind" data-kind="component">Components</button></div>
           <div class="builder-search"><input id="builder-search" type="search" value="${esc(state.builderSearch || '')}" placeholder="Search pages and source files…"></div>
           <div class="builder-explorer-section"><span>${kind==='page'?'PAGES':'COMPONENTS'} · ${kindItems.length}${kindItems.length!==allKindItems.length?' / '+allKindItems.length:''}</span>
@@ -871,7 +1502,7 @@
             ${css.length ? `<small class="file-group-label">CSS</small>${css.map(p=>fileButton(p,'css')).join('')}` : ''}
             ${js.length ? `<small class="file-group-label">JAVASCRIPT</small>${js.map(p=>fileButton(p,'js')).join('')}` : ''}
             ${other.length ? `<small class="file-group-label">METADATA / OTHER</small>${other.map(p=>fileButton(p,'other')).join('')}` : ''}
-            ${selected && canWrite ? `<button class="tool-btn" data-action="new-source-file" data-ext="css">Add CSS file</button><button class="tool-btn" data-action="new-source-file" data-ext="js">Add JS file</button>` : ''}
+            ${selected && editing ? `<button class="tool-btn" data-action="new-source-file" data-ext="css">Add CSS file</button><button class="tool-btn" data-action="new-source-file" data-ext="js">Add JS file</button>` : ''}
           </div>
           <div class="builder-explorer-foot"><span>ARTIFACT FOLDER</span><span>${allPaths.length} source file(s)</span></div>
         </aside>
@@ -881,8 +1512,8 @@
           <div class="editor-tabs-row"><div class="open-file-tab active"><span class="file-ext ${activePath.endsWith('.html')?'html':activePath.endsWith('.css')?'css':'js'}">${activePath.endsWith('.html')?'H':activePath.endsWith('.css')?'{}':'JS'}</span>${esc(activePath || 'No file selected')}<span class="tab-unsaved">${state.editorDirty&&editing?'●':''}</span></div><div class="editor-crumbs">${esc(state.project)} <span>›</span> ${kind==='page'?'pages':'components'} <span>›</span> ${esc(selected?.name || '—')} <span>›</span> ${esc(activePath)}</div></div>
           <div class="editor-toolbar"><span class="file-title"><b>${esc(selected?.name || 'Select a Page or Component')}</b><small>${kind.toUpperCase()} FOLDER · ${esc(state.project)} · STAGE</small></span><div class="toolbar-right">${btn('Suggestions','show-suggestions','tool-btn')}${editing && importLabel?btn(importLabel,'suggest-shared-import','tool-btn'):''}${btn('Format','format-code','tool-btn')}${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}<span class="editor-lock-label">${editing?'● EDITING':'⌑ READ ONLY'}</span></div></div>
           <div class="main-editor-area">${selected && activePath ? editorSurface(activePath.endsWith('.css')?'component':activePath.endsWith('.js')||activePath.endsWith('.mjs')?'component':'page','ui') : `<div class="empty-object"><div class="empty-icon">${ico('code',28)}</div><h2>Select a source folder</h2><p>Choose a Page or Component. Each contains one HTML entry point and any number of CSS / JavaScript files.</p></div>`}</div>
-          ${selected && html.length!==1 ? `<div class="notice-box warning">This source folder currently has ${html.length} HTML files. Jali Pages and Components require exactly one HTML entry point before a new version can be committed.</div>` : ''}<div class="editor-bottom-meta"><span class="success-text">${state.editorDirty&&editing?'● Unsaved changes':'● Source loaded'}</span><span>Components are expanded before authorization filtering · access-code attributes are never sent to the browser</span><span class="flex-spacer"></span><span>UTF-8</span></div>
-        </section>${state.showDeps?renderDependencyPanel(!canWrite):''}
+          ${selected && html.length!==1 ? `<div class="notice-box warning">This source folder currently has ${html.length} HTML files. Jali Pages and Components require exactly one HTML entry point before a new version can be committed.</div>` : ''}<div class="editor-bottom-meta">${localDraftIndicator()}<span class="flex-spacer"></span><span>UTF-8</span></div>
+        </section>${state.showDeps?renderDependencyPanel(!editing):''}
       </div>`;
   }
 
@@ -919,7 +1550,7 @@
     const kind = state.serviceTab === 'easy' ? 'ws.easy' : 'ws.java';
     const isPackageTab = false;
     const canWrite = permissionAllows('webservice:write');
-    const editing = canWrite && state.serviceEditable;
+    const editing = canWrite && state.serviceEditable && !localDraftContext?.restoring;
     const services = artifacts.filter(a => a.kind === kind);
     const selected = state.activeArtifact?.kind === kind ? state.activeArtifact : null;
     const definition = selected ? serviceDefinition(kind) : {};
@@ -995,7 +1626,7 @@
     const createLabel = state.serviceTab==='easy'?'New Easy Web Service':'New Java Module';
     const emptyText = state.serviceTab==='easy'?'Select a committed Stage stored procedure to define a JSON/URL endpoint.':'Open a Java module to edit its endpoint logic or the three default request hooks.';
     const packageFilePanel = selected && isPackageTab ? `<div class="service-package-files"><div class="service-package-files-head"><b>PACKAGE SOURCE FILES</b>${editing?btn('Add Java class','add-java-class','secondary','plus'):''}</div>${javaFiles.map(path=>`<div class="service-package-file-row"><button class="${activePackageFile===path?'active':''}" data-action="select-package-file" data-path="${esc(path)}">${ico('file',13)}<span>${esc(path)}</span></button>${editing?`<button class="icon-btn tiny danger" data-action="remove-package-file" data-path="${esc(path)}" title="Remove file">×</button>`:''}</div>`).join('') || '<div class="service-empty-inputs">No Java source files yet.</div>'}</div>` : '';
-    return `${pageHead('Web Services','Build and test Stage HTTP endpoints and Java Modules for your project.',canWrite?btn(createLabel,'new-service','primary','plus'):chip('READ ONLY','muted'))}
+    return `${pageHead('Web Services','Build and test Stage HTTP endpoints and Java Modules for your project.',localDraftButton()+(canWrite?btn(createLabel,'new-service','primary','plus'):chip('READ ONLY','muted')))}
       <div class="services-workspace"><aside class="service-list"><div class="service-tabs service-tabs-two"><button class="${state.serviceTab==='easy'?'active':''}" data-service-tab="easy">Easy Web Services</button><button class="${state.serviceTab==='java'?'active':''}" data-service-tab="java">Java Modules</button></div>
         <div class="service-search"><input placeholder="Search ${esc(tabTitle)}..." id="service-search"></div><div class="service-list-title">${isPackageTab?'CUSTOM PACKAGES':state.serviceTab==='easy'?'EASY SERVICES':'JAVA MODULES'} · ${services.length}</div>
         ${services.map(a=>{const c=state.serviceTab==='easy'?serviceCompatibility(a.name):null;return `<button class="service-entry ${selected?.name===a.name?'active':''}" data-action="open-service-artifact" data-kind="${kind}" data-name="${esc(a.name)}"><span class="service-glyph ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':isPackageTab?'{}':'J'}</span><span><b>${esc(a.name)}</b><small>${esc(a.activeVersion || 'No active version')}</small></span>${c?.status==='error'?'<i class="service-status-dot error" title="Procedure mapping error"></i>':c?.status==='warning'?'<i class="service-status-dot warning" title="Procedure changed"></i>':''}</button>`;}).join('') || `<div class="dep-empty">No ${isPackageTab?'custom packages':state.serviceTab==='easy'?'Easy Web Services':'Java Modules'} have been created in this project.</div>`}
@@ -1019,7 +1650,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         ${packageFilePanel}
         <div class="editor-tabs-row"><div class="open-file-tab active">${state.serviceTab==='easy'?'{}':isPackageTab?'J+':'J'} ${esc(editorPath)}</div><span class="flex-spacer"></span>${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}</div>
         <div class="main-editor-area service-code">${selected && state.serviceTab==='easy' ? `<div class="service-definition-preview"><div class="service-card-heading"><div><b>Generated service manifest</b><small>Managed by the form above. This JSON is read-only; no scripting is needed for an Easy Web Service.</small></div></div><pre>${esc(JSON.stringify(definition,null,2))}</pre></div>` : selected && editorPath ? editorSurface('java','services') : `<div class="empty-object"><h2>Select a ${isPackageTab?'package':state.serviceTab==='easy'?'service':'module'}</h2><p>${emptyText}</p></div>`}</div>
-        <div class="service-bottom"><span>Source: <b class="success-text">${selected?'Loaded':'Waiting'}</b></span><span>${isPackageTab?'Custom packages are compiled with the modules that import them.':'All endpoints and Java modules execute in Stage only.'}</span></div>
+        <div class="service-bottom"><span>Source: <b class="success-text">${selected?'Loaded':'Waiting'}</b></span>${localDraftIndicator()}</div>
       </section></div>`;
   }
 
@@ -1032,7 +1663,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const selected = canRead ? (state.activeArtifact?.kind === kind
       ? state.activeArtifact
       : items.find(item => item.name === state.vcArtifact) || items.find(item => item.activeVersion) || items[0] || null) : null;
-    const editing = !!(state.libraryEditable && canWrite && selected);
+    const editing = !!(state.libraryEditable && canWrite && selected && !localDraftContext?.restoring);
     const manifestFile = tab === 'java' ? 'package.json' : 'library.json';
     let definition = {};
     try { definition = JSON.parse(state.activeFiles?.[manifestFile] || '{}'); } catch (_) { }
@@ -1063,7 +1694,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       ? `${btn('Discard','discard-shared-artifact','secondary','close')}${btn('Commit','commit-shared-artifact','primary','check')}${suggestButton}`
       : `${canWrite?btn('Edit','edit-shared-artifact','primary','edit'):chip('READ ONLY','muted')}${suggestButton}`) : '';
     const newButton = !canRead ? chip('NO ACCESS','danger') : canWrite ? `<button class="primary" data-action="new-shared-artifact">${ico('plus',14)} ${createLabel}</button>` : chip('READ ONLY','muted');
-    return `${pageHead('Custom Packages & Libs','Manage reusable Java, JavaScript and CSS libraries for this project.',newButton)}
+    return `${pageHead('Custom Packages & Libs','Manage reusable Java, JavaScript and CSS libraries for this project.',localDraftButton()+newButton)}
       <div class="services-workspace library-workspace"><aside class="service-list">
         <div class="service-tabs library-tabs"><button class="${tab==='java'?'active':''}" data-library-tab="java" ${!permissionAllows('webservice:read')?'disabled title="Web Services read permission required"':''}>${tr('javaPackages','Java Packages')}</button><button class="${tab==='js'?'active':''}" data-library-tab="js" ${!permissionAllows('component:read')?'disabled title="Component read permission required"':''}>${tr('javascriptLib','JavaScript Lib')}</button><button class="${tab==='css'?'active':''}" data-library-tab="css" ${!permissionAllows('component:read')?'disabled title="Component read permission required"':''}>${tr('cssLib','CSS Lib')}</button></div>
         <div class="service-search"><input placeholder="Search ${title}..." id="library-search"></div><div class="service-list-title">${title.toUpperCase()} · ${items.length}</div>
@@ -1074,7 +1705,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         ${selected?`<div class="service-package-files"><div class="service-package-files-head"><b>${tab==='java'?'JAVA SOURCE FILES':tab==='js'?'JAVASCRIPT SOURCE FILES':'CSS SOURCE FILES'}</b>${addFile}</div>${fileButtons||'<div class="service-empty-inputs">No source files found.</div>'}</div>`:''}
         <div class="editor-tabs-row"><div class="open-file-tab active">${tab==='java'?'J':tab==='js'?'JS':'{}'} ${esc(activePath)}</div><span class="flex-spacer"></span>${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}</div>
         <div class="main-editor-area service-code">${selected&&activePath?editorSurface(tab==='java'?'java':tab==='js'?'component':'component','libraries'):`<div class="empty-object"><h2>${selected?'No source file selected':'Select a library'}</h2><p>${selected?'Add a source file to this library.':subtitle}</p></div>`}</div>
-        <div class="service-bottom"><span>Storage: <b class="success-text">stage/shared/${tab==='java'?'java':tab}</b></span><span>${tab==='java'?'Imported by Java Modules and request hooks.':tab==='js'?'Imported by JavaScript source files using native ES module syntax.':'Imported by HTML or CSS using native stylesheet references.'}</span></div>
+        <div class="service-bottom"><span>Storage: <b class="success-text">stage/shared/${tab==='java'?'java':tab}</b></span>${localDraftIndicator()}</div>
       </section></div>`;
   }
 
@@ -1217,7 +1848,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const project=state.projectInfo||{};
     const graph=state.dependencyGraph||{};
     const canPromoteAll=permissionAllows('deploy:production')&&state.deployEnvironment==='STAGE'&&(graph.dirtyCount||0)===0&&(graph.blockedCount||0)===0;
-    return `${pageHead('Stage / Production','Stage follows committed ACTIVE versions automatically. Production changes only through explicit promotion.',btn('Refresh','refresh-environments','secondary','refresh'))}<div class="environment-switcher"><button class="${state.deployEnvironment==='STAGE'?'active':''}" data-action="select-deploy-environment" data-environment="STAGE"><span class="env-label stage-label">● STAGE</span><small>Live active versions</small></button><button class="${state.deployEnvironment==='PRODUCTION'?'active':''}" data-action="select-deploy-environment" data-environment="PRODUCTION"><span class="env-label prod-label">● PRODUCTION</span><small>Explicitly promoted artifact set</small></button><span class="flex-spacer"></span>${state.deployEnvironment==='STAGE'&&permissionAllows('deploy:production')?`<button class="primary" data-action="promote-production-all" ${canPromoteAll?'':'disabled title="Resolve or acknowledge all conflicts first"'}>Promote entire Stage to Production</button>`:''}</div><div class="environment-cards compact"><section class="environment-card stage-env"><div class="environment-head"><div><span class="env-label stage-label">● STAGE</span><h2>Development</h2><p>${esc(state.project)} · ${esc(project.stageContext||'/stage/'+state.project)}</p></div><div class="env-actions">${btn('Open Stage','open-stage','secondary','eye')}</div></div><div class="env-stats"><div><small>ACTIVE ARTIFACTS</small><b>${artifacts.filter(a=>a.activeVersion).length}</b></div><div><small>UPDATE MODE</small><b class="success-text">Automatic</b></div><div><small>DATABASE</small><b>Stage schema</b></div></div></section><section class="environment-card prod-env"><div class="environment-head"><div><span class="env-label prod-label">● PRODUCTION</span><h2>Promoted release</h2><p>${esc(state.project)} · ${esc(project.prodContext||'—')}</p></div><div class="env-actions">${Number(project.prodPort||project.ProdPort||0)>0?btn('Open Production','open-prod','secondary','external'):'<button class="secondary" disabled title="Configure a Production port in Projects first.">Production port not configured</button>'}</div></div><div class="env-stats"><div><small>PROMOTED ARTIFACTS</small><b>${state.productionArtifacts?.length||0}</b></div><div><small>UPDATE MODE</small><b>Explicit promotion</b></div><div><small>DATABASE</small><b>Schema only</b></div></div></section></div><div class="vc-category-tabs deploy-category-tabs">${vcCategories.map(item=>`<button class="${state.deployCategory===item.id?'active':''}" data-action="select-deploy-category" data-category="${item.id}">${ico(item.icon,15)} ${item.label}</button>`).join('')}</div><div class="vc-workspace deploy-workspace"><aside class="vc-tree"><div class="vc-tree-head"><div><b>${esc(state.project)}</b><small>${state.deployEnvironment} ARTIFACTS</small></div><button class="icon-btn tiny" data-action="refresh-environments">${ico('refresh',13)}</button></div><div class="vc-tree-search"><input id="deploy-search" type="search" value="${esc(state.deploySearch||'')}" placeholder="Filter artifacts..."></div>${renderDeployTree()}<div class="vc-tree-footer">${chip(state.deployEnvironment==='STAGE'?'LIVE · AUTOMATIC':'PROMOTED · EXPLICIT',state.deployEnvironment==='STAGE'?'success':'info')}<small>${state.deployEnvironment==='STAGE'?'ACTIVE versions are served immediately.':'Production keeps its separately promoted version set.'}</small></div></aside><section class="vc-detail">${renderDeployDetail()}</section></div><section class="workbench-panel table-panel deploy-history"><div class="table-toolbar"><div><b>Deployment history</b><small>Historical Stage snapshots and integrity records. Stage serving no longer depends on these snapshots.</small></div>${btn('Refresh history','refresh-deployments','secondary','refresh')}</div><table class="data-table"><thead><tr><th>DEPLOYMENT</th><th>ENV</th><th>STATUS</th><th>VERSION</th><th>REQUESTED</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="6">No historical deployment snapshots.</td></tr>'}</tbody></table></section><div class="notice-box warning">Production promotion copies versioned application artifacts and applies approved database schema DDL to the Production database. It never copies table rows. Database scripts that cannot be identified as schema definitions are stored as artifacts but are not executed in Production.</div>`;
+    return `${pageHead('Stage / Production','Stage follows committed ACTIVE versions automatically. Production changes only through explicit promotion.',btn('Refresh','refresh-environments','secondary','refresh'))}<div class="environment-switcher"><button class="${state.deployEnvironment==='STAGE'?'active':''}" data-action="select-deploy-environment" data-environment="STAGE"><span class="env-label stage-label">● STAGE</span><small>Live active versions</small></button><button class="${state.deployEnvironment==='PRODUCTION'?'active':''}" data-action="select-deploy-environment" data-environment="PRODUCTION"><span class="env-label prod-label">● PRODUCTION</span><small>Explicitly promoted artifact set</small></button><span class="flex-spacer"></span>${state.deployEnvironment==='STAGE'&&permissionAllows('deploy:production')?`<button class="primary" data-action="promote-production-all" ${canPromoteAll?'':'disabled title="Resolve or acknowledge all conflicts first"'}>Promote entire Stage to Production</button>`:''}</div><div class="environment-cards compact"><section class="environment-card stage-env"><div class="environment-head"><div><span class="env-label stage-label">● STAGE</span><h2>Development</h2><p>${esc(state.project)} · ${esc(project.stageContext||'/stage/'+state.project)}</p></div><div class="env-actions">${btn('Open Stage','open-stage','secondary','eye')}</div></div><div class="env-stats"><div><small>ACTIVE ARTIFACTS</small><b>${artifacts.filter(a=>a.activeVersion).length}</b></div><div><small>UPDATE MODE</small><b class="success-text">Automatic</b></div><div><small>DATABASE</small><b>Stage schema</b></div></div></section><section class="environment-card prod-env"><div class="environment-head"><div><span class="env-label prod-label">● PRODUCTION</span><h2>Promoted release</h2><p>${esc(state.project)} · ${esc(project.prodContext||'—')}</p></div><div class="env-actions">${Number(project.prodPort||project.ProdPort||0)>0?btn('Open Production','open-prod','secondary','external'):'<button class="secondary" disabled title="Configure a Production port in Projects first.">Production port not configured</button>'}</div></div><div class="env-stats"><div><small>PROMOTED ARTIFACTS</small><b>${state.productionArtifacts?.length||0}</b></div><div><small>UPDATE MODE</small><b>Explicit promotion</b></div><div><small>DATABASE</small><b>Schema only</b></div></div></section></div><div class="vc-category-tabs deploy-category-tabs">${vcCategories.map(item=>`<button class="${state.deployCategory===item.id?'active':''}" data-action="select-deploy-category" data-category="${item.id}">${ico(item.icon,15)} ${item.label}</button>`).join('')}</div><div class="vc-workspace deploy-workspace"><aside class="vc-tree"><div class="vc-tree-head"><div><b>${esc(state.project)}</b><small>${state.deployEnvironment} ARTIFACTS</small></div><button type="button" class="icon-btn tiny" data-action="refresh-environments" aria-label="${esc(adminCopy('Refresh deployment artifacts', 'تازه‌سازی آثار استقرار'))}">${ico('refresh',13)}</button></div><div class="vc-tree-search"><input id="deploy-search" type="search" value="${esc(state.deploySearch||'')}" placeholder="Filter artifacts..."></div>${renderDeployTree()}<div class="vc-tree-footer">${chip(state.deployEnvironment==='STAGE'?'LIVE · AUTOMATIC':'PROMOTED · EXPLICIT',state.deployEnvironment==='STAGE'?'success':'info')}<small>${state.deployEnvironment==='STAGE'?'ACTIVE versions are served immediately.':'Production keeps its separately promoted version set.'}</small></div></aside><section class="vc-detail">${renderDeployDetail()}</section></div><section class="workbench-panel table-panel deploy-history"><div class="table-toolbar"><div><b>Deployment history</b><small>Historical Stage snapshots and integrity records. Stage serving no longer depends on these snapshots.</small></div>${btn('Refresh history','refresh-deployments','secondary','refresh')}</div><table class="data-table"><thead><tr><th>DEPLOYMENT</th><th>ENV</th><th>STATUS</th><th>VERSION</th><th>REQUESTED</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="6">No historical deployment snapshots.</td></tr>'}</tbody></table></section><div class="notice-box warning">Production promotion copies versioned application artifacts and applies approved database schema DDL to the Production database. It never copies table rows. Database scripts that cannot be identified as schema definitions are stored as artifacts but are not executed in Production.</div>`;
   }
 
   function renderFiles() {
@@ -1250,7 +1881,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
             <button class="icon-btn" data-action="file-refresh" title="Refresh">${ico('refresh')}</button>
           </div>
           <div class="file-address">${breadcrumbs}</div>
-          <div class="file-layout-toggle"><button class="icon-btn ${state.fileMode==='grid'?'active':''}" data-action="file-mode" data-mode="grid">${ico('grid')}</button><button class="icon-btn ${state.fileMode==='list'?'active':''}" data-action="file-mode" data-mode="list">${ico('list')}</button></div>
+          <div class="file-layout-toggle" role="group" aria-label="${esc(adminCopy('File layout', 'چیدمان فایل‌ها'))}">
+            <button type="button" class="icon-btn ${state.fileMode==='grid'?'active':''}" data-action="file-mode" data-mode="grid" aria-label="${esc(adminCopy('Grid view', 'نمای شبکه‌ای'))}" aria-pressed="${state.fileMode === 'grid'}">${ico('grid')}</button>
+            <button type="button" class="icon-btn ${state.fileMode==='list'?'active':''}" data-action="file-mode" data-mode="list" aria-label="${esc(adminCopy('List view', 'نمای فهرست'))}" aria-pressed="${state.fileMode === 'list'}">${ico('list')}</button>
+          </div>
           <input class="file-search" id="file-search" placeholder="Search this folder...">
         </div>
         <div class="file-manager-body">
@@ -1958,13 +2592,15 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderSettings() {
-    const sections = ['General','Appearance','Network & Ports','Security','Storage','Localization','About'];
+    const sections = ['General','Appearance','Network & Ports','Security','Storage',databaseBackupSection,'Localization','About'];
     const active = sections.includes(state.settingsSection) ? state.settingsSection : 'General';
     const selected = name => active === name ? 'active' : '';
     const server = state.settingsConfig?.panel || {};
     const security = state.settingsConfig?.security || {};
     let content = '';
-    if (!state.settingsConfig && !['Appearance','Localization','About'].includes(active)) {
+    if (active === databaseBackupSection) {
+      content = renderDatabaseBackupSettings();
+    } else if (!state.settingsConfig && !['Appearance','Localization','About'].includes(active)) {
       content = state.settingsError ? '' : '<p role="status">Loading server settings…</p>';
     } else if (active === 'General') {
       content = `<h2>General</h2><p>Manage the local Jali control plane. Configuration is persisted to the installation's panel properties file.</p>
@@ -1992,7 +2628,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         <div class="settings-row"><div><b>Session lifetime</b><small>New administrator and developer sessions, in minutes (1–43,200).</small></div><input id="setting-session-ttl" class="setting-input" type="number" min="1" max="43200" value="${esc(security.sessionTtlMinutes ?? 180)}"></div>
         <div class="settings-row"><div><b>Maximum login attempts</b><small>Allowed failed attempts in the configured time window (1–1,000).</small></div><input id="setting-login-attempts" class="setting-input" type="number" min="1" max="1000" value="${esc(security.loginMaxAttempts ?? 5)}"></div>
         <div class="settings-row"><div><b>Login rate-limit window</b><small>Window size in seconds (1–86,400).</small></div><input id="setting-login-window" class="setting-input" type="number" min="1" max="86400" value="${esc(security.loginWindowSeconds ?? 300)}"></div>
-        <div class="notice-box warning">HTTPS certificate/key management, request-wide rate limits and CORS policy enforcement are not implemented as live controls in this source version. They are intentionally not shown as editable settings.</div>`;
+        <div class="settings-row published-service-origins">
+          <div><label for="setting-published-service-origins"><b>${esc(adminCopy('Allowed Web Service origins', 'مبدأهای مجاز وب‌سرویس'))}</b></label>
+            <small id="published-service-origins-help">${esc(adminCopy('Enter one exact origin per line, including the scheme and any non-default port. An empty list permits only same-origin browser requests to published Production Web Services. Cross-origin callers can use a request token. Changes apply immediately.', 'در هر سطر یک مبدأ دقیق با طرح و درگاه غیراستاندارد آن وارد کنید. فهرست خالی تنها درخواست‌های هم‌مبدأ مرورگر به وب‌سرویس‌های انتشار‌یافته را مجاز می‌کند. درخواست‌های برون‌مبدأ می‌توانند از توکن استفاده کنند. تغییرات بلافاصله اعمال می‌شوند.'))}</small>
+          </div>
+          <textarea id="setting-published-service-origins" class="mono" rows="4" maxlength="9632" dir="ltr"
+            spellcheck="false" autocomplete="off" placeholder="https://app.example.com" aria-describedby="published-service-origins-help">${esc((security.publishedServiceOrigins || []).join('\n'))}</textarea>
+        </div>`;
     } else if (active === 'Storage') {
       content = `<h2>Storage & Logs</h2><p>Configure log retention on disk.</p>
         <div class="settings-row"><div><b>Log retention</b><small>Retention period in days (1–3,650). The logger reads this when the service starts, so restart required.</small></div><input id="setting-log-retention" class="setting-input" type="number" min="1" max="3650" value="${esc(security.logRetentionDays ?? 30)}"></div>
@@ -2005,10 +2647,72 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     } else {
       content = `<h2>About Jali</h2><p>Jali is a self-hosted application development workbench.</p><div class="settings-about-grid"><div><small>APPLICATION</small><b>Jali Ecosystem</b></div><div><small>CONFIG STORAGE</small><b>Local files</b></div><div><small>SYSTEM DATABASE</small><b>SQL Server</b></div><div><small>PROJECT ENVIRONMENT</small><b>Stage / Production</b></div></div><button class="secondary" data-view="docs">Open developer handbook</button>`;
     }
-    const error = state.settingsError ? `<div class="notice-box warning">${esc(state.settingsError)}</div>` : '';
-    const saveButton = ['Appearance','Localization','About'].includes(active) || !state.settingsConfig ? '' : `${btn('Save server settings','save-settings','primary','check')}<small class="settings-save-note">Saved to local Jali configuration files. Some settings require a restart.</small>`;
-    return `${pageHead('Jali Settings','Manage effective panel settings and personal workbench appearance.',`<button class="secondary" data-action="refresh-settings">${ico('refresh',14)} Reload</button>`)}
-      <div class="settings-layout"><aside class="settings-nav">${sections.map(name=>`<button class="${selected(name)}" data-action="setting-section" data-name="${esc(name)}">${esc(name)}</button>`).join('')}</aside><section class="settings-content">${error}${content}${saveButton}</section></div>`;
+    const error = state.settingsError && active !== databaseBackupSection ? `<div class="notice-box warning">${esc(state.settingsError)}</div>` : '';
+    const saveButton = ['Appearance','Localization','About',databaseBackupSection].includes(active) || !state.settingsConfig ? '' : `${btn('Save server settings','save-settings','primary','check')}<small class="settings-save-note">Saved to local Jali configuration files. Some settings require a restart.</small>`;
+    const reload = btn(esc(adminCopy('Reload', 'بارگیری دوباره')), 'refresh-settings', 'secondary', 'refresh');
+    const heading = active === databaseBackupSection
+      ? adminHeading(adminCopy('Jali Settings', 'تنظیمات Jali'), adminCopy('Manage engine and Workbench settings.', 'تنظیمات موتور و محیط کاری را مدیریت کنید.'), reload)
+      : pageHead('Jali Settings', 'Manage effective panel settings and personal workbench appearance.', reload);
+    return `${heading}
+      <div class="settings-layout"><aside class="settings-nav">${sections.map(name=>`<button type="button" class="${selected(name)}" aria-current="${active === name ? 'true' : 'false'}" data-action="setting-section" data-name="${esc(name)}">${esc(name === databaseBackupSection ? adminCopy(name, 'پشتیبان‌گیری پایگاه داده') : name)}</button>`).join('')}</aside><section class="settings-content">${error}${content}${saveButton}</section></div>`;
+  }
+
+  function formatDatabaseBackupTime(value) {
+    const date = value ? new Date(value) : null;
+    return date && !Number.isNaN(date.getTime())
+      ? new Intl.DateTimeFormat(state.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+      : '—';
+  }
+
+  function databaseBackupMessage() {
+    const { config, error, notice, pending } = databaseBackup;
+    if (pending === 'save') return adminCopy('Saving backup settings…', 'در حال ذخیرهٔ تنظیمات پشتیبان‌گیری…');
+    if (pending === 'run') return adminCopy('Requesting a database backup…', 'در حال درخواست پشتیبان‌گیری…');
+    if (config?.running && !error) return adminCopy('Backup in progress', 'پشتیبان‌گیری در حال اجراست');
+    if (notice === 'saved') return adminCopy('Backup settings saved.', 'تنظیمات پشتیبان‌گیری ذخیره شد.');
+    if (notice === 'complete') return adminCopy('Database backup completed.', 'پشتیبان‌گیری پایگاه داده انجام شد.');
+    return !config && !error ? adminCopy('Loading backup settings…', 'در حال بارگیری تنظیمات پشتیبان‌گیری…') : '';
+  }
+
+  function renderDatabaseBackupStatus() {
+    const { config, error } = databaseBackup;
+    const timestamps = config ? [
+      [adminCopy('Last attempt', 'آخرین تلاش'), config.lastRunAt],
+      [adminCopy('Last successful backup', 'آخرین پشتیبان‌گیری موفق'), config.lastSuccessAt],
+      [adminCopy('Next scheduled backup', 'زمان پشتیبان‌گیری بعدی'), config.nextRunAt]
+    ] : [];
+    return `${error ? `<p class="notice-box warning" role="alert">${esc(error)}</p>${!config ? btn(esc(adminCopy('Try again', 'تلاش دوباره')), 'refresh-settings', 'secondary', 'refresh') : ''}` : ''}
+      ${config?.lastError ? `<p class="notice-box warning">${esc(adminCopy('Last backup error', 'آخرین خطای پشتیبان‌گیری'))} · ${esc(config.lastError)}</p>` : ''}
+      ${config ? `<dl class="database-backup-metrics">${timestamps.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(formatDatabaseBackupTime(value))}</dd></div>`).join('')}</dl>` : ''}`;
+  }
+
+  function renderDatabaseBackupSettings() {
+    const { config, draft, pending } = databaseBackup;
+    const values = draft || config;
+    const busy = Boolean(pending && pending !== 'status');
+    const runUnavailable = !config?.folder || Boolean(draft || config?.running);
+    const heading = adminCopy(databaseBackupSection, 'پشتیبان‌گیری پایگاه داده');
+    const help = adminCopy('Configure SQL Server backups for the Jali System Database.', 'پشتیبان‌گیری SQL Server از پایگاه دادهٔ سیستمی Jali را تنظیم کنید.');
+    return `<section id="database-backup-section" aria-labelledby="database-backup-title">
+      <h2 id="database-backup-title">${esc(heading)}</h2><p>${esc(help)}</p>
+      ${config ? `<form id="database-backup-form" aria-busy="${busy}">
+        <div class="settings-row"><label for="database-backup-enabled"><b>${esc(adminCopy('Scheduled backups', 'پشتیبان‌گیری زمان‌بندی‌شده'))}</b></label>
+          <input id="database-backup-enabled" name="enabled" type="checkbox"${values.enabled ? ' checked' : ''}></div>
+        <div class="settings-row"><div><label for="database-backup-folder"><b>${esc(adminCopy('Backup folder', 'پوشهٔ پشتیبان'))}</b></label>
+          <small id="database-backup-folder-hint">${esc(adminCopy('Enter an existing local folder that SQL Server can write to. Jali stores its backups in a dedicated subfolder.', 'پوشه‌ای محلی و موجود را وارد کنید که SQL Server بتواند در آن بنویسد. Jali پشتیبان‌های خود را در زیرپوشه‌ای اختصاصی ذخیره می‌کند.'))}</small></div>
+          <input id="database-backup-folder" name="folder" type="text" dir="ltr" spellcheck="false" autocomplete="off" value="${esc(values.folder)}"${config.suggestedFolder ? ` placeholder="${esc(config.suggestedFolder)}"` : ''} aria-describedby="database-backup-folder-hint"${values.enabled ? ' required' : ''}></div>
+        <div class="settings-row"><label for="database-backup-interval"><b>${esc(adminCopy('Interval (hours)', 'فاصلهٔ پشتیبان‌گیری (ساعت)'))}</b></label>
+          <input id="database-backup-interval" name="intervalHours" type="number" dir="ltr" required min="1" max="8760" step="1" value="${esc(values.intervalHours)}"></div>
+        <div class="settings-row"><div><label for="database-backup-retention"><b>${esc(adminCopy('Keep backups for (days)', 'مدت نگهداری پشتیبان‌ها (روز)'))}</b></label>
+          <small id="database-backup-retention-hint">${esc(adminCopy('Retention applies to backups created by Jali in the configured folder.', 'مدت نگهداری فقط برای پشتیبان‌های ایجادشده توسط Jali در پوشهٔ تنظیم‌شده اعمال می‌شود.'))}</small></div>
+          <input id="database-backup-retention" name="retentionDays" type="number" dir="ltr" required min="1" max="3650" step="1" value="${esc(values.retentionDays)}" aria-describedby="database-backup-retention-hint"></div>
+        <div class="database-backup-actions">
+          <button type="submit" id="database-backup-save" class="primary" value="save" aria-disabled="${busy}">${esc(adminCopy('Save backup settings', 'ذخیرهٔ تنظیمات پشتیبان‌گیری'))}</button>
+          <button type="submit" id="database-backup-run" class="secondary" value="run" formnovalidate aria-disabled="${busy || runUnavailable}"${runUnavailable ? ' disabled' : ''}>${esc(adminCopy('Run backup now', 'پشتیبان‌گیری اکنون'))}</button>
+        </div></form>` : ''}
+      <p id="database-backup-message" role="status">${esc(databaseBackupMessage())}</p>
+      <div id="database-backup-status">${renderDatabaseBackupStatus()}</div>
+    </section>`;
   }
 
   function categoryForArtifact(kind) {
@@ -2186,7 +2890,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
     return `${adminHeading(
       adminCopy('Users & Access', 'کاربران و دسترسی‌ها'),
-      adminCopy('Manage developer accounts and their project permissions.', 'حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت کنید.'),
+      adminCopy('The local owner manages developer accounts and project permissions.', 'مالک محلی حساب‌های توسعه‌دهندگان و دسترسی پروژهٔ آن‌ها را مدیریت می‌کند.'),
       btn(esc(adminCopy('Create developer', 'ایجاد حساب توسعه‌دهنده')), 'new-dev-user', 'primary', 'plus')
     )}${tabs}${renderDeveloperAccounts()}`;
   }
@@ -2290,11 +2994,22 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderShell() {
+    closeWorkbenchMenu();
     if (isAdminView()) {
       $('#app').innerHTML = renderAdminShell();
       return;
     }
-    $('#app').innerHTML = `<div class="workbench" data-navbar-side="${esc(state.navbarSide)}">${renderTopbar()}<div class="workbench-body">${renderNav()}<main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active">${ico('logo',13)} ${state.view==='ui'?esc(state.editorTab):state.view==='services'?(state.serviceTab==='easy'?'GetCustomerSummary.json':'CustomerSummary.java'):state.view==='libraries'?(state.libraryTab==='java'?'Java Packages':state.libraryTab==='js'?'JavaScript Lib':'CSS Lib'):state.view==='database'?'Database':state.view==='files'?(state.project ? state.project+' · Files' : 'File Explorer'):state.view==='docs'?'Documentation':state.view[0].toUpperCase()+state.view.slice(1)} <button>×</button></div><span class="flex-spacer"></span><button class="icon-btn tiny">${ico('more',13)}</button></div><div class="workspace-view" id="workspace-view">${renderView()}</div></main></div>${renderStatus()}</div>`;
+    const [,label,icon] = nav.flatMap(group=>group.items).find(([id])=>id===state.view) || ['', 'Workspace', 'logo'];
+    const workspaceLabel = text(state.view,label);
+    const path = ['ui','services','libraries'].includes(state.view) ? state.activeFilePath : '';
+    const title = path ? `${workspaceLabel} · ${path}` : workspaceLabel;
+    $('#app').innerHTML = `<div class="workbench" data-navbar-side="${esc(state.navbarSide)}" data-sidebar-open="${workbenchSidebarOpen}">
+      ${renderTopbar()}<div class="workbench-body">${renderNav()}
+      <main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active" title="${esc(title)}">${ico(icon,14)}<span>${esc(title)}</span></div></div><div class="workspace-view" id="workspace-view">${renderView()}</div></main>
+      </div>${renderStatus()}</div>`;
+    const sidebar = $('#workbench-sidebar');
+    if (workbenchSidebarWidth > 0) sidebar.closest('.workbench').style.setProperty('--workspace-sidebar-width',`${workbenchSidebarWidth}px`);
+    updateWorkbenchPaneValue(sidebar);
     bindEditor();
   }
 
@@ -2303,6 +3018,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if(state.view==='login') { $('#app').innerHTML=renderLogin(); return; }
     if(state.view==='installation') { $('#app').innerHTML=renderInstall(); return; }
     renderShell();
+    updateConnectionStatus();
+    scheduleConnectionCheck();
   }
   function openExternalTarget(url, label) {
     const link = document.createElement('a');
@@ -2358,6 +3075,82 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
   }
 
+  function updateDatabaseBackupView(syncFields = false) {
+    const section = $('#database-backup-section');
+    if (!section) return;
+    const { config, draft, pending } = databaseBackup;
+    if (config && !$('#database-backup-form')) {
+      section.outerHTML = renderDatabaseBackupSettings();
+    }
+    const form = $('#database-backup-form');
+    const busy = Boolean(pending && pending !== 'status');
+    if (form) {
+      if (syncFields && !draft) {
+        form.elements.enabled.checked = config.enabled;
+        form.elements.folder.value = config.folder;
+        form.elements.folder.required = config.enabled;
+        form.elements.intervalHours.value = config.intervalHours;
+        form.elements.retentionDays.value = config.retentionDays;
+      }
+      form.setAttribute('aria-busy', String(busy));
+      $('#database-backup-save').setAttribute('aria-disabled', String(busy));
+      const run = $('#database-backup-run');
+      run.disabled = !config.folder || Boolean(draft || config.running);
+      run.setAttribute('aria-disabled', String(busy || run.disabled));
+    }
+    const message = $('#database-backup-message');
+    const nextMessage = databaseBackupMessage();
+    if (message.textContent !== nextMessage) message.textContent = nextMessage;
+    $('#database-backup-status').innerHTML = renderDatabaseBackupStatus();
+  }
+
+  async function requestDatabaseBackup(action = 'load', values) {
+    const model = databaseBackup;
+    if (!state.userInfo?.administrator || (model.pending && (model.pending !== 'status' || action === 'status'))) return;
+    const draftAtRequest = model.draft;
+    const request = Symbol();
+    model.request = request;
+    clearTimeout(model.timer);
+    model.pending = action;
+    if (action !== 'status') {
+      model.error = '';
+      model.notice = '';
+      updateDatabaseBackupView();
+    }
+    try {
+      const url = action === 'run' ? `${databaseBackupApi}/run` : databaseBackupApi;
+      const options = action === 'save' ? { method: 'PUT', body: JSON.stringify(values) }
+        : action === 'run' ? { method: 'POST', body: '{}' } : {};
+      const response = await jaliApi(url, options);
+      if (model !== databaseBackup || model.request !== request) return;
+      if (typeof response?.backup?.enabled !== 'boolean') {
+        throw new Error(adminCopy('The server did not return backup settings.', 'سرور تنظیمات پشتیبان‌گیری را برنگرداند.'));
+      }
+      const wasRunning = model.config?.running;
+      model.config = response.backup;
+      model.error = '';
+      if (action === 'save') {
+        if (model.draft === draftAtRequest) model.draft = null;
+        model.notice = 'saved';
+      } else if (wasRunning && !model.config.running && !model.config.lastError) {
+        model.notice = 'complete';
+      }
+    } catch (error) {
+      if (model !== databaseBackup || model.request !== request) return;
+      model.error = error.message || adminCopy('Backup settings are unavailable.', 'تنظیمات پشتیبان‌گیری در دسترس نیست.');
+    } finally {
+      if (model === databaseBackup && model.request === request) {
+        model.pending = null;
+        updateDatabaseBackupView(!model.error && (action === 'load' || action === 'save'));
+        if (model.config?.running && !model.error && $('#database-backup-section')) {
+          model.timer = setTimeout(() => {
+            if (model === databaseBackup && $('#database-backup-section')) void requestDatabaseBackup('status');
+          }, 3000);
+        }
+      }
+    }
+  }
+
   function updateAppearancePreference(name, value, persist = true) {
     if (name === 'theme') state.theme = value === 'light' ? 'light' : 'dark';
     if (name === 'accent') state.accent = ['blue','orange','purple','green','cyan'].includes(value) ? value : 'blue';
@@ -2377,6 +3170,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   async function saveServerSettings() {
     const panel = {};
     const security = {};
+    const originInput = $('#setting-published-service-origins');
+    const pendingOrigins = originInput?.value;
     const readNumber = id => {
       const input = $(id);
       if (!input) return undefined;
@@ -2398,6 +3193,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       if (loginMaxAttempts !== undefined) security.loginMaxAttempts = loginMaxAttempts;
       const loginWindowSeconds = readNumber('#setting-login-window');
       if (loginWindowSeconds !== undefined) security.loginWindowSeconds = loginWindowSeconds;
+      if (pendingOrigins !== undefined) {
+        security.publishedServiceOrigins = pendingOrigins.split(/\r?\n/).map(origin => origin.trim()).filter(Boolean);
+      }
       const logRetentionDays = readNumber('#setting-log-retention');
       if (logRetentionDays !== undefined) security.logRetentionDays = logRetentionDays;
       if (!Object.keys(panel).length && !Object.keys(security).length) {
@@ -2410,11 +3208,15 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       render();
       toast(result?.restartRequired
         ? 'Settings saved to local configuration. Restart Jali to apply the listener/logging changes.'
+        : result?.changed?.includes('security.publishedServiceOrigins')
+          ? adminCopy('Settings saved. Published Web Service origins are now applied.', 'تنظیمات ذخیره شد. مبدأهای وب‌سرویس‌های انتشار‌یافته اعمال شدند.')
         : 'Settings saved. Login policy changes apply immediately; session lifetime applies to new sessions.','success');
     } catch (error) {
       state.settingsError = error?.message || 'Could not save settings.';
-      toast(state.settingsError,'error');
       render();
+      const restoredOriginInput = $('#setting-published-service-origins');
+      if (restoredOriginInput && pendingOrigins !== undefined) restoredOriginInput.value = pendingOrigins;
+      toast(state.settingsError,'error');
     }
   }
 
@@ -2567,7 +3369,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       {label:'Open Project Documentation',detail:'Read this project schema and commit history',command:'docs-project'},
       {label:'Refresh workspace',detail:'Reload project artifacts and database metadata',command:'refresh-workspace'}
     ];
-    return [...views,...fixed].filter(item=>!q || `${item.label} ${item.detail} ${item.command}`.toLowerCase().includes(q)).slice(0,10);
+    return [...views,...fixed].filter(item=>canExecuteWorkbenchCommand(item.command) && (!q || `${item.label} ${item.detail} ${item.command}`.toLowerCase().includes(q))).slice(0,10);
   }
 
   function updateCommandResults(query) {
@@ -2587,22 +3389,285 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   function hideCommandResults() { $('#command-results')?.classList.add('hidden'); }
 
-  function showWorkbenchMenu(menu) {
-    const menuMap = {
-      file: { title:'File', items:[['Projects','Open project list','view:projects'],['Refresh workspace','Reload current project information','refresh-workspace'],['File Explorer','Browse project writable files','view:files'],['Jali Settings','Open panel and appearance settings','view:settings']] },
-      edit: { title:'Edit', items:[['Find in workspace','Search source and documentation','view:search'],['Format SQL','Format the current SQL editor','format-sql'],['Undo','Undo the current query/editor change','undo'],['Redo','Redo the current query/editor change','redo']] },
-      view: { title:'View', items:[['Toggle dark / light','Switch the color mode','toggle-theme'],['Dashboard','Open the dashboard','view:dashboard'],['Documentation','Open the developer handbook','docs-ecosystem'],['Move navigation to right','Toggle navigation side','toggle-navbar']] },
-      go: { title:'Go', items:nav.flatMap(group=>group.items.map(([id,label])=>[id,label])).filter(([id])=>canOpenView(id)).map(([id,label])=>[label,`Open ${label}`,`view:${id}`]) },
-      run: { title:'Run', items:[['Open Stage','Launch the selected project Stage','open-stage'],['Open Production','Launch the selected project Production','open-prod'],['Run SQL query','Execute the active Stage SQL query','run-query'],['Test Web Service','Open the active service test panel','test-service']] },
-      help: { title:'Help', items:[['Jali Ecosystem handbook','How the engine and helper APIs work','docs-ecosystem'],['Project Documentation','Database structure, purposes and commits','docs-project'],['Keyboard shortcuts','Show available shortcuts','shortcuts']] }
-    };
-    const config = menuMap[menu] || menuMap.help;
-    const body = `<div class="menu-command-list">${config.items.filter(item=>item[2]!=='view:settings'||state.userInfo?.administrator).map(([label,detail,command])=>`<button data-action="execute-command" data-command="${esc(command)}"><b>${esc(label)}</b><small>${esc(detail)}</small></button>`).join('')}</div>`;
-    openModal(`${config.title} menu`,body,btn('Close','close-modal','secondary'));
+  function canExecuteWorkbenchCommand(command) {
+    if (command.startsWith('view:')) return canOpenView(command.slice(5));
+    switch (command) {
+      case 'docs-ecosystem': return canOpenView('docs');
+      case 'docs-project': return Boolean(state.project) && canOpenView('docs');
+      case 'open-stage': case 'open-prod': return Boolean(state.project);
+      case 'run-query': return Boolean(state.project) && canOpenView('database');
+      case 'test-service': return canOpenView('services');
+      case 'format-sql': return state.view === 'database' && Boolean($('#code-input:not([readonly])'));
+      case 'undo': case 'redo': return Boolean($('#code-input:not([readonly])'));
+      default: return true;
+    }
   }
+
+  function workbenchMenuCommands(menu) {
+    const sideLabel = state.navbarSide === 'right'
+      ? adminCopy('Move explorer to the left','انتقال کاوشگر به چپ')
+      : adminCopy('Move explorer to the right','انتقال کاوشگر به راست');
+    const menus = {
+      file: [
+        [text('projects','Projects'),'view:projects','folder'],
+        [adminCopy('Refresh workspace','بازخوانی فضای کاری'),'refresh-workspace','refresh'],
+        [text('files','File Explorer'),'view:files','explorer'],
+        [text('settings','Jali Settings'),'view:settings','settings']
+      ],
+      edit: [
+        [adminCopy('Undo','واگرد'),'undo','back'],
+        [adminCopy('Redo','بازانجام'),'redo','forward'],
+        [adminCopy('Find in workspace','جستجو در فضای کاری'),'view:search','search'],
+        [adminCopy('Format SQL','قالب‌بندی SQL'),'format-sql','code']
+      ],
+      view: [
+        [text('dashboard','Dashboard'),'view:dashboard','dashboard'],
+        [text('docs','Documentation'),'docs-ecosystem','book'],
+        [state.theme === 'dark' ? adminCopy('Switch to light theme','تغییر به پوسته روشن') : adminCopy('Switch to dark theme','تغییر به پوسته تیره'),'toggle-theme',state.theme === 'dark' ? 'sun' : 'moon'],
+        [sideLabel,'toggle-navbar','sidebar']
+      ],
+      go: nav.flatMap(group=>group.items.map(([id,label,icon])=>[text(id,label),`view:${id}`,icon])),
+      run: [
+        [text('takeStage','Open Stage'),'open-stage','external'],
+        [text('takeProd','Open Production'),'open-prod','external'],
+        [adminCopy('Run SQL query','اجرای کوئری SQL'),'run-query','run'],
+        [adminCopy('Test Web Service','آزمایش وب‌سرویس'),'test-service','web']
+      ],
+      help: [
+        [adminCopy('Jali Ecosystem handbook','راهنمای بوم‌سازگان Jali'),'docs-ecosystem','book'],
+        [adminCopy('Project Documentation','مستندات پروژه'),'docs-project','docs'],
+        [adminCopy('Keyboard shortcuts','میان‌برهای صفحه‌کلید'),'shortcuts','list']
+      ]
+    };
+    return (menus[menu] || []).filter(([,command])=>canExecuteWorkbenchCommand(command));
+  }
+
+  function closeWorkbenchMenu(restoreFocus = false) {
+    const trigger = workbenchMenuTrigger;
+    workbenchMenuTrigger = null;
+    if (!trigger?.isConnected) return;
+    trigger.setAttribute('aria-expanded','false');
+    $('#workbench-header-menu').hidden = true;
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+
+  function positionWorkbenchMenu(panel, trigger) {
+    const parent = panel.parentElement;
+    const bounds = parent.getBoundingClientRect();
+    const anchor = trigger.getBoundingClientRect();
+    if (!bounds.width || !parent.offsetWidth || !trigger.getClientRects().length) {
+      closeWorkbenchMenu();
+      return;
+    }
+    const scale = bounds.width / parent.offsetWidth;
+    panel.style.maxWidth = `${(document.documentElement.clientWidth - 16) / scale}px`;
+    const width = panel.offsetWidth * scale;
+    const start = document.documentElement.dir === 'rtl' ? anchor.right - width : anchor.left;
+    const safeLeft = Math.max(8, Math.min(start, document.documentElement.clientWidth - width - 8));
+    panel.style.left = `${(safeLeft - bounds.left) / scale}px`;
+    panel.style.maxHeight = `${Math.max(50, (document.documentElement.clientHeight - bounds.bottom - 8) / scale)}px`;
+  }
+
+  function openWorkbenchMenu(trigger, menu = trigger.dataset.workbenchMenu, focusLast = false) {
+    const panel = $('#workbench-header-menu');
+    if (!panel) return;
+    closeWorkbenchMenu();
+    hideCommandResults();
+    workbenchMenuTrigger = trigger;
+    trigger.setAttribute('aria-expanded','true');
+    if (trigger.dataset.workbenchMenu !== 'compact') {
+      $$('[role="menubar"] [data-workbench-menu]').forEach(item=>{ item.tabIndex = item===trigger ? 0 : -1; });
+    }
+    panel.dataset.workbenchMenuOpen = menu;
+    panel.setAttribute('aria-label',menu === 'compact' ? adminCopy('Workbench menus','منوهای محیط کار') : adminCopy(...workbenchMenuNames[menu]));
+    const categories = Object.entries(workbenchMenuNames).map(([name,label])=>
+      `<button type="button" role="menuitem" tabindex="-1" data-workbench-menu-category="${name}">${esc(adminCopy(...label))}${ico('chevron',13)}</button>`).join('');
+    const back = trigger.dataset.workbenchMenu === 'compact' && menu !== 'compact'
+      ? `<button type="button" role="menuitem" tabindex="-1" data-workbench-menu-category="compact">${ico('back',15)}<span>${esc(adminCopy('All menus','همهٔ منوها'))}</span></button>` : '';
+    const commands = workbenchMenuCommands(menu).map(([label,command,icon])=>
+      `<button type="button" role="menuitem" tabindex="-1" data-action="execute-command" data-command="${esc(command)}">${ico(icon,15)}<span>${esc(label)}</span></button>`).join('');
+    panel.innerHTML = menu === 'compact' ? categories : `${back}${commands || `<div role="menuitem" tabindex="-1" aria-disabled="true">${esc(adminCopy('No commands available','فرمانی در دسترس نیست'))}</div>`}`;
+    panel.tabIndex = -1;
+    panel.hidden = false;
+    positionWorkbenchMenu(panel, trigger);
+    const items = $$('[role="menuitem"]',panel);
+    (items[focusLast ? items.length - 1 : 0] || panel).focus({ preventScroll: true });
+  }
+
+  document.addEventListener('click', event => {
+    const trigger = event.target.closest('[data-workbench-menu]');
+    if (trigger) {
+      if (workbenchMenuTrigger === trigger) closeWorkbenchMenu(true);
+      else openWorkbenchMenu(trigger);
+      return;
+    }
+    const category = event.target.closest('[data-workbench-menu-category]');
+    if (category && workbenchMenuTrigger) openWorkbenchMenu(workbenchMenuTrigger,category.dataset.workbenchMenuCategory);
+  });
+
+  document.addEventListener('focusin', event => {
+    if (workbenchMenuTrigger && !event.target.closest('.menubar')) closeWorkbenchMenu();
+    if (workbenchSidebarOpen && !event.target.closest('.side-panel,[data-workbench-sidebar-toggle]')) setWorkbenchSidebarOpen(false);
+  });
+
+  document.addEventListener('keydown', event => {
+    const panel = event.target.closest('#workbench-header-menu');
+    const trigger = event.target.closest('[data-workbench-menu]');
+    if (!panel && !trigger) return;
+    const { key } = event;
+    if (key === 'Tab' && workbenchMenuTrigger) { closeWorkbenchMenu(true); return; }
+    if (key === 'Escape' && workbenchMenuTrigger) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeWorkbenchMenu(true);
+      return;
+    }
+
+    if (panel && ['ArrowDown','ArrowUp','Home','End'].includes(key)) {
+      const items = $$('[role="menuitem"]',panel);
+      if (!items.length) return;
+      const current = items.indexOf(document.activeElement);
+      const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+        : (current + (key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      event.preventDefault();
+      items[next].focus();
+      return;
+    }
+
+    if (trigger && ['ArrowDown','ArrowUp'].includes(key)) {
+      event.preventDefault();
+      openWorkbenchMenu(trigger,trigger.dataset.workbenchMenu,key === 'ArrowUp');
+      return;
+    }
+
+    const currentTrigger = trigger || workbenchMenuTrigger;
+    if (!currentTrigger?.matches('[role="menuitem"]') || !['ArrowLeft','ArrowRight','Home','End'].includes(key)) return;
+    const triggers = $$('[data-workbench-menu]',currentTrigger.parentElement);
+    const step = (key === 'ArrowRight' ? 1 : -1) * (document.documentElement.dir === 'rtl' ? -1 : 1);
+    const index = key === 'Home' ? 0 : key === 'End' ? triggers.length - 1
+      : (triggers.indexOf(currentTrigger) + step + triggers.length) % triggers.length;
+    const target = triggers[index];
+    event.preventDefault();
+    if (workbenchMenuTrigger) openWorkbenchMenu(target);
+    else {
+      currentTrigger.tabIndex = -1;
+      target.tabIndex = 0;
+      target.focus();
+    }
+  }, true);
+
+  function setWorkbenchSidebarOpen(open, restoreFocus = false) {
+    const toggle = $('[data-workbench-sidebar-toggle]');
+    if (!toggle) return;
+    workbenchSidebarOpen = open;
+    toggle.closest('.workbench').dataset.sidebarOpen = String(open);
+    toggle.setAttribute('aria-expanded',String(open));
+    if (restoreFocus) toggle.focus({ preventScroll: true });
+    if (open) $('#project-select')?.focus({ preventScroll: true });
+  }
+
+  function workbenchPaneMetrics(sidebar) {
+    const body = sidebar.parentElement;
+    const main = $('.editor-group',body);
+    const scale = body.getBoundingClientRect().width / (body.offsetWidth || 1);
+    const max = Math.min(440, Math.floor(body.offsetWidth * 0.44));
+    return { min: 150, max, scale: scale || 1, direction: sidebar.getBoundingClientRect().right <= main.getBoundingClientRect().left + 1 ? 1 : -1 };
+  }
+
+  function updateWorkbenchPaneValue(sidebar) {
+    const handle = $('[data-workbench-pane-resizer]',sidebar);
+    if (!handle.getClientRects().length) return;
+    const { min, max } = workbenchPaneMetrics(sidebar);
+    handle.setAttribute('aria-valuemin',min);
+    handle.setAttribute('aria-valuemax',max);
+    handle.setAttribute('aria-valuenow',sidebar.offsetWidth);
+  }
+
+  function resizeWorkbenchPane(sidebar, width, store = false) {
+    const { min, max } = workbenchPaneMetrics(sidebar);
+    const next = Math.min(max, Math.max(min, Math.round(width)));
+    const workbench = sidebar.closest('.workbench');
+    if (width !== null) workbench.style.setProperty('--workspace-sidebar-width',`${next}px`);
+    else workbench.style.removeProperty('--workspace-sidebar-width');
+    if (store) {
+      workbenchSidebarWidth = width !== null ? next : 0;
+      localStorage.setItem('jali-workbench-sidebar-width',String(workbenchSidebarWidth));
+    }
+    updateWorkbenchPaneValue(sidebar);
+  }
+
+  document.addEventListener('pointerdown', event => {
+    if (workbenchMenuTrigger && !event.target.closest('.menubar')) closeWorkbenchMenu();
+    const handle = event.target.closest('[data-workbench-pane-resizer]');
+    if (!handle || !event.isPrimary || event.button !== 0) return;
+    const sidebar = handle.closest('.side-panel');
+    const { direction, scale } = workbenchPaneMetrics(sidebar);
+    workbenchPaneDrag = { handle, sidebar, pointerId: event.pointerId, startX: event.clientX, startWidth: sidebar.offsetWidth, direction, scale };
+    handle.setPointerCapture(event.pointerId);
+    handle.focus({ preventScroll: true });
+    sidebar.closest('.workbench').classList.add('workspace-resizing');
+    event.preventDefault();
+  });
+
+  document.addEventListener('pointermove', event => {
+    const drag = workbenchPaneDrag;
+    if (drag?.pointerId !== event.pointerId || !drag.sidebar.isConnected) return;
+    const signedDelta = (event.clientX - drag.startX) * drag.direction / drag.scale;
+    resizeWorkbenchPane(drag.sidebar,drag.startWidth + signedDelta);
+  });
+
+  function endWorkbenchPaneDrag(event) {
+    const drag = workbenchPaneDrag;
+    if (drag?.pointerId !== event.pointerId) return;
+    workbenchPaneDrag = null;
+    if (!drag.sidebar.isConnected) return;
+    drag.sidebar.closest('.workbench').classList.remove('workspace-resizing');
+    if (drag.sidebar.offsetWidth && drag.sidebar.offsetWidth !== drag.startWidth) resizeWorkbenchPane(drag.sidebar,drag.sidebar.offsetWidth,true);
+  }
+
+  document.addEventListener('pointerup',endWorkbenchPaneDrag);
+  document.addEventListener('pointercancel',endWorkbenchPaneDrag);
+  document.addEventListener('lostpointercapture',endWorkbenchPaneDrag);
+  document.addEventListener('dblclick', event => {
+    const handle = event.target.closest('[data-workbench-pane-resizer]');
+    if (handle) resizeWorkbenchPane(handle.closest('.side-panel'),null,true);
+  });
+
+  document.addEventListener('keydown', event => {
+    const handle = event.target.closest('[data-workbench-pane-resizer]');
+    if (handle && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
+      const sidebar = handle.closest('.side-panel');
+      const { min, max, direction } = workbenchPaneMetrics(sidebar);
+      const delta = direction * (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10);
+      const width = event.key === 'Home' ? min : event.key === 'End' ? max : sidebar.offsetWidth + delta;
+      event.preventDefault();
+      resizeWorkbenchPane(sidebar,width,true);
+    }
+    if (event.key === 'Escape' && workbenchSidebarOpen && !$(':is(#modal-root .modal-backdrop,#workbench-header-menu:not([hidden]))')) {
+      event.preventDefault();
+      setWorkbenchSidebarOpen(false,true);
+    }
+  });
+
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-workbench-sidebar-toggle]')) setWorkbenchSidebarOpen(!workbenchSidebarOpen,workbenchSidebarOpen);
+    if (workbenchSidebarOpen && event.target.closest('.workbench-sidebar-backdrop')) setWorkbenchSidebarOpen(false,true);
+  });
+
+  window.addEventListener('resize',()=>{
+    const sidebar = $('#workbench-sidebar');
+    if (sidebar) updateWorkbenchPaneValue(sidebar);
+    if (workbenchSidebarOpen && !matchMedia('(max-width: 680px)').matches) setWorkbenchSidebarOpen(false);
+    if (workbenchMenuTrigger) positionWorkbenchMenu($('#workbench-header-menu'),workbenchMenuTrigger);
+  });
 
   async function executeWorkbenchCommand(command) {
     const value = String(command || '');
+    closeWorkbenchMenu(true);
+    if (!canExecuteWorkbenchCommand(value)) {
+      toast(adminCopy('This command is unavailable in the current workspace.','این فرمان در فضای کاری کنونی در دسترس نیست.'),'warning');
+      return;
+    }
     if (value.startsWith('view:')) { closeModal(true); await setView(value.slice(5)); return; }
     switch(value) {
       case 'open-stage': closeModal(true); openStageInNewTab(); return;
@@ -2620,8 +3685,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       case 'toggle-navbar': closeModal(true); updateAppearancePreference('navbarSide',state.navbarSide==='left'?'right':'left'); render(); return;
       case 'refresh-workspace': closeModal(true); await refreshWorkspace(); render(); toast('Workspace refreshed.','success'); return;
       case 'format-sql': closeModal(true); if ($('#code-input')) { const input=$('#code-input'); input.value=formatSqlText(input.value); input.dispatchEvent(new Event('input',{bubbles:true})); } else toast('Open the SQL editor before formatting a query.','info'); return;
-      case 'undo': closeModal(true); if (state.view==='database' && state.dbObjectTab==='query') restoreQueryHistory('undo'); else document.execCommand('undo'); return;
-      case 'redo': closeModal(true); if (state.view==='database' && state.dbObjectTab==='query') restoreQueryHistory('redo'); else document.execCommand('redo'); return;
+      case 'undo': case 'redo':
+        closeModal(true);
+        if (state.view==='database' && state.dbObjectTab==='query') restoreQueryHistory(value);
+        else { $('#code-input')?.focus(); document.execCommand(value); }
+        return;
       case 'docs-ecosystem': closeModal(true); state.docsMode='ecosystem'; await setView('docs'); return;
       case 'docs-project': closeModal(true); state.docsMode='project'; await setView('docs'); return;
       case 'shortcuts': openModal('Workbench keyboard shortcuts',`<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>P</kbd><span>Open command center</span></div><div><kbd>Ctrl</kbd> + <kbd>Space</kbd><span>Open code / SQL suggestions when supported</span></div><div><kbd>Enter</kbd><span>Run a workspace search or select a command</span></div><div><kbd>Esc</kbd><span>Close the current dialog or command list</span></div></div>`,btn('Close','close-modal','secondary')); return;
@@ -2676,6 +3744,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       return;
     }
 
+    if (workbenchSidebarOpen) setWorkbenchSidebarOpen(false);
     state.view = view;
     state.showDeps = false;
     render();
@@ -2698,8 +3767,12 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         if (failure) state.projectDocsError = failure.reason?.message || 'Documentation source unavailable.';
         render();
       } else if (view === 'settings' || view === 'security') {
-        try { await loadSettings(); } catch (_) { }
-        render();
+        if (view === 'settings' && state.settingsSection === databaseBackupSection) {
+          await requestDatabaseBackup();
+        } else {
+          try { await loadSettings(); } catch (_) { }
+          render();
+        }
       } else if (view === 'search') {
         await loadEcosystemGuide().catch(error => console.warn('Jali handbook unavailable to search:', error));
         if (state.workspaceSearch.trim().length >= 2) await runWorkspaceSearch(state.workspaceSearch);
@@ -2789,8 +3862,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       const line=queryLine||codeLine; const count=Math.max(1,val.split('\n').length);
       gutter.innerHTML=Array.from({length:count},(_,i)=>`<span class="${line===i+1?'error-line-number':''}">${i+1}</span>`).join('');
     };
-    input.addEventListener('input',()=>{
-      renderSyntax(); maybeSuggest(input);
+    input.addEventListener('input',event=>{
+      renderSyntax();
+      if (!event.isComposing && !insertingEditorCompletion) maybeSuggest(input);
       if(state.view==='database' && state.dbObjectTab==='query'){
         const tab=activeQueryTab();
         if(tab.sql!==input.value){if(!tab.restoring){tab.undo=tab.undo||[];tab.redo=tab.redo||[];tab.undo.push(tab.sql||'');if(tab.undo.length>state.dbQueryHistoryLimit)tab.undo.shift();tab.redo=[];}tab.sql=input.value;tab.result=null;tab.error='';tab.diagnosticLine=0;}
@@ -2802,10 +3876,25 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       }
       if(state.view==='database' && state.dbObjectTab==='query') { scheduleSqlValidation(); refreshSqlEditorControls(); }
       if(state.view==='database' && state.dbDetailTab==='definition' && state.dbCodeEditable) refreshSqlEditorControls();
-      if(['ui','services'].includes(state.view) && state.activeFilePath){state.activeFiles[state.activeFilePath]=input.value;state.editorDirty=true;const marker=$('.tab-unsaved');if(marker)marker.textContent='●';}
+      if (!input.readOnly && state.activeFilePath && isArtifactEditing() && draftMatchesEditor(localDraftContext)) {
+        state.activeFiles[state.activeFilePath] = input.value;
+        rememberLocalDraft();
+        const marker = $('.tab-unsaved');
+        if (marker) marker.textContent = '●';
+      }
     });
     input.addEventListener('scroll',()=>{pre.scrollTop=input.scrollTop;pre.scrollLeft=input.scrollLeft;gutter.scrollTop=input.scrollTop;});
+    input.addEventListener('pointerdown', hideSuggestions);
+    input.addEventListener('compositionstart', hideSuggestions);
+    input.addEventListener('compositionend', () => maybeSuggest(input));
+    input.addEventListener('blur', event => {
+      if (!$('#suggestion-list')?.contains(event.relatedTarget)) hideSuggestions();
+    });
+    $('#editor-suggestion-options')?.addEventListener('pointerdown', event => {
+      if (event.target.closest('button')) event.preventDefault();
+    });
     input.addEventListener('keydown',e=>{
+      if (e.defaultPrevented || e.isComposing || input.readOnly || input.disabled) return;
       if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){
         if(state.view==='database'&&state.dbObjectTab==='query'){e.preventDefault();restoreQueryHistory(e.shiftKey?'redo':'undo');return;}
         if(state.view==='database'&&state.dbDetailTab==='definition'&&state.dbCodeEditable){e.preventDefault();restoreDbCodeHistory(e.shiftKey?'redo':'undo');return;}
@@ -2817,36 +3906,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         if(state.view==='database'&&state.dbDetailTab==='definition'&&state.dbCodeEditable){e.preventDefault();restoreDbCodeHistory('redo');return;}
       }
       if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&state.view==='database'&&state.dbObjectTab==='query'){e.preventDefault();runDatabaseQuery();return;}
-      if(e.key==='Tab'){
-        const box=$('#suggestion-list');
-        if(box&&!box.classList.contains('hidden')){
-          e.preventDefault();
-          const selected=$('.suggestion-list button.selected')||$('.suggestion-list button');
-          if(selected)insertSuggestion(selected.dataset.value);
-        } else {
-          e.preventDefault(); const a=input.selectionStart,b=input.selectionEnd;
-          input.setRangeText('    ',a,b,'end'); input.dispatchEvent(new Event('input',{bubbles:true}));
-        }
-      }
-      if(e.ctrlKey&&e.code==='Space'){e.preventDefault(); showSuggestions(input,true);}
-      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-        const box=$('#suggestion-list');
-        if(box&&!box.classList.contains('hidden')){
-          e.preventDefault(); const items=$$('.suggestion-list button');
-          let idx=items.findIndex(x=>x.classList.contains('selected'));
-          idx=(idx+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;
-          items.forEach((x,i)=>{x.classList.toggle('selected',i===idx);x.classList.toggle('user-selected',i===idx);});
-        }
-      }
-      if(e.key==='Enter'){
-        const box=$('#suggestion-list');
-        if(box&&!box.classList.contains('hidden')){
-          const selected=$('.suggestion-list button.selected.user-selected');
-          if(selected){e.preventDefault();insertSuggestion(selected.dataset.value);}
-          // Otherwise preserve normal Enter/newline. Tab accepts the first suggestion.
-        }
-      }
-      if(e.key==='Escape') hideSuggestions();
+      handleEditorCompletionKey(e, input);
     });
     renderSyntax(); refreshSqlEditorControls();
   }
@@ -2895,74 +3955,343 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const next=$('#code-input');if(next){next.focus();next.setSelectionRange(next.value.length,next.value.length);next.dispatchEvent(new Event('input',{bubbles:true}));}
     tab.restoring=false;
   }
-  let suggestionRequestSequence = 0;
-  function sqlTokenBeforeCursor(input) {
-    const before=input.value.slice(0,input.selectionStart);
-    const match=before.match(/[A-Za-z_][A-Za-z0-9_$#@]*$/);
-    return {before,token:match?.[0]||''};
+  let editorCompletion = null;
+  let insertingEditorCompletion = false;
+
+  function canCompleteIn(input) {
+    return Boolean(input?.dataset.editorLanguage && !input.readOnly && !input.disabled);
   }
-  function maybeSuggest(input) {
-    if(!activeSqlEditorMode()) {
-      const before=input.value.slice(0,input.selectionStart);
-      if(/[.\w]$/.test(before)&&/\b(jali|context|database|query|select|from|JaliUtils\.)$/i.test(before))showSuggestions(input,false);else hideSuggestions();
-      return;
+
+  const sourceCompletionCatalog = {
+    javascript: [
+      'const', 'let', 'function', 'async function', 'await', 'export', 'import', 'return',
+      'fetch()', 'setTimeout()', 'Promise.all()', 'JSON.parse()', 'JSON.stringify()',
+      'console.log()', 'console.error()', 'document.querySelector()', 'document.querySelectorAll()',
+      'document.createElement()', 'document.addEventListener()',
+      'JaliUtils.webServices', 'JaliUtils.webServiceDefinitions', 'JaliUtils.projectCode',
+      'JaliUtils.callService()', 'JaliUtils.getInfoFromApi()', 'JaliUtils.getFileUrl()',
+      'JaliUtils.imageUrl()', 'JaliUtils.uploadFile()', 'JaliUtils.downloadFile()',
+      'JaliUtils.retrieveFileByAddress()', 'JaliUtils.dataStore.createTable()',
+      'JaliUtils.dataStore.insert()', 'JaliUtils.dataStore.select()', 'JaliUtils.dataStore.update()',
+      'JaliUtils.dataStore.delete()', 'JaliUtils.dataStore.first()', 'JaliUtils.dataStore.count()'
+    ],
+    java: [
+      'package', 'import', 'public', 'private', 'protected', 'class', 'extends', 'return',
+      'String', 'Object', 'List', 'Map', 'List.of()', 'Map.of()', 'JaliContext', 'JaliModule',
+      'JaliUtils.runQuery()', 'JaliUtils.runUpdate()', 'JaliUtils.input()', 'JaliUtils.now()',
+      'JaliUtils.requestMethod()', 'JaliUtils.requestPath()', 'JaliUtils.parseBody()',
+      'JaliUtils.parseUrl()', 'JaliUtils.readTextFile()', 'JaliUtils.saveFile()',
+      'context.projectCode()', 'context.environment()', 'context.inputs()',
+      'context.input()', 'context.inputString()', 'context.inputInt()', 'context.inputLong()',
+      'context.inputBoolean()', 'context.body()', 'context.urlParameters()'
+    ],
+    html: [
+      'a', 'article', 'aside', 'button', 'div', 'fieldset', 'footer', 'form', 'h1', 'h2',
+      'header', 'img', 'input', 'label', 'li', 'link', 'main', 'nav', 'ol', 'option',
+      'p', 'script', 'section', 'select', 'span', 'style', 'table', 'tbody', 'td',
+      'textarea', 'th', 'thead', 'tr', 'ul'
+    ],
+    css: [
+      'accent-color', 'align-items', 'background', 'background-color', 'border', 'border-radius',
+      'box-shadow', 'color', 'display', 'flex', 'flex-direction', 'flex-wrap', 'font-size',
+      'font-weight', 'gap', 'grid-template-columns', 'height', 'justify-content', 'line-height',
+      'margin', 'margin-inline', 'max-width', 'min-width', 'overflow', 'padding',
+      'padding-inline', 'position', 'text-align', 'transform', 'width',
+      'calc()', 'clamp()', 'minmax()', 'repeat()', 'var()'
+    ],
+    json: ['false', 'null', 'true']
+  };
+
+  function sourceCompletionLanguage(language, before) {
+    if (language !== 'html') return language;
+    let active = 'html';
+    for (const tag of before.matchAll(/<(\/?)(script|style)\b[^>]*>/gi)) {
+      active = tag[1] ? 'html' : (tag[2].toLowerCase() === 'script' ? 'javascript' : 'css');
     }
-    const {before,token}=sqlTokenBeforeCursor(input);
-    const afterClause=/\b(?:FROM|JOIN|INTO|UPDATE|TABLE|EXEC|PROCEDURE|FUNCTION|VIEW|WHERE|ON|BY)\s+$/i.test(before);
-    const afterQualifier=/[A-Za-z_][A-Za-z0-9_$#@]*\.\s*$/.test(before);
-    if(token.length>=1)showSuggestions(input,false);
-    else if(afterClause||afterQualifier)showSuggestions(input,true);
-    else hideSuggestions();
+    return active;
+  }
+
+  function completionContext(input, explicit) {
+    if (!canCompleteIn(input) || input.selectionStart !== input.selectionEnd) return null;
+    const value = input.value;
+    const cursor = input.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
+    const language = sourceCompletionLanguage(input.dataset.editorLanguage, before);
+
+    if (language === 'sql') {
+      const match = before.match(/(\[[^\]\r\n]*|[A-Za-z_#$@][\w$#@]*)$/);
+      const start = cursor - (match?.[0].length || 0);
+      const prefix = before.slice(0, start);
+      const qualified = prefix.match(/(\[[^\]\r\n]+\]|[A-Za-z_#$@][\w$#@]*)\s*\.\s*$/);
+      const qualifier = qualified?.[1].replace(/^\[|\]$/g, '') || '';
+      const chainStart = qualified?.index ?? start;
+      const afterObjectKeyword = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE|EXEC|PROCEDURE|FUNCTION|VIEW)\s*$/i.test(before.slice(0, chainStart));
+      const afterClause = afterObjectKeyword || /\b(?:WHERE|ON|BY)\s+$/i.test(before);
+      const token = match?.[0].replace(/^\[/, '') || '';
+      const wordSuffix = after.match(/^[\w$#@]*/)[0];
+      const suffix = match?.[0].startsWith('[') ? (after.match(/^[^\]\r\n]*\]/)?.[0] ?? wordSuffix) : wordSuffix;
+      if (!token && !explicit && !qualifier && !afterClause) return null;
+      return { input, value, cursor, start, end:cursor + suffix.length, token, language, qualifier, chainStart, afterObjectKeyword };
+    }
+
+    const pattern = language === 'html' ? /<\/?([A-Za-z][\w-]*|)$/
+      : language === 'css' ? /([\w-]+)$/
+      : /((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*\.?)$/;
+    const match = before.match(pattern);
+    const token = match?.[1] || '';
+    if (!explicit && !match) return null;
+    if (!explicit && language !== 'html' && token.length < 2) return null;
+    if (language === 'html' && !match) return null;
+    const suffix = after.match(language === 'html' || language === 'css' ? /^[\w-]*/ : /^[\w$]*/)[0];
+    const cssProperty = language === 'css' && /(?:^|[;{])\s*[\w-]*$/.test(before.slice(before.lastIndexOf('\n') + 1));
+    return { input, value, cursor, start:cursor - token.length, end:cursor + suffix.length, token, language, cssProperty };
+  }
+
+  function sourceSymbolSuggestions(source, language) {
+    const symbols = new Map();
+    const add = (name, kind) => {
+      if (!symbols.has(name) || kind === 'function') {
+        symbols.set(name, { label:name, kind, insertText:kind === 'function' ? name + '()' : name });
+      }
+    };
+    // Collect declarations from the current source file.
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1/g,
+      part => part.replace(/[^\r\n]/g, ' '));
+    if (language === 'javascript') {
+      for (const match of code.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)) add(match[1], 'function');
+      for (const match of code.matchAll(/\b(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)(\s*=\s*(?:async\s+)?(?:(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|function\b))?/g)) {
+        add(match[1], match[2] ? 'function' : 'symbol');
+      }
+    } else if (language === 'java') {
+      for (const match of code.matchAll(/\b(?:public|private|protected|static|final|synchronized)\s+(?:[\w.$<>?,\[\]]+\s+)+([A-Za-z_$][\w$]*)\s*\(/g)) {
+        add(match[1], 'function');
+      }
+      for (const match of code.matchAll(/\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)/g)) add(match[1], 'symbol');
+    }
+    return Array.from(symbols.values());
+  }
+
+  function sourceSuggestions(context) {
+    const { language, value, cssProperty } = context;
+    const symbols = language === 'javascript' || language === 'java' ? sourceSymbolSuggestions(value, language) : [];
+    const detail = ({javascript:'JavaScript · Jali', java:'Java · Jali', html:'HTML', css:'CSS', json:'JSON'})[language];
+    const builtIns = (sourceCompletionCatalog[language] || []).map(label => {
+      const isCall = label.endsWith('()');
+      const insertText = cssProperty && !isCall ? label + ': ' : label;
+      return {
+        label:language === 'html' ? '<' + label + '>' : label,
+        detail,
+        kind:isCall ? 'function' : 'completion',
+        insertText
+      };
+    });
+    return [...symbols, ...builtIns];
   }
 
   function sqlSuggestionCatalog() {
     const keywords=['SELECT','FROM','WHERE','JOIN','INNER JOIN','LEFT JOIN','RIGHT JOIN','FULL OUTER JOIN','ON','GROUP BY','ORDER BY','HAVING','DISTINCT','TOP','OFFSET','FETCH NEXT','AS','AND','OR','NOT','NULL','IS NULL','IS NOT NULL','IN','LIKE','BETWEEN','CASE','WHEN','THEN','ELSE','END','WITH','COUNT','COUNT_BIG','SUM','AVG','MIN','MAX','GETDATE','SYSDATETIMEOFFSET','SYSUTCDATETIME','COALESCE','ISNULL','CONVERT','CAST','ROW_NUMBER','OVER','PARTITION BY','CREATE OR ALTER PROCEDURE','CREATE OR ALTER VIEW','CREATE OR ALTER FUNCTION','BEGIN','END'];
-    const objects=(state.dbSchemas||[]).flatMap(schema=>(schema.items||[]).map(item=>({label:`${schema.name}.${item[1]}`,detail:item[2]||item[0],kind:'object',insertText:`[${schema.name}].[${item[1]}]`})));
-    const columns=(state.dbSelectedColumns||[]).map(col=>String(readField(col,'ColumnName')||'')).filter(Boolean).map(name=>({label:name,detail:'Selected table column',kind:'column',insertText:`[${name}]`}));
-    return [...keywords.map(label=>({label,detail:'SQL keyword / function',kind:'keyword',insertText:label})),...objects,...columns];
+    const quote = value => '[' + String(value).replaceAll(']', ']]') + ']';
+    const objects = (state.dbSchemas || []).flatMap(schema => (schema.items || []).map(item => ({
+      label:schema.name + '.' + item[1], detail:item[2] || item[0], kind:'object',
+      insertText:quote(schema.name) + '.' + quote(item[1])
+    })));
+    const columns = (state.dbSelectedColumns || []).map(col => String(readField(col,'ColumnName') || '')).filter(Boolean).map(name => ({
+      label:name, detail:'Selected table column', kind:'column', insertText:quote(name)
+    }));
+    return [...keywords.map(label => ({label,detail:'SQL keyword / function',kind:'keyword',insertText:label})), ...objects, ...columns];
   }
 
-  async function showSuggestions(input,force) {
-    const box=$('#suggestion-list'); if(!box)return;
-    const mode=activeSqlEditorMode();
-    const {before,token}=sqlTokenBeforeCursor(input);
-    const local=mode?sqlSuggestionCatalog():['JaliUtils.webServices','JaliUtils.callService()','JaliUtils.dataStore.createTable()','JaliUtils.dataStore.insert()','JaliUtils.dataStore.select()','JaliUtils.dataStore.update()','JaliUtils.dataStore.delete()','JaliUtils.uploadFile()','JaliUtils.downloadFile()','JaliUtils.getFileUrl()','JaliUtils.retrieveFileByAddress()','JaliUtils.getInfoFromApi()','fetch()','async function','const result ='].map(label=>({label,detail:'JaliUtils / JavaScript helper',kind:'completion',insertText:label}));
-    const prefix=token.toLowerCase();
-    const filterItems=items=>items.filter(item=>force||!token||item.label.toLowerCase().includes(prefix)||item.label.toLowerCase().startsWith(prefix)).slice(0,20);
-    renderSuggestionItems(box,filterItems(local),mode);
-    if(mode && state.project && (token.length>=1 || force)) {
-      if(suggestionTimer)clearTimeout(suggestionTimer);
-      const sequence=++suggestionRequestSequence;
-      const inputText=input.value; const project=state.project; const env=state.dbEnv;
-      suggestionTimer=setTimeout(async()=>{
+  function pickEditorSuggestions(items, context) {
+    const { language, token, qualifier, afterObjectKeyword } = context;
+    const term = token.toLowerCase();
+    const seen = new Set();
+    const ranked = [];
+    for (const item of items) {
+      if (typeof item.insertText !== 'string' || typeof item.label !== 'string') continue;
+      if (language === 'sql' && qualifier) {
+        if (afterObjectKeyword && (item.kind !== 'object' || !item.label.toLowerCase().startsWith(qualifier.toLowerCase() + '.'))) continue;
+        if (!afterObjectKeyword && item.kind !== 'column') continue;
+      }
+      const label = item.label.replace(/^</, '').toLowerCase();
+      const names = language === 'sql' && item.kind === 'object' ? [label, label.slice(label.indexOf('.') + 1)] : [label];
+      const matchesPrefix = names.some(name => name.startsWith(term));
+      if (!matchesPrefix && !(language === 'sql' && names.some(name => name.includes(term)))) continue;
+      if (item.insertText === context.value.slice(context.start, context.end)) continue;
+      const key = language === 'sql' ? item.insertText.toLowerCase() : item.insertText;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const kindPriority = language === 'sql' && (afterObjectKeyword ? item.kind === 'object' : item.kind === 'keyword');
+      ranked.push({ item, score:(matchesPrefix ? 2 : 0) + (kindPriority ? 1 : 0) });
+    }
+    return ranked.sort((a, b) => b.score - a.score).slice(0, 20).map(entry => entry.item);
+  }
+
+  function maybeSuggest(input) {
+    showSuggestions(input, false);
+  }
+
+  function showSuggestions(input, explicit) {
+    hideSuggestions();
+    const context = completionContext(input, explicit);
+    if (!context) return false;
+
+    const mode = context.language === 'sql' ? activeSqlEditorMode() : null;
+    if (context.language === 'sql' && !mode) return false;
+    const session = { context, explicit, items:[], selected:0, userSelected:false, timer:null };
+    editorCompletion = session;
+    const local = mode ? sqlSuggestionCatalog() : sourceSuggestions(context);
+    renderSuggestionItems(session, local);
+    if (mode && state.project) {
+      const project = state.project;
+      const env = state.dbEnv;
+      session.timer = setTimeout(async () => {
         try {
-          const qualifierBeforeCursor=before.match(/\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$#@]*))\s*\.\s*$/i);
-          const tableReferences=[...before.matchAll(/\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$#@]*))(?:\s*\.\s*(?:\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$#@]*)))?/gi)];
-          const tableMatch=tableReferences.length?tableReferences[tableReferences.length-1]:null;
-          const first=tableMatch?(tableMatch[1]||tableMatch[2]||''):'';
-          const second=tableMatch?(tableMatch[3]||tableMatch[4]||''):'';
-          const schema=qualifierBeforeCursor?(qualifierBeforeCursor[1]||qualifierBeforeCursor[2]):(second?first:(first?(state.dbSelectedObject?.schema||'dbo'):(state.dbSelectedObject?.schema||'')));
-          const table=qualifierBeforeCursor?'':(second||first||(state.dbSelectedObject?.kind==='table'?state.dbSelectedObject.name:''));
-          const searchTerm=token.split('.').pop().replace(/[\[\]]/g,'');
-          const query=new URLSearchParams({term:searchTerm,schema,table});
-          const result=await jaliApi(`/api/projects/${encodeURIComponent(project)}/database/${env}/suggestions?${query}`);
-          if(sequence!==suggestionRequestSequence || $('#code-input')!==input || document.activeElement!==input || input.value!==inputText || state.project!==project || state.dbEnv!==env)return;
-          const dynamic=(result.items||[]).map(item=>({label:item.label,detail:item.detail,kind:item.kind,insertText:item.insertText}));
-          const merged=[...dynamic,...local].filter((item,index,array)=>array.findIndex(x=>String(x.insertText).toLowerCase()===String(item.insertText).toLowerCase())===index);
-          renderSuggestionItems(box,filterItems(merged),mode);
-        } catch(error) { /* Local completion remains available if metadata lookup is unavailable. */ }
-      },150);
+          const before = context.value.slice(0, context.cursor);
+          const references = Array.from(before.matchAll(/\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:\[([^\]]+)\]|([A-Za-z_][\w$#@]*))(?:\s*\.\s*(?:\[([^\]]+)\]|([A-Za-z_][\w$#@]*)))?/gi));
+          const last = references.at(-1);
+          const first = last?.[1] || last?.[2] || '';
+          const second = last?.[3] || last?.[4] || '';
+          const selected = state.dbSelectedObject;
+          const referenceSchema = second ? first : (selected?.schema || (first ? 'dbo' : ''));
+          const referenceTable = second || first || (selected?.kind === 'table' ? selected.name : '');
+          const schema = context.afterObjectKeyword ? context.qualifier : referenceSchema;
+          const table = context.afterObjectKeyword ? '' : referenceTable;
+          const query = new URLSearchParams({ term:context.token, schema, table });
+          const result = await jaliApi('/api/projects/' + encodeURIComponent(project) + '/database/' + env + '/suggestions?' + query);
+          if (!editorCompletionCurrent(session) || document.activeElement !== input || state.project !== project || state.dbEnv !== env) return;
+          renderSuggestionItems(session, [...(result.items || []), ...local]);
+        } catch { /* Local completion remains available when metadata cannot be loaded. */ }
+      }, 150);
+    }
+    return true;
+  }
+
+  function editorCompletionCurrent(session) {
+    if (!session || session !== editorCompletion) return false;
+    const { input, cursor, value } = session.context;
+    return $('#code-input') === input && canCompleteIn(input)
+      && input.value === value && input.selectionStart === cursor && input.selectionEnd === cursor;
+  }
+
+  function renderSuggestionItems(session, items) {
+    const options = $('#editor-suggestion-options');
+    if (!options) return;
+    const selected = session.userSelected ? session.items[session.selected]?.insertText : null;
+    session.items = pickEditorSuggestions(items, session.context);
+    const selectedIndex = session.items.findIndex(item => item.insertText === selected);
+    session.userSelected = selectedIndex !== -1;
+    session.selected = Math.max(0, selectedIndex);
+    const status = $('#editor-suggestion-status');
+    const box = $('#suggestion-list');
+    box.classList.toggle('hidden', !session.items.length);
+    if (!session.items.length) {
+      status.textContent = session.explicit ? adminCopy('No suggestions available.', 'پیشنهادی وجود ندارد.') : '';
+      session.context.input.removeAttribute('aria-activedescendant');
+      options.replaceChildren();
+      return;
+    }
+    const label = ({sql:'SQL Server', javascript:'JavaScript', java:'Java', html:'HTML', css:'CSS', json:'JSON'})[session.context.language];
+    $('#editor-suggestion-title').textContent = adminCopy(label + ' suggestions', 'پیشنهادهای ' + label);
+    status.textContent = adminCopy(session.items.length + ' suggestions. Tab inserts the selected suggestion.', session.items.length + ' پیشنهاد. با کلید تب پیشنهاد انتخاب‌شده درج می‌شود.');
+    options.innerHTML = session.items.map((item, index) => {
+      const kind = ({object:'▦', column:'C', keyword:'SQL', function:'ƒ', symbol:'S'})[item.kind] || '•';
+      return `<button id="editor-option-${index}" type="button" role="option" tabindex="-1" data-action="insert-suggestion" data-value="${esc(item.insertText)}"><span class="suggestion-kind" aria-hidden="true">${kind}</span><b>${esc(item.label)}</b><small>${esc(item.detail || '')}</small></button>`;
+    }).join('');
+    selectEditorSuggestion(session, session.selected);
+  }
+
+  function selectEditorSuggestion(session, index) {
+    session.selected = index;
+    const options = $$('#editor-suggestion-options [role="option"]');
+    options.forEach((option, position) => {
+      option.classList.toggle('selected', position === index);
+      option.setAttribute('aria-selected', String(position === index));
+    });
+    const option = options[index];
+    if (option) {
+      session.context.input.setAttribute('aria-activedescendant', option.id);
+      if (session.userSelected) option.scrollIntoView({ block:'nearest' });
     }
   }
 
-  function renderSuggestionItems(box,items,mode) {
-    if(!items.length){hideSuggestions();return;}
-    box.innerHTML=`<div class="suggestion-head">${mode?'SQL SERVER INTELLISENSE':'JALI / JAVASCRIPT SUGGESTIONS'} <kbd>↑↓</kbd><kbd>TAB</kbd><small>Enter accepts after selection</small></div>${items.map((item,i)=>`<button data-action="insert-suggestion" data-value="${esc(item.insertText)}" class="${i===0?'selected':''}"><span class="suggestion-kind">${item.kind==='object'?'▦':item.kind==='column'?'C':item.kind==='keyword'?'SQL':'ƒ'}</span><b>${esc(item.label)}</b><small>${esc(item.detail||item.kind||'Completion')}</small></button>`).join('')}`;
-    box.classList.remove('hidden');
+  function hideSuggestions() {
+    if (editorCompletion) {
+      clearTimeout(editorCompletion.timer);
+      editorCompletion.context.input.removeAttribute('aria-activedescendant');
+      editorCompletion = null;
+    }
+    $('#suggestion-list')?.classList.add('hidden');
+    const status = $('#editor-suggestion-status');
+    if (status) status.textContent = '';
   }
 
-  function hideSuggestions(){const b=$('#suggestion-list'); if(b)b.classList.add('hidden');}
-  function insertSuggestion(value){const input=$('#code-input');if(!input)return;const pos=input.selectionStart;const before=input.value.slice(0,pos);const m=before.match(/[\w.$#@\[\]]+$/);const start=m?pos-m[0].length:pos;input.setRangeText(value,start,pos,'end');input.focus();input.dispatchEvent(new Event('input',{bubbles:true}));hideSuggestions();}
+  function handleEditorCompletionKey(event, input) {
+    if (!canCompleteIn(input)) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'Space') {
+      event.preventDefault();
+      showSuggestions(input, true);
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (editorCompletion) event.preventDefault();
+      hideSuggestions();
+      return;
+    }
+
+    const session = editorCompletion;
+    if (event.key === 'Tab' && event.shiftKey) { hideSuggestions(); return; }
+    if (!editorCompletionCurrent(session) || !session.items.length || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const offset = event.key === 'ArrowDown' ? 1 : -1;
+      session.userSelected = true;
+      selectEditorSuggestion(session, (session.selected + offset + session.items.length) % session.items.length);
+    } else if (event.key === 'Tab' || (event.key === 'Enter' && session.userSelected)) {
+      event.preventDefault();
+      insertSuggestion(session.items[session.selected].insertText);
+    } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+      hideSuggestions();
+    }
+  }
+
+  function insertSuggestion(value) {
+    const session = editorCompletion;
+    if (!editorCompletionCurrent(session)) { hideSuggestions(); return; }
+    const item = session.items.find(option => option.insertText === value);
+    if (!item) return;
+    const { input, start, end, qualifier, chainStart, value:original } = session.context;
+    const following = original.slice(end);
+    const insertStart = item.kind === 'object' && qualifier ? chainStart : start;
+    let text = item.insertText;
+    let caretOffset = text.length;
+    if (text.endsWith('()')) {
+      if (/^\s*\(/.test(following)) text = text.slice(0, -2);
+      caretOffset = text.endsWith('()') ? text.length - 1 : text.length;
+    } else if (text.endsWith(': ') && /^\s*:/.test(following)) {
+      text = text.slice(0, -2);
+      caretOffset = text.length;
+    }
+
+    hideSuggestions();
+    input.focus({ preventScroll:true });
+    input.setSelectionRange(insertStart, end);
+    insertingEditorCompletion = true;
+    try {
+      // Use the browser edit transaction so Ctrl+Z can undo the insertion in source editors.
+      let inputSent = false;
+      const trackInput = () => { inputSent = true; };
+      input.addEventListener('input', trackInput, { once:true });
+      let edited = false;
+      try { edited = document.execCommand('insertText', false, text); } catch { /* Older browsers use the range fallback. */ }
+      input.removeEventListener('input', trackInput);
+      if (!edited && !inputSent) input.setRangeText(text, insertStart, end, 'end');
+      if (!inputSent) input.dispatchEvent(new Event('input', { bubbles:true }));
+      input.setSelectionRange(insertStart + caretOffset, insertStart + caretOffset);
+    } finally {
+      insertingEditorCompletion = false;
+    }
+  }
 
   document.addEventListener('dblclick', e => {
     const item = e.target.closest('.file-item');
@@ -3036,7 +4365,6 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   window.addEventListener('keydown',e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'){e.preventDefault();$('#command-search')?.focus();}
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f' && state.view==='docs'){e.preventDefault();$('#docs-search')?.focus();}
-    if((e.ctrlKey||e.metaKey)&&e.code==='Space'){const ed=$('#code-input');if(ed){e.preventDefault();showSuggestions(ed,true);}}
   });
   document.addEventListener('keydown',e=>{
     if(e.target?.id==='command-search' && e.key==='Enter'){
@@ -3091,12 +4419,21 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function setSessionUser(user) {
     if (!user || state.userInfo?.username !== user.username) {
       sessionVersion += 1;
+      localDraftContext = null;
+      stopConnectionChecks();
+      connectionSocketPort = undefined;
+      Object.assign(connection, { state: 'checking', transport: null, latency: null, checkedAt: null });
       stopServerLogsPolling();
+      clearTimeout(databaseBackup.timer);
+      databaseBackup = {};
       serverLogsRenderPending = false;
       projects.length = 0;
       artifacts.length = 0;
       Object.assign(state, {
         project: '', projectInfo: null, deployments: [], dependencyGraph: null,
+        activeArtifact: null, activeFiles: {}, activeFilePaths: [], activeFilePath: null,
+        dependencies: [], pendingArtifactPurpose: '', editorDirty: false, sourceLoaded: false,
+        editorEditable: false, serviceEditable: false, libraryEditable: false,
         adminUsers: [], adminRoles: [], permissionCatalog: [], accessLoaded: false,
         accessLoading: false, accessError: '', accessTab: 'users', selectedAccessUser: null,
         developerFilters: { ...defaultDeveloperFilters }, developerProjectMembers: null,
@@ -3108,6 +4445,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.userInfo = user || null;
     state.user = user?.username || 'Jali User';
     state.authenticated = !!user;
+    if (user && !user.mustChangePassword) window.JaliDrafts?.initialize().catch(() => {});
   }
 
   async function refreshInstallerStatus() {
@@ -3464,7 +4802,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       <p class="muted-note">Developer accounts are stored in JaliSystemDB. Assign project memberships after creating the account.</p>
       <label>Username<input id="dev-username" maxlength="80" autocomplete="off" placeholder="devops.user"></label>
       <label>Display name<input id="dev-display-name" maxlength="120" placeholder="DevOps User"></label>
-      <label>Initial password<input id="dev-password" type="password" minlength="6" autocomplete="new-password" placeholder="At least 6 characters"></label>
+      <label>Initial password<input id="dev-password" ${newPasswordAttributes} aria-describedby="dev-password-help"></label>
+      <p class="muted-note" id="dev-password-help">${esc(newPasswordHelp())}</p>
       <label class="permission-toggle"><input id="dev-must-change" type="checkbox" checked><span>Require password change at first sign-in</span></label>
     `, `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-dev-user">Create account</button>`);
   }
@@ -3486,7 +4825,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if(!user) { toast('Developer account was not found. Refresh the list.','warning'); return; }
     openModal('Reset developer password', `
       <p class="muted-note">Reset password for <b>${esc(readField(user,'Username'))}</b>. All existing sessions will be revoked.</p>
-      <label>New password<input id="reset-dev-password" type="password" minlength="6" autocomplete="new-password" placeholder="At least 6 characters"></label>
+      <label>New password<input id="reset-dev-password" ${newPasswordAttributes} aria-describedby="reset-password-help"></label>
+      <p class="muted-note" id="reset-password-help">${esc(newPasswordHelp())}</p>
       <label class="permission-toggle"><input id="reset-dev-must-change" type="checkbox" checked><span>Require password change at next sign-in</span></label>
     `, `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="save-dev-password" data-user-id="${esc(userId)}">Reset password</button>`);
   }
@@ -3494,10 +4834,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function openOwnPasswordDialog(mandatory=false) {
     const title=mandatory?'Password change required':'Change password';
     const body=`
-      <p class="muted-note">${mandatory?'Your administrator requires a password change before you can access project tools.':'Use at least 6 characters. Your current password is required to make this change.'}</p>
+      ${mandatory ? '<p class="muted-note">Your administrator requires a password change before you can access project tools.</p>' : ''}
       <label>Current password<input id="own-current-password" type="password" autocomplete="current-password"></label>
-      <label>New password<input id="own-new-password" type="password" minlength="6" autocomplete="new-password"></label>
-      <label>Confirm new password<input id="own-confirm-password" type="password" minlength="6" autocomplete="new-password"></label>`;
+      <label>New password<input id="own-new-password" ${newPasswordAttributes} aria-describedby="own-password-help"></label>
+      <p class="muted-note" id="own-password-help">${esc(newPasswordHelp())}</p>
+      <label>Confirm new password<input id="own-confirm-password" ${newPasswordAttributes}></label>`;
     if(mandatory) {
       $('#modal-root').innerHTML=`<div class="modal-backdrop mandatory-password-backdrop"><div class="modal-window" role="dialog" aria-modal="true" aria-labelledby="mandatory-password-title"><div class="modal-head"><b id="mandatory-password-title">${title}</b></div><div class="modal-body">${body}</div><div class="modal-actions"><button class="primary" data-action="save-own-password">Change password and continue</button></div></div></div>`;
     } else {
@@ -3550,9 +4891,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   async function submitDeveloperAccount() {
     const username=$('#dev-username')?.value?.trim()||'';
     const displayName=$('#dev-display-name')?.value?.trim()||'';
-    const password=$('#dev-password')?.value||'';
+    const passwordInput = $('#dev-password');
+    if (!validateNewPassword(passwordInput)) return;
+    const password = passwordInput.value;
     const mustChangePassword=$('#dev-must-change')?.checked ?? true;
-    if(password.length<6) { toast('Password must contain at least 6 characters.','warning'); return; }
     await jaliApi('/api/admin/users',{method:'POST',body:JSON.stringify({username,displayName,password,mustChangePassword})});
     closeModal(true);
     await loadAdminAccess(true);
@@ -3569,9 +4911,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function saveDeveloperPassword(userId) {
-    const password=$('#reset-dev-password')?.value||'';
+    const passwordInput = $('#reset-dev-password');
+    if (!validateNewPassword(passwordInput)) return;
+    const password = passwordInput.value;
     const mustChangePassword=$('#reset-dev-must-change')?.checked ?? true;
-    if(password.length<6) { toast('Password must contain at least 6 characters.','warning'); return; }
     await jaliApi(`/api/admin/users/${encodeURIComponent(userId)}/password`,{method:'POST',body:JSON.stringify({password,mustChangePassword})});
     closeModal(true);
     await loadAdminAccess(true);
@@ -3592,9 +4935,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   async function saveOwnPassword() {
     const currentPassword=$('#own-current-password')?.value||'';
-    const newPassword=$('#own-new-password')?.value||'';
+    const passwordInput = $('#own-new-password');
+    if (!validateNewPassword(passwordInput)) return;
+    const newPassword = passwordInput.value;
     const confirmPassword=$('#own-confirm-password')?.value||'';
-    if(newPassword.length<6) { toast('New password must contain at least 6 characters.','warning'); return; }
     if(newPassword!==confirmPassword) { toast('Password confirmation does not match.','warning'); return; }
     const result=await jaliApi('/api/auth/change-password',{method:'POST',body:JSON.stringify({currentPassword,newPassword,confirmPassword})});
     closeModal(true);
@@ -3606,6 +4950,25 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       toast('Password changed. Sign in again with your new password.','success');
     } else {
       toast('Your password has been changed.','success');
+    }
+  }
+
+  async function enterWorkspace(user) {
+    setSessionUser(user);
+    state.view = 'dashboard';
+    if (user.mustChangePassword) {
+      render();
+      openOwnPasswordDialog(true);
+      return;
+    }
+    const version = sessionVersion;
+    try {
+      await refreshWorkspace();
+      if (version === sessionVersion) render();
+    } catch (error) {
+      if (version !== sessionVersion) return;
+      render();
+      toast(adminCopy('Signed in, but the project list could not be loaded. Open Projects to refresh it.', 'وارد شدید، اما بارگیری فهرست پروژه‌ها ممکن نبود. برای تازه‌سازی، بخش پروژه‌ها را باز کنید.'), 'warning');
     }
   }
 
@@ -3621,15 +4984,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       try {
         const auth = await jaliApi('/api/auth/me');
         if (auth?.authenticated && auth.user) {
-          setSessionUser(auth.user);
-          state.view = 'dashboard';
-          if (auth.user.mustChangePassword) {
-            render();
-            openOwnPasswordDialog(true);
-          } else {
-            await refreshWorkspace();
-            render();
-          }
+          await enterWorkspace(auth.user);
           return;
         }
       } catch (error) {
@@ -3672,17 +5027,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       const user = result.user || (await jaliApi('/api/auth/me'))?.user;
       if (version !== sessionVersion) return;
       if (!user?.username) throw new Error('The server did not confirm the signed-in account.');
-      setSessionUser(user);
-      state.view='dashboard';
-      if(state.userInfo?.mustChangePassword) {
-        render();
-        openOwnPasswordDialog(true);
-        toast('A password change is required before accessing the workspace.','warning');
-        return;
+      if (passwordInput?.isConnected) {
+        passwordInput.value = '';
+        passwordInput.type = 'password';
       }
-      await refreshWorkspace();
-      render();
-      toast('Signed in successfully.','success');
+      await enterWorkspace(user);
     } catch (error) {
       if (state.view !== 'login') return;
       signInError = error.message || adminCopy('Sign in failed.','ورود ناموفق بود.');
@@ -3702,9 +5051,37 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   document.addEventListener('submit', event => {
+    if (event.target.id === 'database-backup-form') {
+      event.preventDefault();
+      if (databaseBackup.pending && databaseBackup.pending !== 'status') return;
+      const action = event.submitter?.value === 'run' ? 'run' : 'save';
+      if (action === 'run' && $('#database-backup-run').disabled) return;
+      const data = new FormData(event.target);
+      void requestDatabaseBackup(action, {
+        enabled: data.has('enabled'), folder: String(data.get('folder')).trim(),
+        intervalHours: Number(data.get('intervalHours')), retentionDays: Number(data.get('retentionDays'))
+      });
+      return;
+    }
     if (event.target.id !== 'jali-login-form') return;
     event.preventDefault();
     void signInFromForm();
+  });
+
+  document.addEventListener('input', event => {
+    const form = event.target.form;
+    if (form?.id !== 'database-backup-form') return;
+    const values = new FormData(form);
+    const draft = {
+      enabled: values.has('enabled'), folder: String(values.get('folder')),
+      intervalHours: String(values.get('intervalHours')), retentionDays: String(values.get('retentionDays'))
+    };
+    const config = databaseBackup.config;
+    databaseBackup.draft = Object.entries(draft).some(([key, value]) => String(value) !== String(config[key])) ? draft : null;
+    $('#database-backup-folder').required = draft.enabled;
+    const run = $('#database-backup-run');
+    run.disabled = !config.folder || Boolean(databaseBackup.draft || config.running);
+    run.setAttribute('aria-disabled', String(run.disabled || Boolean(databaseBackup.pending && databaseBackup.pending !== 'status')));
   });
 
   document.addEventListener('click', event => {
@@ -3750,21 +5127,32 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function loadArtifactSource(kind,name,version) {
-    const key = `${kind}:${name}`;
+    const request = ++artifactSourceRequest;
+    const project = state.project;
+    const session = sessionVersion;
+    const view = state.view;
+    const requestCurrent = () => request === artifactSourceRequest && project === state.project && session === sessionVersion && view === state.view;
+    const superseded = () => new DOMException('Source request was superseded.', 'AbortError');
     const artifact = artifacts.find(a=>a.kind===kind && a.name===name) || {kind,name,activeVersion:version};
     const ver = version || artifact.activeVersion;
     if (!ver) throw new Error('This artifact does not have an active version.');
-    const base = `/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(ver)}`;
-    const listing = await jaliApi(`${base}/files`);
-    const paths = listing?.files || [];
-    const contents = {};
-    await Promise.all(paths.map(async path=>{
-      const response = await fetch(`${base}/file?path=${encodeURIComponent(path)}`,{credentials:'same-origin',headers:{Accept:'text/plain'}});
-      const content = await response.text();
-      if (!response.ok) throw new Error(content || `Could not read ${path}`);
-      contents[path]=content;
-    }));
-    const detail = await jaliApi(base);
+    const base = `/api/projects/${encodeURIComponent(project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(ver)}`;
+    const contents = Object.create(null);
+    let paths, detail;
+    try {
+      const listing = await jaliApi(`${base}/files`);
+      paths = listing?.files || [];
+      await Promise.all(paths.map(async path=>{
+        const response = await fetch(`${base}/file?path=${encodeURIComponent(path)}`,{credentials:'same-origin',headers:{Accept:'text/plain'}});
+        const content = await response.text();
+        if (!response.ok) throw new Error(content || `Could not read ${path}`);
+        contents[path]=content;
+      }));
+      detail = await jaliApi(base);
+    } catch (error) {
+      throw requestCurrent() ? error : superseded();
+    }
+    if (!requestCurrent()) throw superseded();
     state.activeArtifact = {kind,name,activeVersion:ver,version:detail?.version?.version || ver,dependencies:detail?.version?.dependencies || []};
     state.activeFiles = contents;
     state.activeFilePaths = paths;
@@ -3772,7 +5160,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.dependencies = (detail?.version?.dependencies || []).map(d=>({kind:String(d.kind).toLowerCase().replace('easy_webservice','ws.easy').replace('java_module','ws.java').replace('java_package','ws.package'),name:d.name,version:d.version}));
     state.editorTab = name;
     state.editorDirty = false;
+    state.pendingArtifactPurpose = '';
     state.sourceLoaded = true;
+    setLocalDraftContext(state.activeArtifact, ver, String(detail?.version?.createdAt || ''));
     return contents;
   }
 
@@ -3793,6 +5183,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       await loadArtifactSource(kind,name);
       render();
     } catch (error) {
+      if (error.name === 'AbortError') return;
       state.activeArtifact = artifacts.find(a=>a.kind===kind&&a.name===name) || null;
       state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null;
       render();
@@ -3818,6 +5209,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       }
       render();
     } catch (error) {
+      if (error.name === 'AbortError') return;
       state.activeArtifact = artifacts.find(item => item.kind === kind && item.name === name) || null;
       state.activeFiles = {}; state.activeFilePaths = []; state.activeFilePath = null;
       render();
@@ -3867,6 +5259,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.sourceLoaded = true;
     state.pendingArtifactPurpose = purpose;
     closeModal(true);
+    void newLocalDraft();
     render();
     toast('Shared library created locally. Commit it to create its first immutable version.','success');
   }
@@ -3896,7 +5289,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.activeFiles[path] = ext === 'js' ? `// ${name}\nexport function run() {\n  return null;\n}\n` : `/* ${name} */\n`;
     state.activeFilePaths = Object.keys(state.activeFiles);
     state.activeFilePath = path;
-    state.editorDirty = true;
+    rememberLocalDraft();
     closeModal(true);
     render();
   }
@@ -3913,7 +5306,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     delete state.activeFiles[path];
     state.activeFilePaths = Object.keys(state.activeFiles);
     state.activeFilePath = state.activeFilePaths.find(item => item.toLowerCase().endsWith(ext)) || 'library.json';
-    state.editorDirty = true;
+    rememberLocalDraft();
     render();
   }
 
@@ -4018,7 +5411,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.activeFiles[targetPath] = source;
     state.dependencies = (state.dependencies || []).filter(dep=>!(dep.kind===kind && dep.name===name));
     state.dependencies.push({kind,name,version});
-    state.editorDirty = true;
+    rememberLocalDraft();
     closeModal(true);
     render();
     const input = $('#code-input');
@@ -4062,7 +5455,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       if (packageMatch) source = source.slice(0,packageMatch.index+packageMatch[0].length)+'\n'+missing.join('\n')+'\n'+source.slice(packageMatch.index+packageMatch[0].length);
       else source = missing.join('\n')+'\n\n'+source;
       state.activeFiles[sourcePath]=source;
-      state.editorDirty=true;
+      rememberLocalDraft();
       render();
       toast(`${missing.length} Java import(s) inserted. Commit the module to save the package dependencies.`, 'success');
     } catch (error) { toast('Could not suggest Java imports: '+error.message,'error'); }
@@ -4077,10 +5470,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     render();
     try {
       await loadArtifactSource(kind,name);
+      const opened = state.activeArtifact;
       if (kind === 'ws.java') await refreshJavaPackageVersions();
+      if (state.view !== 'services' || opened !== state.activeArtifact) return;
       state.activeFilePath = kind === 'ws.easy' ? 'service.json' : kind === 'ws.package' ? (state.activeFilePaths.find(path=>path.toLowerCase().endsWith('.java')) || 'package.json') : `src/${name}.java`;
       render();
     } catch (error) {
+      if (error.name === 'AbortError') return;
       state.activeArtifact = artifacts.find(a=>a.kind===kind&&a.name===name) || null;
       state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null;
       render();
@@ -4137,9 +5533,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.editorDirty=true;
     state.editorEditable=true;
     state.view='ui';
-    closeModal(true);
-    render();
+    state.sourceLoaded=true;
     state.pendingArtifactPurpose=purpose;
+    closeModal(true);
+    void newLocalDraft();
+    render();
     toast('Source folder created locally. Commit it to create the first immutable version.','success');
   }
 
@@ -4216,6 +5614,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.sourceLoaded = true;
     state.pendingArtifactPurpose = purpose;
     closeModal(true);
+    void newLocalDraft();
     render();
     toast('Service source folder created locally. Commit it to create its first immutable version.','success');
   }
@@ -4333,6 +5732,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       };
     });
     state.activeFiles['service.json'] = JSON.stringify(definition,null,2)+'\n';
+    rememberLocalDraft();
     render();
   }
 
@@ -4342,6 +5742,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const index = (definition.inputs || []).length + 1;
     definition.inputs = [...(definition.inputs || []), {name:`input${index}`,type:'string',source:'BODY',required:true}];
     state.activeFiles['module.json'] = JSON.stringify(definition,null,2)+'\n';
+    rememberLocalDraft();
     render();
   }
 
@@ -4349,6 +5750,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const definition = serviceDefinition('ws.java');
     definition.inputs = (definition.inputs || []).filter((_,i)=>i!==Number(index));
     state.activeFiles['module.json'] = JSON.stringify(definition,null,2)+'\n';
+    rememberLocalDraft();
     render();
   }
 
@@ -4367,7 +5769,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.activeFiles[path] = `package ${declaredPackage};\n\nimport io.jali.utils.JaliUtils;\n\npublic final class ${className} {\n    public ${className}() { }\n}\n`;
     state.activeFilePaths = [...Object.keys(state.activeFiles)];
     state.activeFilePath = path;
-    state.editorDirty = true;
+    rememberLocalDraft();
     closeModal(true);
     render();
   }
@@ -4380,7 +5782,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     delete state.activeFiles[path];
     state.activeFilePaths = Object.keys(state.activeFiles);
     if (state.activeFilePath === path) state.activeFilePath = state.activeFilePaths.find(item=>item.toLowerCase().endsWith('.java')) || 'package.json';
-    state.editorDirty = true;
+    rememberLocalDraft();
     render();
   }
 
@@ -4473,6 +5875,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   async function commitCurrentArtifact() {
     const art = state.activeArtifact;
+    const draft = draftMatchesEditor(localDraftContext) ? localDraftContext : null;
+    const project = state.project;
+    const session = sessionVersion;
     if (!art) { toast('Select a Page, Component or Web Service first.','warning'); return; }
     const requiredWrite = ['page','component','shared.js','shared.css'].includes(art.kind) ? 'component:write' : ['ws.easy','ws.java','ws.package'].includes(art.kind) ? 'webservice:write' : null;
     if (!requiredWrite || !permissionAllows(requiredWrite)) { toast('Your project access profile does not allow committing this source type.','error'); return; }
@@ -4529,9 +5934,18 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const message = $('#commit-message')?.value?.trim() || '';
     const purpose = $('#commit-purpose')?.value?.trim() || state.pendingArtifactPurpose || 'Project Page or Component source';
     if (!message) { toast('Enter a commit message.','warning'); return; }
+    rememberLocalDraft();
     const payload={message,purpose,files:state.activeFiles,dependencies:state.dependencies.map(d=>({kind:d.kind,name:d.name,version:d.version}))};
+    let result;
     try {
-      const result=await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(art.kind)}/${encodeURIComponent(art.name)}/commit`,{method:'POST',body:JSON.stringify(payload)});
+      result=await jaliApi(`/api/projects/${encodeURIComponent(project)}/vc/artifacts/${encodeURIComponent(art.kind)}/${encodeURIComponent(art.name)}/commit`,{method:'POST',body:JSON.stringify(payload)});
+    } catch (error) {
+      toast('Commit failed: '+error.message,'error');
+      return;
+    }
+    await clearLocalDraft(draft);
+    if (session !== sessionVersion || project !== state.project || art !== state.activeArtifact) return;
+    try {
       closeModal(true);
       state.editorEditable=false; state.serviceEditable=false; state.libraryEditable=false; state.editorDirty=false; state.pendingArtifactPurpose='';
       await refreshArtifacts(); await refreshDependencyGraph();
@@ -4541,7 +5955,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       if (['shared.js','shared.css'].includes(art.kind)) state.activeFilePath = state.activeFilePaths.find(path=>path.toLowerCase().endsWith(art.kind==='shared.js'?'.js':'.css')) || 'library.json';
       render();
       toast(`Committed ${art.name} ${result?.version?.version || ''}`,'success');
-    } catch(error) { toast('Commit failed: '+error.message,'error'); }
+    } catch (error) {
+      if (error.name !== 'AbortError') toast('Committed, but the updated source could not be loaded. Reopen the artifact to refresh it.','warning');
+    }
   }
 
   async function loadDependencyCandidate(name, kind) {
@@ -4569,7 +5985,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.activeFiles[path] = ext === 'css' ? `/* ${fileName.split('/').pop()} */\n` : `// JaliUtils is injected globally by the Jali runtime.\n// ${fileName.split('/').pop()}\n`;
     state.activeFilePaths = Object.keys(state.activeFiles);
     state.activeFilePath = path;
-    state.editorDirty = true;
+    rememberLocalDraft();
     closeModal(true);
     render();
     toast('File added and will be referenced by the HTML entry point on commit.','success');
@@ -4627,7 +6043,6 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   let sqlValidationTimer = null;
-  let suggestionTimer = null;
 
   function activeSqlEditorMode() {
     if(state.view!=='database') return null;
@@ -5136,9 +6551,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         state.installStep=3;render();return true;
       case 'install-create-admin': {
         const username=$('#install-admin-user')?.value?.trim()||'';
-        const password=$('#install-admin-pass')?.value||'';
+        const passwordInput = $('#install-admin-pass');
+        if (!validateNewPassword(passwordInput)) return true;
+        const password = passwordInput.value;
         const confirmPassword=$('#install-admin-confirm')?.value||'';
-        if(password.length<6){toast('Use a password of at least 6 characters.','warning');return true;}
         if(password!==confirmPassword){toast('The password confirmation does not match.','warning');return true;}
         await jaliApi('/api/installer/administrator',{method:'POST',body:JSON.stringify({username,password,confirmPassword})});
         state.installAdminUsername=username;state.installStep=4;render();
@@ -5202,9 +6618,15 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const languageAction = target.closest('[data-action="language"]');
     if (languageAction) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      if (state.view === 'login' && signInPending) return;
+      const username = state.view === 'login' ? $('#login-user')?.value : undefined;
       state.locale = state.locale === 'en' ? 'fa' : 'en';
       localStorage.setItem('jali-locale', state.locale);
       render();
+      if (username !== undefined) {
+        $('#login-user').value = username;
+        $('.jali-sign-in-language')?.focus();
+      }
       return;
     }
 
@@ -5246,15 +6668,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (!action) return;
     const a=action.dataset.action;
     const intercept=new Set(['menu-file','menu-edit','menu-view','menu-go','menu-run','menu-help','execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','clear-developer-filters','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
-    if (!intercept.has(a)) return;
+    if (!intercept.has(a) && !['open-deps','close-deps','remove-dep'].includes(a)) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
     const pending = pendingAdminActions.has(a);
     if (pending && action.disabled) return;
     if (pending) action.disabled = true;
     try {
       switch(a) {
-        case 'menu-file': case 'menu-edit': case 'menu-view': case 'menu-go': case 'menu-run': case 'menu-help':
-          showWorkbenchMenu(a.slice(5)); break;
         case 'execute-command': await executeWorkbenchCommand(action.dataset.command); break;
         case 'command-search-open-result': await openWorkspaceSearchResult(state.workspaceResults[Number(action.dataset.index)]); hideCommandResults(); break;
         case 'save-preferences':
@@ -5265,9 +6685,23 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
           updateAppearancePreference('locale',$('#settings-language')?.value ?? state.locale);
           render(); toast('Appearance preferences saved in this browser.','success'); break;
         case 'save-settings': await saveServerSettings(); break;
-        case 'refresh-settings': try { await loadSettings(); render(); toast('Server settings reloaded.','success'); } catch(error) { render(); toast(error.message,'error'); } break;
+        case 'refresh-settings':
+          if (state.view === 'settings' && state.settingsSection === databaseBackupSection) {
+            await requestDatabaseBackup();
+          } else {
+            try { await loadSettings(); render(); toast('Server settings reloaded.','success'); } catch(error) { render(); toast(error.message,'error'); }
+          }
+          break;
         case 'set-accent': updateAppearancePreference('accent',action.dataset.accent); render(); break;
-        case 'setting-section': state.settingsSection=action.dataset.name||'General'; render(); break;
+        case 'setting-section':
+          state.settingsSection = action.dataset.name || 'General';
+          render();
+          if (state.settingsSection === databaseBackupSection) await requestDatabaseBackup();
+          else if (!state.settingsConfig && !['Appearance','Localization','About'].includes(state.settingsSection)) {
+            try { await loadSettings(); } catch (_) { }
+            if (state.view === 'settings' && state.settingsSection !== databaseBackupSection) render();
+          }
+          break;
         case 'refresh-docs': await refreshDocumentation(); break;
         case 'refresh-project-docs': try { await loadProjectDocumentation(true); state.projectDocsError=''; render(); toast('Project documentation regenerated from Stage metadata.','success'); } catch(error) { state.projectDocsError=error.message; render(); toast(error.message,'error'); } break;
         case 'docs-mode': state.docsMode=action.dataset.mode==='project'?'project':'ecosystem'; if(state.docsMode==='project' && (!state.projectDocs || state.projectDocsProject!==state.project)) { try { await loadProjectDocumentation(); } catch(error) { state.projectDocsError=error.message; } } render(); break;
@@ -5327,7 +6761,12 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
           state.dbQueryTabs=null; state.activeDbQueryTabId=null; state.nextDbQueryId=2; ensureQueryTabs();
           state.filePath=[]; state.fileEntries=[]; state.fileHistory=[]; state.fileFuture=[];
           await refreshWorkspace(); if(!canOpenView(state.view)) state.view='dashboard'; render(); toast(`Project context changed to ${state.project}`,'success'); break;
-        case 'project-workspace': state.view='ui'; await refreshWorkspace(); render(); break;
+        case 'project-workspace': {
+          await refreshProjectPermissions();
+          const workspace = ['ui', 'services', 'database', 'vc', 'libraries', 'deploy', 'files', 'docs'].find(canOpenView);
+          await setView(workspace || 'dashboard');
+          break;
+        }
         case 'refresh-projects': await refreshProjects(true); render(); toast('Project list refreshed.','success'); break;
         case 'db-refresh': await refreshDatabaseMetadata(); render(); toast('Database metadata refreshed.','success'); break;
         case 'db-env': saveActiveQueryDraft(); state.dbEnvironment=action.dataset.env; state.dbEnv=state.dbEnvironment; state.dbActualName=''; state.dbSelectedObject=null; state.dbSelectedDeleted=false; state.dbSelectedColumns=[]; state.dbSelectedRows=null; state.dbSelectedDefinition=null; state.dbObjectDefinitionText='';state.dbCodeEditable=false;await refreshDatabaseMetadata(); state.dbObjectTab='objects'; state.dbQueryTabs=null;ensureQueryTabs(); render(); break;
@@ -5347,15 +6786,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
             toast('Source files are still loading. Refresh the artifact and try again.','warning');
             break;
           }
-          state.editorEditable = true;
-          state.editorDirty = false;
-          render();
-          $('#code-input')?.focus();
-          toast('Source editor unlocked. Edit the file, then Commit to create a new version.','success');
+          await beginArtifactEdit();
           break;
         }
         case 'open-service-artifact': await openServiceInEditor(action.dataset.kind,action.dataset.name); break;
-        case 'edit-service': state.serviceEditable=true; state.editorDirty=false; render(); $('#code-input')?.focus(); break;
+        case 'edit-service': await beginArtifactEdit(); break;
         case 'test-service': openServiceTestDialog(); break;
         case 'run-service-test': await runServiceTest(); break;
         case 'refresh-service-metadata': await refreshServiceMetadata(); await refreshDependencyGraph(); render(); break;
@@ -5366,10 +6801,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'select-package-file': state.activeFilePath=action.dataset.path; render(); break;
         case 'select-shared-file': state.activeFilePath=action.dataset.path; render(); break;
         case 'open-shared-artifact': await openSharedArtifact(action.dataset.kind,action.dataset.name); break;
-        case 'edit-shared-artifact': if(state.activeArtifact){state.libraryEditable=true;state.serviceEditable=state.activeArtifact.kind==='ws.package';render();} break;
+        case 'edit-shared-artifact': await beginArtifactEdit(); break;
         case 'new-shared-artifact': { const tab=state.libraryTab; if(!permissionAllows(tab==='java'?'webservice:write':'component:write')){toast('Your project access profile does not allow library changes.','error');break;} const isJava=tab==='java'; const isJs=tab==='js'; openModal(isJava?'Create Java Package':isJs?'Create JavaScript Library':'Create CSS Library',`<label>Name<input id="new-shared-name" placeholder="${isJava?'SharedUtilities':isJs?'DateTools':'ThemeTokens'}"></label>${isJava?'<label>Java namespace<input id="new-shared-package" placeholder="com.myapp.shared"></label>':''}<label>Purpose<textarea id="new-shared-purpose" rows="3" placeholder="Reusable code shared across this project"></textarea></label><div class="notice-line">Jali will create the initial source file and manifest. Commit to save the first immutable version in the shared Stage folder.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-shared-artifact">Create library</button>`); break; }
         case 'create-shared-artifact': createSharedArtifact(); break;
-        case 'discard-shared-artifact': { if(!state.activeArtifact)break; const kind=state.activeArtifact.kind,name=state.activeArtifact.name;state.libraryEditable=false;state.serviceEditable=false;await loadArtifactSource(kind,name);render();toast('Uncommitted library changes discarded.','success');break; }
+        case 'discard-shared-artifact': await discardCurrentDraft(); break;
         case 'commit-shared-artifact': if(!state.activeArtifact || !permissionAllows(state.activeArtifact.kind==='ws.package'?'webservice:write':'component:write')){toast('Your project access profile does not allow committing this library.','error');break;} openModal('Commit shared library',`<label>Commit message<input id="commit-message" placeholder="Describe what changed"></label><label>Purpose<textarea id="commit-purpose" rows="3" placeholder="Why this library change is needed"></textarea></label><div class="notice-line">This creates a new immutable Stage version and updates dependency compatibility checks.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="confirm-source-commit">Commit version</button>`); break;
         case 'add-shared-file': openModal(state.activeArtifact?.kind==='shared.js'?'Add JavaScript file':'Add CSS file',`<label>File name<input id="new-shared-file-name" placeholder="${state.activeArtifact?.kind==='shared.js'?'formatters':'tokens'}"></label><div class="notice-line">The new file is added under src/ and can be selected as the library entry file or imported from another source file.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-shared-file">Add file</button>`); break;
         case 'create-shared-file': addSharedLibraryFile(); break;
@@ -5394,12 +6829,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'commit-artifact': case 'commit-service':
           if (!permissionAllows(state.activeArtifact && ['page','component','shared.js','shared.css'].includes(state.activeArtifact.kind) ? 'component:write' : 'webservice:write')) { toast('Your project access profile does not allow committing this source.','error'); break; }
           openModal('Commit source changes',`<label>Commit message<input id="commit-message" placeholder="Describe what changed"></label><label>Purpose<textarea id="commit-purpose" rows="3" placeholder="Why this change is needed"></textarea></label><div class="notice-line">Files and UI-selected dependency versions will be serialized into Jali's versioned commit request. No JSON is required from the user.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="confirm-source-commit">Commit version</button>`); break;
-        case 'discard-artifact': case 'discard-service': {
-          if (!state.activeArtifact) break;
-          const kind=state.activeArtifact.kind, name=state.activeArtifact.name;
-          state.editorEditable=false; state.serviceEditable=false;
-          await loadArtifactSource(kind,name); render(); toast('Uncommitted changes discarded.','success'); break;
-        }
+        case 'discard-artifact': case 'discard-service': await discardCurrentDraft(); break;
         case 'show-dependency-graph': case 'ack-log': await showDependencyGuidance(); break;
         case 'acknowledge-dependency': await acknowledgeDependency(action); break;
         case 'create-artifact-folder': await createArtifactFolder(); break;
@@ -5421,10 +6851,31 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         }
         case 'create-service-folder': createServiceFolder(); break;
         case 'confirm-source-commit': await commitCurrentArtifact(); break;
+        case 'open-deps': state.showDeps=true; render(); break;
+        case 'close-deps': state.showDeps=false; render(); break;
+        case 'remove-dep': {
+          const index = Number(action.dataset.index);
+          if (!Number.isInteger(index) || index < 0 || index >= state.dependencies.length
+              || !draftMatchesEditor(localDraftContext) || !isArtifactEditing()) break;
+          state.dependencies.splice(index, 1);
+          rememberLocalDraft();
+          render();
+          break;
+        }
         case 'choose-dep': if(!permissionAllows('component:write')){toast('Your project access profile is read-only for UI Builder.','warning');break;} await loadDependencyCandidate(action.dataset.name,action.dataset.kind); break;
         case 'pin-dep': {
-          if(!permissionAllows('component:write')){toast('Your project access profile is read-only for UI Builder.','warning');break;}
-          const v=$('#dep-version')?.value; if(state.depCandidate&&v){state.dependencies=state.dependencies.filter(d=>!(d.kind===state.depCandidate.kind&&d.name===state.depCandidate.name));state.dependencies.push({kind:state.depCandidate.kind,name:state.depCandidate.name,version:v});state.depCandidate=null;state.depSearch='';render();toast('Dependency pinned to '+v,'success');} break;
+          if (!draftMatchesEditor(localDraftContext) || !isArtifactEditing()) break;
+          const version = $('#dep-version')?.value;
+          const candidate = state.depCandidate;
+          if (!candidate || !version) break;
+          state.dependencies = state.dependencies.filter(item => item.kind !== candidate.kind || item.name !== candidate.name);
+          state.dependencies.push({ kind:candidate.kind, name:candidate.name, version });
+          state.depCandidate = null;
+          state.depSearch = '';
+          rememberLocalDraft();
+          render();
+          toast('Dependency pinned to '+version,'success');
+          break;
         }
         case 'select-vc-category': state.vcCategory=selectVcCategory(action.dataset.category); render(); break;
         case 'select-vc-detail-tab': state.vcDetailTab=['versions','dependencies','code'].includes(action.dataset.tab)?action.dataset.tab:'versions'; render(); break;
@@ -5482,7 +6933,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         }
         case 'refresh-deployments': await refreshDeployments(); render(); break;
         case 'verify-deployment': await verifyDeployment(action.dataset.code); break;
-        case 'open-vc-source': if(state.activeArtifact) await openArtifactInBuilder(state.activeArtifact.kind,state.activeArtifact.name); else {state.view='ui';render();} break;
+        case 'open-vc-source':
+          if (!canOpenView('ui') || !state.activeArtifact) await setView('ui');
+          else await openArtifactInBuilder(state.activeArtifact.kind, state.activeArtifact.name);
+          break;
         case 'open-vc-service': if(state.activeArtifact) await openServiceInEditor(state.activeArtifact.kind,state.activeArtifact.name); break;
         case 'open-vc-library': if(state.activeArtifact) await openSharedArtifact(state.activeArtifact.kind,state.activeArtifact.name); break;
         case 'open-db-object': await openDatabaseObject(action.dataset.kind,action.dataset.name,action.dataset.schema || 'dbo'); break;
@@ -5491,7 +6945,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'db-page-prev': await loadDatabaseRows(Math.max(0,(state.dbRowsOffset||0)-(state.dbRowsLimit||50))); break;
         case 'db-page-next': await loadDatabaseRows((state.dbRowsOffset||0)+(state.dbRowsLimit||50)); break;
         case 'run-query': await runDatabaseQuery(); break;
-        case 'show-suggestions': { const editor=$('#code-input');if(editor){await showSuggestions(editor,true);editor.focus();} break; }
+        case 'show-suggestions': {
+          const editor = $('#code-input');
+          if (canCompleteIn(editor)) { editor.focus(); showSuggestions(editor, true); }
+          break;
+        }
         case 'insert-suggestion': insertSuggestion(action.dataset.value||''); break;
         case 'validate-sql': await validateSqlEditorNow(); break;
         case 'new-query-tab': newQueryTab(); break;

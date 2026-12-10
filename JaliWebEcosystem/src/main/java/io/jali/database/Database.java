@@ -9,6 +9,7 @@ import io.jali.core.Core;
 import java.io.IOException;
 
 import java.math.BigDecimal;
+import java.nio.file.Path;
 
 import java.sql.Blob;
 import java.sql.Clob;
@@ -975,6 +976,40 @@ public final class Database implements Core.Subsystem, AutoCloseable {
                 sql,
                 parameters
         );
+    }
+
+    /**
+     * Backs up the configured system database through its existing SQL Server pool.
+     * Local endpoints are required because the destination is on Jali's filesystem.
+     */
+    public void backupLocalSystemDatabase(Path destination) {
+        HikariDataSource pool = requireSystemPool();
+        try (Connection connection = pool.getConnection()) {
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT);
+                try (ResultSet result = statement.executeQuery("""
+                        SELECT CASE
+                            WHEN CONVERT(varchar(48), CONNECTIONPROPERTY('local_net_address'))
+                                IN ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+                            AND CONVERT(varchar(48), CONNECTIONPROPERTY('client_net_address'))
+                                IN ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+                            THEN 1 ELSE 0 END
+                        """)) {
+                    if (!result.next() || result.getInt(1) != 1) {
+                        throw new DatabaseException("Database backups require SQL Server on the local loopback connection.");
+                    }
+                }
+            }
+            executeCommand(connection, 3600, """
+                    DECLARE @backupPath nvarchar(4000) = ?;
+                    DECLARE @systemDatabase sysname = DB_NAME();
+                    BACKUP DATABASE @systemDatabase TO DISK = @backupPath WITH COPY_ONLY, CHECKSUM, STOP_ON_ERROR;
+                    """, destination.toString());
+        } catch (SQLException exception) {
+            throw new DatabaseException(
+                    "SQL Server could not complete the backup. Check that the SQL Server service can write to the backup folder.",
+                    exception);
+        }
     }
 
 

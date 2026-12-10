@@ -4,6 +4,7 @@ import io.jali.authentication.Authentication;
 import io.jali.authentication.Authentication.Session;
 import io.jali.core.Core;
 import io.jali.http.HTTP;
+import io.jali.logging.AuditLog;
 import io.jali.projects.Projects;
 
 import java.io.IOException;
@@ -25,18 +26,24 @@ public final class SettingsApi implements Core.Subsystem {
 
     private static final Logger LOGGER = Logger.getLogger(SettingsApi.class.getName());
     private static final String ROUTE = "/api/settings";
+    private static final String BACKUP_ROUTE = ROUTE + "/database-backup";
+    private static final String RUN_BACKUP_ROUTE = BACKUP_ROUTE + "/run";
 
     private final Authentication authentication;
     private final Projects projects;
+    private final DatabaseBackups backups;
+    private final AuditLog auditLog;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile HTTP http;
     private volatile Core core;
 
-    public SettingsApi(Authentication authentication, Projects projects) {
+    public SettingsApi(Authentication authentication, Projects projects, DatabaseBackups backups, AuditLog auditLog) {
         this.authentication = Objects.requireNonNull(authentication,
                 "Authentication is required.");
         this.projects = Objects.requireNonNull(projects,
                 "Projects is required.");
+        this.backups = Objects.requireNonNull(backups, "Database backups are required.");
+        this.auditLog = Objects.requireNonNull(auditLog, "Audit log is required.");
     }
 
     @Override
@@ -47,12 +54,14 @@ public final class SettingsApi implements Core.Subsystem {
         try {
             shared.get(ROUTE, this::handleGet);
             shared.put(ROUTE, this::handlePut);
+            shared.get(BACKUP_ROUTE, this::handleGetBackup);
+            shared.put(BACKUP_ROUTE, this::handlePutBackup);
+            shared.post(RUN_BACKUP_ROUTE, this::handleRunBackup);
             this.core = core;
             this.http = shared;
             LOGGER.info("Local administrator settings API initialized.");
         } catch (RuntimeException exception) {
-            shared.removeRoute("GET", ROUTE);
-            shared.removeRoute("PUT", ROUTE);
+            removeRoutes(shared);
             running.set(false);
             throw exception;
         }
@@ -64,10 +73,95 @@ public final class SettingsApi implements Core.Subsystem {
         HTTP shared = http;
         http = null;
         core = null;
-        if (shared != null) {
-            shared.removeRoute("GET", ROUTE);
-            shared.removeRoute("PUT", ROUTE);
+        if (shared != null) removeRoutes(shared);
+    }
+
+    private static void removeRoutes(HTTP shared) {
+        shared.removeRoute("GET", ROUTE);
+        shared.removeRoute("PUT", ROUTE);
+        shared.removeRoute("GET", BACKUP_ROUTE);
+        shared.removeRoute("PUT", BACKUP_ROUTE);
+        shared.removeRoute("POST", RUN_BACKUP_ROUTE);
+    }
+
+    private HTTP.Response handleGetBackup(HTTP.Request request) {
+        HTTP.Response rejected = authorizeBackup(request);
+        return rejected == null ? backupResponse(200, backups.status()) : rejected;
+    }
+
+    private HTTP.Response handlePutBackup(HTTP.Request request) {
+        HTTP.Response rejected = authorizeBackup(request);
+        if (rejected != null) return rejected;
+        if (!request.hasJsonContentType()) {
+            return error(415, "unsupported_media_type", "Send backup settings as application/json.");
         }
+        try {
+            Map<?, ?> body = request.json(Map.class);
+            if (body == null || !(body.get("enabled") instanceof Boolean enabled)
+                    || !(body.get("folder") instanceof String folder)
+                    || !(body.get("intervalHours") instanceof Integer intervalHours)
+                    || !(body.get("retentionDays") instanceof Integer retentionDays)) {
+                return error(400, "invalid_backup_settings", "Supply the folder, schedule status, interval and retention.");
+            }
+            DatabaseBackups.Settings settings = new DatabaseBackups.Settings(
+                    enabled, folder.strip(), intervalHours, retentionDays);
+            Map<String, Object> status = backups.save(settings);
+            auditBackup(request, "DATABASE_BACKUP_SETTINGS_SAVED", Map.of(
+                    "enabled", enabled, "intervalHours", intervalHours, "retentionDays", retentionDays));
+            return backupResponse(200, status);
+        } catch (HTTP.HttpException | IllegalArgumentException exception) {
+            return error(400, "invalid_backup_settings", safeMessage(exception));
+        } catch (IllegalStateException exception) {
+            return error(409, "database_backup_unavailable", safeMessage(exception));
+        } catch (IOException exception) {
+            return error(500, "backup_settings_save_failed", "Jali could not safely save the backup settings.");
+        }
+    }
+
+    private HTTP.Response handleRunBackup(HTTP.Request request) {
+        HTTP.Response rejected = authorizeBackup(request);
+        if (rejected != null) return rejected;
+        if (!request.hasJsonContentType()) {
+            return error(415, "unsupported_media_type", "Send the backup request as application/json.");
+        }
+        try {
+            if (request.json(Map.class) == null) {
+                return error(400, "invalid_backup_request", "Send a JSON object to start a backup.");
+            }
+            Map<String, Object> status = backups.runNow();
+            auditBackup(request, "DATABASE_BACKUP_REQUESTED", Map.of());
+            return backupResponse(202, status);
+        } catch (HTTP.HttpException | IllegalArgumentException exception) {
+            return error(400, "invalid_backup_request", safeMessage(exception));
+        } catch (IllegalStateException exception) {
+            return error(409, "database_backup_unavailable", safeMessage(exception));
+        } catch (IOException exception) {
+            return error(500, "database_backup_start_failed", "Jali could not safely record the backup request.");
+        }
+    }
+
+    private HTTP.Response authorizeBackup(HTTP.Request request) {
+        HTTP.Response rejected = authorize(request);
+        if (rejected != null) return rejected;
+        Core current = core;
+        HTTP.Listener listener = current == null ? null : current.panelListener();
+        if (listener == null || request.localAddress().getPort() != listener.address().getPort()) {
+            return error(403, "management_listener_required", "Manage database backups through the local admin panel.");
+        }
+        return null;
+    }
+
+    private void auditBackup(HTTP.Request request, String action, Map<String, Object> details) {
+        Session session = authentication.currentSession(request);
+        if (session != null) {
+            auditLog.recordSecurity(AuditLog.Severity.INFO, action, session.userId(), session.displayName(),
+                    request.remoteAddress().getAddress().getHostAddress(), "SUCCESS", details);
+        }
+    }
+
+    private static HTTP.Response backupResponse(int status, Map<String, Object> backup) {
+        return HTTP.Response.json(status, Map.of("success", true, "backup", backup))
+                .withHeader("Cache-Control", "no-store");
     }
 
     private HTTP.Response handleGet(HTTP.Request request) {
@@ -85,6 +179,7 @@ public final class SettingsApi implements Core.Subsystem {
         security.put("sessionTtlMinutes", configuration.getSecurityInt("session.ttlMinutes", 180));
         security.put("loginMaxAttempts", configuration.getSecurityInt("rateLimit.login.maxAttempts", 5));
         security.put("loginWindowSeconds", configuration.getSecurityInt("rateLimit.login.windowSeconds", 300));
+        security.put("publishedServiceOrigins", PublishedServiceCors.configuredOrigins(configuration));
         security.put("logRetentionDays", configuration.getSecurityInt("log.retentionDays", 30));
 
         Map<String, Object> effects = new LinkedHashMap<>();
@@ -92,6 +187,7 @@ public final class SettingsApi implements Core.Subsystem {
         effects.put("productionBindAddressRequiresRestart", true);
         effects.put("sessionTtlAppliesToNewSessions", true);
         effects.put("loginRateLimitsApplyImmediately", true);
+        effects.put("publishedServiceOriginsApplyImmediately", true);
         effects.put("httpsListenerImplemented", false);
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -106,6 +202,10 @@ public final class SettingsApi implements Core.Subsystem {
     private HTTP.Response handlePut(HTTP.Request request) {
         HTTP.Response rejected = authorize(request);
         if (rejected != null) return rejected;
+        Session actor = authentication.currentSession(request);
+        if (actor == null) {
+            return error(401, "authentication_required", "Sign in to manage Jali settings.");
+        }
         if (!request.hasJsonContentType()) {
             return error(415, "unsupported_media_type", "Send settings as application/json.");
         }
@@ -125,6 +225,7 @@ public final class SettingsApi implements Core.Subsystem {
         boolean restartRequired = false;
         Map<String, String> panelUpdates = new LinkedHashMap<>();
         Map<String, String> securityUpdates = new LinkedHashMap<>();
+        List<String> updatedOrigins = null;
 
         try {
             Map<String, Object> panel = body.get("panel") instanceof Map<?, ?> map
@@ -136,8 +237,7 @@ public final class SettingsApi implements Core.Subsystem {
             // later field from leaving a partially-applied configuration update.
             if (panel.containsKey("port")) {
                 int port = integer(panel.get("port"), "panel.port", 1, 65535);
-                Session administrator = authentication.currentSession(request);
-                boolean inUseByProject = projects.listProjects(administrator).stream()
+                boolean inUseByProject = projects.listProjects(actor).stream()
                         .anyMatch(project -> project.stagePort() == port || project.prodPort() == port);
                 if (inUseByProject) {
                     throw new IllegalArgumentException("The management panel port cannot match an active project Stage or Production port.");
@@ -182,6 +282,15 @@ public final class SettingsApi implements Core.Subsystem {
                 changed.add("security.logRetentionDays");
                 restartRequired = true;
             }
+            if (security.containsKey("publishedServiceOrigins")) {
+                List<String> origins = PublishedServiceCors.normalizeOrigins(security.get("publishedServiceOrigins"));
+                String saved = String.join(",", origins);
+                if (!saved.equals(configuration.getSecurityProperty(PublishedServiceCors.ORIGINS_PROPERTY, ""))) {
+                    securityUpdates.put(PublishedServiceCors.ORIGINS_PROPERTY, saved);
+                    changed.add("security.publishedServiceOrigins");
+                    updatedOrigins = origins;
+                }
+            }
 
             for (Map.Entry<String, String> entry : panelUpdates.entrySet()) {
                 configuration.setPanelProperty(entry.getKey(), entry.getValue());
@@ -194,6 +303,11 @@ public final class SettingsApi implements Core.Subsystem {
         } catch (IOException exception) {
             LOGGER.log(Level.SEVERE, "Could not persist Jali settings.", exception);
             return error(500, "settings_save_failed", "Jali could not safely write the configuration files.");
+        }
+        if (updatedOrigins != null) {
+            auditLog.recordSecurity(AuditLog.Severity.INFO, "PUBLISHED_SERVICE_ORIGINS_UPDATED",
+                    actor.userId(), actor.username(), actor.sourceIp(), "SUCCESS",
+                    Map.of("originCount", updatedOrigins.size()));
         }
 
         Map<String, Object> result = new LinkedHashMap<>();

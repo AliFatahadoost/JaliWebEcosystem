@@ -218,8 +218,9 @@ public final class UserAccessManager implements Core.Subsystem {
         if (displayName == null || displayName.length() > 120) {
             return badRequest("invalid_display_name", "Display name is required and must not exceed 120 characters.");
         }
-        if (input.password() == null || input.password().length() < 6 || input.password().length() > 1024) {
-            return badRequest("invalid_password", "Password must contain at least 6 characters.");
+        String lengthError = Authentication.newPasswordLengthError(input.password());
+        if (lengthError != null) {
+            return badRequest("invalid_password", lengthError);
         }
 
         try {
@@ -425,8 +426,9 @@ public final class UserAccessManager implements Core.Subsystem {
         } catch (HTTP.HttpException exception) {
             return badRequest("invalid_password_request", "A valid password-reset request is required.");
         }
-        if (input == null || input.password() == null || input.password().length() < 6 || input.password().length() > 1024) {
-            return badRequest("invalid_password", "Password must contain at least 6 characters.");
+        String lengthError = Authentication.newPasswordLengthError(input == null ? null : input.password());
+        if (lengthError != null) {
+            return badRequest("invalid_password", lengthError);
         }
 
         try {
@@ -1024,10 +1026,12 @@ public final class UserAccessManager implements Core.Subsystem {
         } catch (HTTP.HttpException exception) {
             return badRequest("invalid_password_request", "A valid current and new password are required.");
         }
-        if (input == null || input.currentPassword() == null
-                || input.newPassword() == null || input.newPassword().length() < 6
-                || input.newPassword().length() > 1024) {
-            return badRequest("invalid_password", "New password must contain at least 6 characters.");
+        if (input == null || input.currentPassword() == null) {
+            return badRequest("invalid_password", "Current password is required.");
+        }
+        String lengthError = Authentication.newPasswordLengthError(input.newPassword());
+        if (lengthError != null) {
+            return badRequest("invalid_password", lengthError);
         }
         if (!input.newPassword().equals(input.confirmPassword())) {
             return badRequest("password_confirmation_mismatch", "New password confirmation does not match.");

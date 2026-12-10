@@ -11,6 +11,7 @@ import io.jali.artifacts.DependencyGraph;
 import io.jali.authentication.Authentication;
 import io.jali.authentication.Authentication.Session;
 import io.jali.authorization.Authorization;
+import io.jali.config.PublishedServiceCors;
 import io.jali.core.Core;
 import io.jali.database.Database;
 import io.jali.http.HTTP;
@@ -415,9 +416,25 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         if (project == null || request == null || projectPath == null || productionVersions == null) {
             return HTTP.Response.json(400, Map.of("error", "invalid_production_request"));
         }
+        Core activeCore = core;
+        if (activeCore == null) return HTTP.Response.json(503, Map.of("error", "webservices_unavailable"));
+        PublishedServiceCors.Policy cors = PublishedServiceCors.evaluate(activeCore.configuration(), request);
+        HTTP.Response rejection = cors.rejection();
+        if (rejection != null) return cors.decorate(rejection);
+        String method = cors.preflight() ? cors.method() : request.method();
+        if (cors.preflight() && !METHODS.contains(method)) {
+            return cors.decorate(HTTP.Response.json(403, Map.of("error", "cors_method_denied")));
+        }
+        return cors.decorate(executeProductionRuntime(project, request, projectPath,
+                productionVersions, method, cors.preflight()));
+    }
+
+    private HTTP.Response executeProductionRuntime(
+            ProjectInfo project, HTTP.Request request, String projectPath,
+            Map<String, String> productionVersions, String method, boolean preflight) {
         try {
             List<ProductionServiceMatch> matches = findProductionRuntimeServices(
-                    project.code(), request.method(), projectPath, productionVersions);
+                    project.code(), method, projectPath, productionVersions);
             if (matches.isEmpty()) {
                 return HTTP.Response.json(404, Map.of(
                         "success", false,
@@ -435,6 +452,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             if (!Boolean.TRUE.equals(definition.getOrDefault("enabled", Boolean.FALSE))) {
                 return HTTP.Response.json(404, Map.of("error", "webservice_disabled"));
             }
+            if (preflight) return HTTP.Response.noContent();
 
             ExecutionResult result = executeService(
                     project.code(), match.kind(), match.name(), match.version(), match.files(),
@@ -1727,7 +1745,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
                 String relative = entry.getKey();
                 if (!relative.toLowerCase(Locale.ROOT).endsWith(".java")) continue;
                 Path relativePath = Path.of(relative);
-                if (relativePath.isAbsolute() || relativePath.toString().contains("..") || relativePath.toString().contains("\\")) {
+                if (relativePath.isAbsolute() || relative.contains("..") || relative.contains("\\")) {
                     throw new IllegalArgumentException("Java source path is invalid.");
                 }
                 Path destination = sourceRoot.resolve(relativePath).normalize();

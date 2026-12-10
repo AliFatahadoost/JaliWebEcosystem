@@ -8,6 +8,7 @@ import java.io.IOException;
 
 import java.net.InetAddress;
 
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 
 import java.security.GeneralSecurityException;
@@ -139,6 +140,9 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
     private static final int TOKEN_BYTES = 32;
 
+    public static final int MIN_NEW_PASSWORD_CODE_POINTS = 15;
+    public static final int MAX_PASSWORD_CODE_UNITS = 1024;
+
     private static final int PASSWORD_ITERATIONS = 310000;
 
     private static final int PASSWORD_KEY_BITS = 256;
@@ -178,6 +182,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
     private static final String SESSION_ROUTE =
             "/api/auth/me";
+    private static final String CONNECTION_ROUTE = "/api/auth/connection";
 
 
     // ========================================================
@@ -288,6 +293,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
      * POST /api/auth/login
      * POST /api/auth/logout
      * GET  /api/auth/me
+     * GET  /api/auth/connection
      *
      * Also registers the optional session-resolution
      * middleware.
@@ -365,6 +371,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     SESSION_ROUTE,
                     this::handleSessionInformation
             );
+            http.get(CONNECTION_ROUTE, this::handleConnectionCheck);
 
 
             running = true;
@@ -384,6 +391,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             http.removeRoute("POST", LOGOUT_ROUTE);
 
             http.removeRoute("GET", SESSION_ROUTE);
+            http.removeRoute("GET", CONNECTION_ROUTE);
 
             this.http = null;
 
@@ -475,7 +483,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         if (username.isBlank()
                 || username.length() > 64
                 || password.isEmpty()
-                || password.length() > 1024) {
+                || password.length() > MAX_PASSWORD_CODE_UNITS) {
 
             return HTTP.Response.json(
                     400,
@@ -1355,6 +1363,15 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     }
 
 
+    /** A lightweight, same-panel check without returning identity or session data. */
+    private HTTP.Response handleConnectionCheck(HTTP.Request request) {
+        int panelPort = core.configuration().getPanelInt("port", 9090);
+        if (request.localAddress().getPort() != panelPort || !isLocalRequest(request)) {
+            return HTTP.Response.text(404, "Not found.");
+        }
+        return isAuthenticated(request) ? HTTP.Response.noContent() : unauthorized();
+    }
+
     // ========================================================
     // SESSION MIDDLEWARE
     // ========================================================
@@ -1388,7 +1405,9 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             Session session =
                     resolveSession(
                             token,
-                            request
+                            getSourceIp(request),
+                            isLocalRequest(request),
+                            !isConnectionProbe(request)
                     );
 
 
@@ -1421,10 +1440,12 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
      */
     private Session resolveSession(
             String token,
-            HTTP.Request request
+            String sourceIp,
+            boolean local,
+            boolean recordActivity
     ) {
 
-        if (token == null || !running) {
+        if (token == null || sourceIp == null || !running) {
 
             return null;
         }
@@ -1432,16 +1453,6 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
         String tokenHash =
                 hashToken(token);
-
-
-        String sourceIp =
-                getSourceIp(request);
-
-
-        if (sourceIp == null) {
-
-            return null;
-        }
 
 
         // --------------------------------------------
@@ -1464,8 +1475,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             }
 
 
-            if (!administrator.sourceIp().equals(sourceIp)
-                    || !isLocalRequest(request)) {
+            if (!administrator.sourceIp().equals(sourceIp) || !local) {
 
                 return null;
             }
@@ -1577,7 +1587,10 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     );
 
 
-            updateLastSeen(tokenHash);
+            // A background connection probe should not count as user activity.
+            if (recordActivity) {
+                updateLastSeen(tokenHash);
+            }
 
 
             return session;
@@ -1668,6 +1681,20 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     // ========================================================
     // PUBLIC SESSION API
     // ========================================================
+    private static boolean isConnectionProbe(HTTP.Request request) {
+        return CONNECTION_ROUTE.equals(request.path())
+                || ConnectionPing.DISCOVERY_ROUTE.equals(request.path());
+    }
+
+    /** Resolves the session from a validated loopback WebSocket upgrade. */
+    Session connectionProbeSession(String cookieHeader, InetAddress peer) {
+        if (peer == null || !peer.isLoopbackAddress()) {
+            return null;
+        }
+        return resolveSession(readSessionCookie(cookieHeader), stripScope(peer.getHostAddress()),
+                true, false);
+    }
+
 
     /**
      * Returns the session attached to an HTTP request.
@@ -2314,11 +2341,10 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     private static String readSessionCookie(
             HTTP.Request request
     ) {
+        return readSessionCookie(request.header("Cookie"));
+    }
 
-        String cookieHeader =
-                request.header("Cookie");
-
-
+    private static String readSessionCookie(String cookieHeader) {
         if (cookieHeader == null) {
 
             return null;
@@ -2497,8 +2523,19 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     // PASSWORD HASHING
     // ========================================================
 
+    /** Returns the length error for a new password, or null when it meets the policy. */
+    public static String newPasswordLengthError(CharSequence password) {
+        if (password != null && password.length() > MAX_PASSWORD_CODE_UNITS) {
+            return "Password exceeds the maximum length of " + MAX_PASSWORD_CODE_UNITS + " UTF-16 code units.";
+        }
+        if (password == null || Character.codePointCount(password, 0, password.length()) < MIN_NEW_PASSWORD_CODE_POINTS) {
+            return "Password must contain at least " + MIN_NEW_PASSWORD_CODE_POINTS + " characters.";
+        }
+        return null;
+    }
+
     /**
-     * Hashes a password using PBKDF2-HMAC-SHA256.
+     * Hashes a new password using PBKDF2-HMAC-SHA256.
      *
      * Format:
      *
@@ -2506,8 +2543,6 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
      *
      * This method is intended for the installer and
      * password-management subsystem.
-     *
-     * Minimum password length: 6 characters.
      *
      * Example:
      *
@@ -2519,11 +2554,9 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             char[] password
     ) {
 
-        if (password == null || password.length < 6) {
-
-            throw new IllegalArgumentException(
-                    "Password must contain at least 6 characters."
-            );
+        String lengthError = newPasswordLengthError(password == null ? null : CharBuffer.wrap(password));
+        if (lengthError != null) {
+            throw new IllegalArgumentException(lengthError);
         }
 
 
@@ -3035,6 +3068,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     "GET",
                     SESSION_ROUTE
             );
+            http.removeRoute("GET", CONNECTION_ROUTE);
         }
 
 

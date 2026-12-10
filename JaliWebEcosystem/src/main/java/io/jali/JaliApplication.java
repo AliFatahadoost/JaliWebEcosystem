@@ -4,9 +4,11 @@ import io.jali.artifacts.ArtifactIndex;
 import io.jali.artifacts.ArtifactStore;
 import io.jali.artifacts.DependencyGraph;
 import io.jali.authentication.Authentication;
+import io.jali.authentication.ConnectionPing;
 import io.jali.authorization.Authorization;
 import io.jali.authorization.UserAccessManager;
 import io.jali.core.Core;
+import io.jali.config.DatabaseBackups;
 import io.jali.database.Database;
 import io.jali.database.DatabaseMigrations;
 import io.jali.database.ProjectDatabaseExplorer;
@@ -179,12 +181,14 @@ public final class JaliApplication {
                 migrations,
                 authentication
         );
-        SettingsApi settingsApi = new SettingsApi(authentication, projects);
+        DatabaseBackups databaseBackups = new DatabaseBackups(database);
+        SettingsApi settingsApi = new SettingsApi(authentication, projects, databaseBackups, auditLog);
         ProjectTemplates projectTemplates = new ProjectTemplates(
                 projects, artifactStore, artifactIndex, database, authentication);
         SystemLogsApi systemLogsApi = new SystemLogsApi(logging, authentication);
         StaticResources staticResources = new StaticResources();
-        WorkbenchResources workbenchResources = new WorkbenchResources();
+        ConnectionPing connectionPing = new ConnectionPing(authentication);
+        WorkbenchResources workbenchResources = new WorkbenchResources(connectionPing);
 
         // Dependencies are registered before the services that consume them.
         core.registerSubsystem("logging", logging);
@@ -214,8 +218,10 @@ public final class JaliApplication {
 
         // Installer needs Database, DatabaseMigrations and Authentication running.
         core.registerSubsystem("installation", installation);
+        core.registerSubsystem("database-backups", databaseBackups);
         core.registerSubsystem("settings-api", settingsApi);
         core.registerSubsystem("static-resources", staticResources);
+        core.registerSubsystem("connection-ping", connectionPing);
         core.registerSubsystem("workbench-resources", workbenchResources);
 
         registerPanelRoutes(core);
@@ -407,9 +413,10 @@ public final class JaliApplication {
                           <label for="adminUsername"><span class="en">Administrator username</span><span class="fa">نام کاربری مدیر</span></label>
                           <input id="adminUsername" autocomplete="username" required minlength="3" maxlength="80" pattern="[A-Za-z0-9._-]+">
                           <label for="adminPassword"><span class="en">Password</span><span class="fa">گذرواژه</span></label>
-                          <input id="adminPassword" type="password" autocomplete="new-password" required minlength="6">
+                          <input id="adminPassword" type="password" autocomplete="new-password" required maxlength="__PASSWORD_MAX__" aria-describedby="adminPasswordHelp">
+                          <p id="adminPasswordHelp" class="muted"><span class="en">Use at least __PASSWORD_MIN__ characters.</span><span class="fa">از دست‌کم __PASSWORD_MIN__ نویسه استفاده کنید.</span></p>
                           <label for="adminConfirm"><span class="en">Confirm password</span><span class="fa">تکرار گذرواژه</span></label>
-                          <input id="adminConfirm" type="password" autocomplete="new-password" required>
+                          <input id="adminConfirm" type="password" autocomplete="new-password" required maxlength="__PASSWORD_MAX__">
                           <div class="actions"><button type="submit"><span class="en">Create administrator</span><span class="fa">ایجاد مدیر</span></button></div>
                         </form>
                         <div class="message" id="administratorMessage" role="status"></div>
@@ -573,10 +580,18 @@ public final class JaliApplication {
 
                     $('administratorForm').addEventListener('submit', async (event) => {
                       event.preventDefault();
+                        const password = $('adminPassword').value;
+                        if (Array.from(password).length < __PASSWORD_MIN__) {
+                          const message = language === 'fa'
+                            ? 'دست‌کم __PASSWORD_MIN__ نویسه وارد کنید.'
+                            : 'Enter at least __PASSWORD_MIN__ characters.';
+                          showMessage('administratorMessage', message, 'error');
+                          $('adminPassword').focus();
+                          return;
+                        }
                       showMessage('administratorMessage', 'Creating local administrator…');
                       try {
                         const username = $('adminUsername').value.trim();
-                        const password = $('adminPassword').value;
                         const confirmPassword = $('adminConfirm').value;
                         const result = await api('/api/installer/administrator', 'POST', {
                           username, password, confirmPassword
@@ -634,7 +649,9 @@ public final class JaliApplication {
                   </script>
                 </body>
                 </html>
-                """;
+                """
+                .replace("__PASSWORD_MIN__", Integer.toString(Authentication.MIN_NEW_PASSWORD_CODE_POINTS))
+                .replace("__PASSWORD_MAX__", Integer.toString(Authentication.MAX_PASSWORD_CODE_UNITS));
     }
 
     private static LaunchOptions parseArguments(String[] args) {
