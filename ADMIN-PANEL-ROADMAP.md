@@ -1,6 +1,6 @@
 # Jali admin Workbench roadmap
 
-This plan follows the existing Jali Web Ecosystem Workbench on `main` at `1d43c122`. The admin interface uses semantic HTML, CSS, Tailwind CSS and vanilla JavaScript. The engine uses Java 17+, the JDK HTTP server, Maven, Jackson, JDBC with HikariCP, and Microsoft SQL Server with T-SQL migrations.
+The initial Workbench is based on `1d43c122`. The admin interface uses semantic HTML, CSS, Tailwind CSS and vanilla JavaScript. The engine uses Java 17+, the JDK HTTP server, Maven, Jackson, JDBC with HikariCP, and Microsoft SQL Server with T-SQL migrations.
 
 ## Panels and access
 
@@ -26,7 +26,21 @@ java -jar JaliWebEcosystem/target/jali.jar --home /path/to/jali-home
 
 Open `http://127.0.0.1:9090/` from the machine where the engine is running. Connect the installer to a dedicated local System Database and complete its four steps. Keep the chosen Jali home and database credentials outside the Git checkout.
 
-This Cloud desktop has a local SQL Server instance on `127.0.0.1:1433`. Its `JaliSystemDB` was initialized through the web wizard with 11 migrations. The local launcher is `~/.local/bin/jali-local`. Use `status` to check the engine and `build` followed by `restart` to rebuild from `Desktop/jali` and load changes. Its configuration and credentials are under `~/.local/state/jali-dev`.
+The original Cloud desktop used a `jali-local` launcher. On Windows, the local development setup uses the `MSSQL$JALI` service at `127.0.0.1:1433`, and the default Workbench and WebSocket ports are `9090` and `9091`. The private Jali home is `%LOCALAPPDATA%\JaliWebEcosystem\home`.
+
+## Workbench status and release checks
+
+| Area | Local behavior | Verification |
+| --- | --- | --- |
+| Header and workspace | File, Edit, View, Go, Run and Help open under the header. The explorer can be resized with a pointer or keyboard. | Check all six headers in Stage / Production, then check compact menus, focus return, and editor controls at narrow widths. |
+| Editor | Tab accepts a suggestion or indents. Shift+Tab outdents. Escape then Tab exits the editor. Ctrl+M toggles Tab focus navigation. | Check undo after both code completion and block indentation, and run a read-only query on the Stage database. |
+| Local drafts | IndexedDB stores work for the matching account, project, artifact and base version. Commit sends edits to Jali. | Reload an unfinished draft, switch projects during a slow request, and verify that a stale tab cannot overwrite a newer draft. |
+| Connection | The footer measures WebSocket round-trip latency with HTTP fallback and reports browser draft storage separately. | Check a signed-in browser on loopback and confirm that the footer reports WebSocket. |
+| Owner and developers | The local owner manages accounts, password resets and grants. Developers get project-scoped navigation and APIs. | Check live SQL-backed sign-in, mandatory password change, grant replacement, and deactivation. |
+| Backups | Settings supports the folder, interval, retention and on-demand backups of `JaliSystemDB`. | Run an on-demand copy and verify it with SQL Server `RESTORE VERIFYONLY WITH CHECKSUM`. Exercise restore in a separate database before relying on scheduled backups. |
+| Published Web Services | Security settings allow exact HTTP(S) origins for published Production services. | Check allowed and denied origins, preflight, and isolation from the Workbench management origin. |
+
+Before a wider rollout, verify each editor, deployment and administration workflow across the supported browsers and devices. Test recovery of project databases, artifact files, private configuration, and any drafts users need to keep. Review separate SQL identities for provisioning and project work, privileged reauthentication, MFA, audit retention, and TLS and network boundaries appropriate for the deployment.
 
 ## Admin delivery checklist
 
@@ -35,7 +49,7 @@ This Cloud desktop has a local SQL Server instance on `127.0.0.1:1433`. Its `Jal
    - [x] Use backend-confirmed identity for navigation and admin entry points. The Workbench checks `/api/auth/me` on startup.
    - [ ] Cover setup incomplete, signed out, expired session, mandatory password change, and access denied.
 2. **Users & Access**
-   - [ ] Show developer accounts with active state, project access, and focused search and filtering.
+   - [x] Show developer accounts with active state, project access, and focused search and filtering.
    - [ ] Exercise create, edit, temporary-password reset, and deactivate workflows using `/api/admin/users`.
    - [ ] Show the exact project and grants in project permission dialogs. Verify role presets and per-project overrides through `/api/admin/access/roles` and `/api/admin/projects/{projectCode}/members`.
    - [ ] Confirm privileged changes and show the actual server response. Preserve the affected account's history when deactivating it.
@@ -54,7 +68,7 @@ This Cloud desktop has a local SQL Server instance on `127.0.0.1:1433`. Its `Jal
 5. **Release verification**
    - [x] Compile the generated CSS and Maven JAR from the local checkout.
    - [x] Run the local installer on the dedicated local SQL Server database.
-   - [ ] Verify a project-scoped developer in addition to the main administrator.
+   - [x] Verify a project-scoped developer in addition to the main administrator.
    - [x] Verify admin sign-in and sign-out, anonymous access denial, developer accounts and roles views, keyboard dialog behavior, mobile layout, settings save, and server logs.
    - [x] Verify that changing the admin password invalidates two existing sessions and permits a fresh sign-in with the new password.
    - [ ] Test project grants before and after role changes and verify that failed writes preserve data.

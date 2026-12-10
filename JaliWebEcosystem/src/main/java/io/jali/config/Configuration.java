@@ -103,6 +103,8 @@ public final class Configuration {
     private static final String SECURITY_FILE =
             "security.properties";
 
+    private static final String DEFAULT_PRODUCTION_BIND_ADDRESS = "127.0.0.1";
+
 
     // ========================================================
     // PROPERTY VALIDATION
@@ -890,10 +892,14 @@ public final class Configuration {
     }
 
 
+    /** Returns the explicitly configured Production address, with loopback as the default. */
+    public String productionBindAddress() {
+        return getPanelProperty("production.bindAddress", DEFAULT_PRODUCTION_BIND_ADDRESS);
+    }
+
     // ========================================================
     // DEFAULT PANEL CONFIGURATION
     // ========================================================
-
     /**
      * Returns the default panel configuration.
      *
@@ -916,6 +922,7 @@ public final class Configuration {
                 "port",
                 "9090"
         );
+        defaults.put("production.bindAddress", DEFAULT_PRODUCTION_BIND_ADDRESS);
 
 
         // HTTPS configuration

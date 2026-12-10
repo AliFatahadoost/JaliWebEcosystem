@@ -182,7 +182,7 @@ public final class JaliApplication {
                 authentication
         );
         DatabaseBackups databaseBackups = new DatabaseBackups(database);
-        SettingsApi settingsApi = new SettingsApi(authentication, projects, databaseBackups, auditLog);
+        SettingsApi settingsApi = new SettingsApi(authentication, projects, databaseBackups, auditLog, stageRuntime);
         ProjectTemplates projectTemplates = new ProjectTemplates(
                 projects, artifactStore, artifactIndex, database, authentication);
         SystemLogsApi systemLogsApi = new SystemLogsApi(logging, authentication);
@@ -249,7 +249,7 @@ public final class JaliApplication {
             LOGGER.info("Database Explorer: http://127.0.0.1:" + port + "/database");
             LOGGER.info("Production HTTP listener ports: " + stageRuntime.productionPorts()
                     + " (configured per project; bindAddress="
-                    + core.configuration().getPanelProperty("production.bindAddress", "0.0.0.0") + ")");
+                    + core.configuration().productionBindAddress() + ")");
 
             // Keep the main thread alive until the process is stopped.
             shutdownSignal.await();

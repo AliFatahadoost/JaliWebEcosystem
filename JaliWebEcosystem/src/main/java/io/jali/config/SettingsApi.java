@@ -6,9 +6,11 @@ import io.jali.core.Core;
 import io.jali.http.HTTP;
 import io.jali.logging.AuditLog;
 import io.jali.projects.Projects;
+import io.jali.runtime.StageRuntime;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,17 +35,20 @@ public final class SettingsApi implements Core.Subsystem {
     private final Projects projects;
     private final DatabaseBackups backups;
     private final AuditLog auditLog;
+    private final StageRuntime stageRuntime;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile HTTP http;
     private volatile Core core;
 
-    public SettingsApi(Authentication authentication, Projects projects, DatabaseBackups backups, AuditLog auditLog) {
+    public SettingsApi(Authentication authentication, Projects projects, DatabaseBackups backups,
+                       AuditLog auditLog, StageRuntime stageRuntime) {
         this.authentication = Objects.requireNonNull(authentication,
                 "Authentication is required.");
         this.projects = Objects.requireNonNull(projects,
                 "Projects is required.");
         this.backups = Objects.requireNonNull(backups, "Database backups are required.");
         this.auditLog = Objects.requireNonNull(auditLog, "Audit log is required.");
+        this.stageRuntime = Objects.requireNonNull(stageRuntime, "Stage runtime is required.");
     }
 
     @Override
@@ -172,7 +177,12 @@ public final class SettingsApi implements Core.Subsystem {
         Map<String, Object> panel = new LinkedHashMap<>();
         panel.put("port", configuration.getPanelInt("port", 9090));
         panel.put("bindAddress", configuration.getPanelProperty("bindAddress", "127.0.0.1"));
-        panel.put("productionBindAddress", configuration.getPanelProperty("production.bindAddress", "0.0.0.0"));
+        panel.put("productionBindAddress", configuration.productionBindAddress());
+        HTTP.Listener management = core.panelListener();
+        panel.put("managementListener", management == null || !management.isRunning()
+                ? null : listenerAddress(management.address()));
+        panel.put("productionListeners", stageRuntime.productionListenerAddresses().stream()
+                .map(SettingsApi::listenerAddress).toList());
 
         Map<String, Object> security = new LinkedHashMap<>();
         security.put("ipMode", configuration.getSecurityProperty("ipMode", "allowlist"));
@@ -196,6 +206,10 @@ public final class SettingsApi implements Core.Subsystem {
         response.put("security", security);
         response.put("effects", effects);
         return HTTP.Response.json(200, response).withHeader("Cache-Control", "no-store");
+    }
+
+    private static Map<String, Object> listenerAddress(InetSocketAddress address) {
+        return Map.of("address", address.getAddress().getHostAddress(), "port", address.getPort());
     }
 
     @SuppressWarnings("unchecked")

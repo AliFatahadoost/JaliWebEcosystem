@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 
+import java.sql.SQLException;
 import java.time.Instant;
 
 import java.util.ArrayList;
@@ -526,6 +527,7 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
         boolean stageDatabaseCreated = false;
 
         boolean poolsRegistered = false;
+        boolean registeringBindings = false;
 
         Path createdDirectory = null;
 
@@ -754,6 +756,7 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
             // REGISTER ROUTES
             // ----------------------------------------
 
+            registeringBindings = true;
             registerProjectBindings(registered);
 
 
@@ -772,7 +775,7 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
             // ROLLBACK ROUTES
             // ----------------------------------------
 
-            if (code != null) {
+            if (registeringBindings) {
 
                 removeProjectBindings(code);
             }
@@ -1407,8 +1410,17 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
                 + quoteIdentifier(databaseName);
 
 
-        database.executeSystem(sql);
-
+        try {
+            database.executeSystem(sql);
+        } catch (Database.DatabaseException exception) {
+            // SQL Server error 262 is CREATE DATABASE permission denied.
+            if (exception.getCause() instanceof SQLException sqlFailure && sqlFailure.getErrorCode() == 262) {
+                throw new ProjectException("project_database_permission_required",
+                        "Ask the SQL Server administrator to allow the configured Jali login to create the Stage and Production databases for this project.",
+                        exception);
+            }
+            throw exception;
+        }
 
         LOGGER.info(
                 "Created SQL Server database: " + databaseName
@@ -3319,6 +3331,10 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
 
         } catch (ProjectException exception) {
 
+            if ("project_database_permission_required".equals(exception.code())) {
+                return HTTP.Response.json(409, Map.of(
+                        "error", exception.code(), "message", exception.getMessage()));
+            }
             return HTTP.Response.json(
                     409,
                     Map.of(

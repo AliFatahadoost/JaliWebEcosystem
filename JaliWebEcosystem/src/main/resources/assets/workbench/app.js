@@ -44,15 +44,21 @@
   let sessionVersion = 0;
   let localDraftContext = null;
   let artifactSourceRequest = 0;
+  let projectSwitch = null;
+  const draftConfigurationInputs = new Set([
+    'page-context', 'page-authentication-required', 'page-authorization-required',
+    'component-tag-name', 'component-attributes', 'component-access-code'
+  ]);
   let modalTrigger = null;
   let signInPending = false;
   let signInError = '';
   let workbenchBooting = true;
   let workbenchMenuTrigger = null;
+  let hoveredWorkbenchMenuTrigger = null;
   let workbenchSidebarWidth = Math.min(440, Math.max(0, Number(localStorage.getItem('jali-workbench-sidebar-width')) || 0));
   let workbenchSidebarOpen = false;
   let workbenchPaneDrag = null;
-  const pendingAdminActions = new Set(['save-settings','create-dev-user','save-dev-user','save-dev-password','save-user-project-access','create-custom-role','save-custom-role','save-own-password']);
+  const pendingAdminActions = new Set(['save-settings','create-dev-user','save-dev-user','save-dev-password','save-user-project-access','create-custom-role','save-custom-role','save-own-password','new-project-confirm']);
   document.documentElement.dataset.theme = state.theme;
 
   const icons = {
@@ -148,7 +154,7 @@
           <span><strong>Jali</strong><small>${esc(adminCopy('Administration', 'مدیریت'))}</small></span>
         </button>
         <label class="jali-admin-project" for="project-select"><span>${esc(adminCopy('Active project','پروژهٔ فعال'))}</span>
-          <select id="project-select" ${projects.length ? '' : 'disabled'}>
+          <select id="project-select" ${projects.length && !projectSwitch ? '' : 'disabled'}>
             ${projects.map(project => `<option value="${esc(project.code)}" ${state.project === project.code ? 'selected' : ''}>${esc(project.name || project.code)}</option>`).join('') || `<option>${esc(adminCopy('No projects','پروژه‌ای وجود ندارد'))}</option>`}
           </select>
         </label>
@@ -349,7 +355,7 @@
     localDraftContext = workspace ? {
       workspace, artifact, session: sessionVersion, version, versionCreatedAt,
       key: localDraftKey(workspace, artifact.kind, artifact.name, version, versionCreatedAt),
-      status: '', pending: null, operation: null, revision: null, restoring: false
+      status: '', pending: null, operation: null, revision: null, restoring: false, formFields: {}
     } : null;
     return localDraftContext;
   }
@@ -390,7 +396,7 @@
       key, workspace, kind: artifact.kind, name: artifact.name, version, versionCreatedAt,
       files: Object.entries(state.activeFiles), path: state.activeFilePath,
       dependencies: state.dependencies.map(item => ({ kind:item.kind, name:item.name, version:item.version })),
-      purpose: state.pendingArtifactPurpose || '', savedAt: new Date().toISOString()
+      formFields: { ...context.formFields }, purpose: state.pendingArtifactPurpose || '', savedAt: new Date().toISOString()
     };
     flushLocalDraft(context);
   }
@@ -422,6 +428,7 @@
     if (Object.hasOwn(state.activeFiles, draft.path)) state.activeFilePath = draft.path;
     else state.activeFilePath = state.activeFilePaths[0] || null;
     state.dependencies = draft.dependencies;
+    localDraftContext.formFields = draft.formFields || {};
     state.pendingArtifactPurpose = draft.purpose || '';
     state.editorDirty = true;
   }
@@ -468,12 +475,34 @@
     return `<span class="draft-indicator" data-local-draft-status role="status">${esc(localDraftMessage())}</span>`;
   }
 
+  function populateDraftConfigurationInputs() {
+    const context = localDraftContext;
+    if (!draftMatchesEditor(context) || !isArtifactEditing()) return;
+    for (const id of draftConfigurationInputs) {
+      if (!Object.hasOwn(context.formFields, id)) continue;
+      const field = document.getElementById(id);
+      if (!field) continue;
+      const value = context.formFields[id];
+      if (field.type === 'checkbox') field.checked = value === true;
+      else if (typeof value === 'string') field.value = value;
+    }
+  }
+
+  document.addEventListener('input', event => {
+    const field = event.target;
+    const context = localDraftContext;
+    if (!draftConfigurationInputs.has(field.id) || field.disabled
+        || !draftMatchesEditor(context) || !isArtifactEditing() || context.restoring) return;
+    context.formFields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
+    rememberLocalDraft();
+  });
+
   document.addEventListener('change', event => {
     const field = event.target;
     if (!field.matches('input:not([type=password]),select,textarea') || field.disabled
         || !draftMatchesEditor(localDraftContext) || !isArtifactEditing()) return;
     try {
-      if (field.matches('#page-context,#page-authentication-required,#page-authorization-required,#component-tag-name,#component-attributes,#component-access-code')) {
+      if (draftConfigurationInputs.has(field.id)) {
         syncUiArtifactDefinitionFromForm();
       } else if (field.closest('.service-config-card')) {
         const { kind } = state.activeArtifact;
@@ -482,7 +511,7 @@
       } else return;
       rememberLocalDraft();
     } catch {
-      // Incomplete configuration remains editable. Only save validated source definitions.
+      // The raw Page and Component field is saved separately until the definition can be validated.
     }
   });
 
@@ -570,7 +599,7 @@
   function downloadLocalDraft(draft) {
     const payload = JSON.stringify({
       artifact: draft.name, kind: draft.kind, baseVersion: draft.version, files: Object.fromEntries(draft.files),
-      dependencies: draft.dependencies, purpose: draft.purpose
+      dependencies: draft.dependencies, formFields: draft.formFields || {}, purpose: draft.purpose
     }, null, 2);
     const url = URL.createObjectURL(new Blob([payload], { type:'application/json' }));
     const link = document.createElement('a');
@@ -674,7 +703,7 @@
     </nav>
     <aside class="side-panel" id="workbench-sidebar" aria-label="${esc(adminCopy('Workspace explorer', 'کاوشگر فضای کاری'))}">
       <div class="side-heading"><span>${esc(adminCopy('JALI WORKSPACE', 'فضای کاری Jali'))}</span></div>
-      <div class="project-chooser"><div class="project-badge" aria-hidden="true">J</div><div class="project-chooser-meta"><label for="project-select"><small>${projectLabel}</small></label><select id="project-select">${projects.map(p=>`<option value="${esc(p.code)}"${state.project===p.code?' selected':''}>${esc(p.code)}</option>`).join('')}</select></div></div>
+      <div class="project-chooser"><div class="project-badge" aria-hidden="true">J</div><div class="project-chooser-meta"><label for="project-select"><small>${projectLabel}</small></label><select id="project-select"${projectSwitch?' disabled':''}>${projects.map(p=>`<option value="${esc(p.code)}"${state.project===p.code?' selected':''}>${esc(p.code)}</option>`).join('')}</select></div></div>
       <div class="nav-scroll">${visibleGroups.map(group=>`<section class="nav-group">
         <div class="nav-group-title" role="heading" aria-level="2">${esc(state.locale==='fa'?group.groupFa:group.group)}</div>
         ${group.items.map(([id,label,icon])=>`<button type="button" class="nav-link ${state.view===id?'active':''}"${state.view===id?' aria-current="page"':''} data-view="${id}">${ico(icon,16)}<span>${tr(id,label)}</span>${id==='vc' && dirtyCount > 0 ? `<i class="dirty-pill">${dirtyCount}</i>` : ''}</button>`).join('')}
@@ -1418,9 +1447,12 @@
       || (view==='db-code' && (!state.dbCodeEditable || state.dbEnv!=='STAGE' || !permissionAllows('db:write') || !permissionAllows('db:execute')));
     const extension = state.activeFilePath?.split('.').pop().toLowerCase();
     const language = kind === 'sql' ? 'sql' : ({html:'html', htm:'html', css:'css', js:'javascript', mjs:'javascript', java:'java', json:'json'})[extension];
-    const help = adminCopy('Use Control Space for suggestions. Use the arrow keys to select, Tab to insert, or Escape to dismiss.', 'برای پیشنهادها از کنترل و فاصله استفاده کنید. با کلیدهای جهت‌نما انتخاب کنید، با تب درج کنید و با اسکیپ ببندید.');
+    const help = adminCopy(
+      'Control Space opens suggestions. Select with the arrow keys, then press Tab or Enter to insert. Tab indents, and Shift Tab outdents. Press Escape then Tab to leave the editor, or Control M to toggle focus navigation.',
+      'کنترل و فاصله پیشنهادها را باز می‌کند. با کلیدهای جهت‌نما انتخاب کنید و با تب یا اینتر درج کنید. تب تورفتگی را زیاد می‌کند و شیفت و تب آن را کم می‌کند. برای خروج از ویرایشگر ابتدا اسکیپ و سپس تب را بزنید یا با کنترل و M حالت جابه‌جایی تمرکز را تغییر دهید.'
+    );
     return `<div class="editor-canvas" data-kind="${kind}"><div class="line-gutter" id="editor-gutter"></div><pre class="syntax-layer" id="syntax-layer" aria-hidden="true"></pre>
-      <textarea id="code-input" ${readOnly?'readonly':''} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" data-editor-language="${language || ''}" aria-label="${esc(adminCopy('Code editor','ویرایشگر کد'))}"${readOnly || !language ? '' : ' aria-autocomplete="list" aria-controls="editor-suggestion-options" aria-describedby="editor-completion-help"'}>${esc(sample)}</textarea>
+      <textarea id="code-input" ${readOnly?'readonly':''} spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" data-editor-language="${language || ''}" aria-label="${esc(adminCopy('Code editor','ویرایشگر کد'))}"${readOnly ? '' : ' aria-describedby="editor-completion-help"'}${readOnly || !language ? '' : ' aria-autocomplete="list" aria-controls="editor-suggestion-options"'}>${esc(sample)}</textarea>
       <p id="editor-completion-help" class="editor-assistive">${esc(help)}</p><p id="editor-suggestion-status" class="editor-assistive" role="status"></p>
       <div id="suggestion-list" class="suggestion-list hidden"><div id="editor-suggestion-title" class="suggestion-head"></div><div id="editor-suggestion-options" role="listbox" aria-labelledby="editor-suggestion-title"></div></div></div>`;
   }
@@ -1429,7 +1461,7 @@
     const composer = readOnly
       ? `<div class="notice-box">This access profile can inspect pinned dependencies but cannot change them.</div>`
       : `<div class="dep-search-box">${ico('search',14)}<input id="dep-search" placeholder="Search pages & components..." value="${esc(state.depSearch)}"><kbd>⌘ K</kbd></div><div class="dep-search-results" id="dep-results"><small class="list-caption">AVAILABLE ARTIFACTS</small>${renderDepResults()}</div><div class="dep-version-pick" id="dep-version-pick">${state.depCandidate?renderVersionPicker():`<div class="dep-empty">Select an artifact to choose its version.</div>`}</div>`;
-    return `<aside class="dependency-panel"><div class="dep-panel-head"><div><b>DEPENDENCIES</b><small>Pin exact artifact versions</small></div><button class="icon-btn tiny" data-action="close-deps">×</button></div>${composer}<div class="dep-pinned"><div class="dep-pinned-head"><b>PINNED IN THIS PAGE</b><span>${state.dependencies.length}</span></div>${state.dependencies.map((d,i)=>`<div class="pinned-item"><span class="type-mini">${d.kind==='component'?'C':'P'}</span><span><b>${esc(d.name)}</b><small>${esc(d.version)}</small></span>${readOnly?'':`<button class="icon-btn tiny" data-action="remove-dep" data-index="${i}">×</button>`}</div>`).join('') || '<div class="dep-empty">No dependencies selected.</div>'}</div><div class="dep-footer"><span>Dependency manifest generated by Jali</span></div></aside>`;
+    return `<aside class="dependency-panel"><div class="dep-panel-head"><div><b>DEPENDENCIES</b><small>Pin exact artifact versions</small></div><button type="button" class="icon-btn tiny" data-action="close-deps" aria-label="${esc(adminCopy('Close dependencies','بستن وابستگی‌ها'))}">${ico('close',13)}</button></div>${composer}<div class="dep-pinned"><div class="dep-pinned-head"><b>PINNED IN THIS PAGE</b><span>${state.dependencies.length}</span></div>${state.dependencies.map((d,i)=>`<div class="pinned-item"><span class="type-mini">${d.kind==='component'?'C':'P'}</span><span><b>${esc(d.name)}</b><small>${esc(d.version)}</small></span>${readOnly?'':`<button class="icon-btn tiny" data-action="remove-dep" data-index="${i}">×</button>`}</div>`).join('') || '<div class="dep-empty">No dependencies selected.</div>'}</div><div class="dep-footer"><span>Dependency manifest generated by Jali</span></div></aside>`;
   }
   function renderDepResults() {
     const q=state.depSearch.toLowerCase(); const items=dependencyCatalog.filter(d=>d.name.toLowerCase().includes(q));
@@ -1458,6 +1490,7 @@
     const js = paths.filter(p => p.toLowerCase().endsWith('.js') || p.toLowerCase().endsWith('.mjs'));
     const other = paths.filter(p => !/\.(html|htm|css|js|mjs)$/i.test(p));
     const activePath = state.activeFilePath || html[0] || allPaths[0] || '';
+    const sourceExplorerOpen = state.builderExplorerOpen ?? !activePath;
     let pageMeta = {};
     let componentMeta = {};
     try { pageMeta = JSON.parse(state.activeFiles?.['page.json'] || '{}'); } catch (_) { pageMeta = {}; }
@@ -1489,8 +1522,9 @@
         ? 'Import CSS Lib' : '';
     return `${pageHead('UI Builder','Create Pages with one HTML entry point, multiple CSS / JavaScript files, shared CSS libraries and reusable project Components.',
       `<span class="env-label stage-label">● STAGE SOURCE</span>${localDraftButton()}${canWrite?btn('New '+(kind==='page'?'page':'component'),'new-artifact','primary','plus'):chip('READ ONLY','muted')}`)}
-      <div class="builder-layout">
-        <aside class="builder-explorer">
+      <div class="builder-layout" data-builder-explorer-open="${sourceExplorerOpen}">
+        <button type="button" class="tool-btn builder-explorer-toggle" data-builder-explorer-toggle aria-controls="builder-source-explorer" aria-expanded="${sourceExplorerOpen}">${ico('explorer',15)}${esc(adminCopy('Source files','فایل‌های منبع'))}</button>
+        <aside class="builder-explorer" id="builder-source-explorer" aria-label="${esc(adminCopy('Source files','فایل‌های منبع'))}">
           <div class="builder-explorer-head"><b>${esc(state.project)}</b><button type="button" class="icon-btn tiny" data-action="builder-refresh" aria-label="${esc(adminCopy('Refresh UI Builder files', 'تازه‌سازی فایل‌های ویرایشگر رابط'))}">${ico('refresh',13)}</button></div>
           <div class="builder-tabs"><button class="${kind==='page'?'active':''}" data-action="builder-kind" data-kind="page">Pages</button><button class="${kind==='component'?'active':''}" data-action="builder-kind" data-kind="component">Components</button></div>
           <div class="builder-search"><input id="builder-search" type="search" value="${esc(state.builderSearch || '')}" placeholder="Search pages and source files…"></div>
@@ -1509,8 +1543,8 @@
         <section class="builder-main">
           <div class="builder-tabs"><button class="${kind==='page'?'active':''}" data-action="builder-kind" data-kind="page">Pages</button><button class="${kind==='component'?'active':''}" data-action="builder-kind" data-kind="component">Components</button><span class="flex-spacer"></span>${selected&&canWrite?btn('Dependencies','open-deps','secondary','branch'):''}${selected ? (editing ? btn('Discard','discard-artifact','secondary','close')+btn('Commit','commit-artifact','primary','check') : (canWrite ? btn('Edit Code','edit-artifact','primary','edit') : chip('READ ONLY','muted'))) : ''}</div>
           ${pageConfiguration}${componentConfiguration}
-          <div class="editor-tabs-row"><div class="open-file-tab active"><span class="file-ext ${activePath.endsWith('.html')?'html':activePath.endsWith('.css')?'css':'js'}">${activePath.endsWith('.html')?'H':activePath.endsWith('.css')?'{}':'JS'}</span>${esc(activePath || 'No file selected')}<span class="tab-unsaved">${state.editorDirty&&editing?'●':''}</span></div><div class="editor-crumbs">${esc(state.project)} <span>›</span> ${kind==='page'?'pages':'components'} <span>›</span> ${esc(selected?.name || '—')} <span>›</span> ${esc(activePath)}</div></div>
-          <div class="editor-toolbar"><span class="file-title"><b>${esc(selected?.name || 'Select a Page or Component')}</b><small>${kind.toUpperCase()} FOLDER · ${esc(state.project)} · STAGE</small></span><div class="toolbar-right">${btn('Suggestions','show-suggestions','tool-btn')}${editing && importLabel?btn(importLabel,'suggest-shared-import','tool-btn'):''}${btn('Format','format-code','tool-btn')}${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}<span class="editor-lock-label">${editing?'● EDITING':'⌑ READ ONLY'}</span></div></div>
+          <div class="editor-tabs-row"><div class="open-file-tab active" title="${esc(activePath)}"><span class="file-ext ${activePath.endsWith('.html')?'html':activePath.endsWith('.css')?'css':'js'}" aria-hidden="true">${activePath.endsWith('.html')?'H':activePath.endsWith('.css')?'{}':'JS'}</span><span class="builder-file-tab-label" dir="auto">${esc(activePath || adminCopy('No file selected','فایلی انتخاب نشده است'))}</span><span class="tab-unsaved" aria-hidden="true">${state.editorDirty&&editing?'●':''}</span></div><div class="editor-crumbs">${esc(state.project)} <span>›</span> ${kind==='page'?'pages':'components'} <span>›</span> ${esc(selected?.name || '—')} <span>›</span> ${esc(activePath)}</div></div>
+          <div class="editor-toolbar"><span class="file-title"><b>${esc(selected?.name || 'Select a Page or Component')}</b><small>${kind.toUpperCase()} FOLDER · ${esc(state.project)} · STAGE</small></span><div class="toolbar-right">${btn('Suggestions','show-suggestions','tool-btn')}${editing && importLabel?btn(importLabel,'suggest-shared-import','tool-btn'):''}${editing?chip('EDITING','warning'):chip('READ ONLY','muted')}<span class="editor-lock-label">${editing?'● EDITING':'⌑ READ ONLY'}</span></div></div>
           <div class="main-editor-area">${selected && activePath ? editorSurface(activePath.endsWith('.css')?'component':activePath.endsWith('.js')||activePath.endsWith('.mjs')?'component':'page','ui') : `<div class="empty-object"><div class="empty-icon">${ico('code',28)}</div><h2>Select a source folder</h2><p>Choose a Page or Component. Each contains one HTML entry point and any number of CSS / JavaScript files.</p></div>`}</div>
           ${selected && html.length!==1 ? `<div class="notice-box warning">This source folder currently has ${html.length} HTML files. Jali Pages and Components require exactly one HTML entry point before a new version can be committed.</div>` : ''}<div class="editor-bottom-meta">${localDraftIndicator()}<span class="flex-spacer"></span><span>UTF-8</span></div>
         </section>${state.showDeps?renderDependencyPanel(!editing):''}
@@ -2127,8 +2161,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const raw=await response.text();let payload=null;try{payload=raw?JSON.parse(raw):null;}catch(_){}
     if(!response.ok) throw new Error(payload?.message||payload?.error||`Import failed (HTTP ${response.status}).`);
     const createdCode=payload?.project?.code||fields.code;
-    state.project=createdCode;state.templateFile=null;
-    await refreshWorkspace();
+    state.templateFile=null;
+    await switchWorkspaceProject(createdCode);
     state.view='templates';render();
     toast(payload?.message||`Project ${createdCode} imported successfully.`,'success');
   }
@@ -2620,7 +2654,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         ${btn('Save appearance','save-preferences','primary','check')}`;
     } else if (active === 'Network & Ports') {
       content = `<h2>Network & Ports</h2><p>Control the project Production listener bind interface and the login IP policy.</p>
-        <div class="settings-row"><div><b>Production bind address</b><small>IPv4 or IPv6 literal. Changing this requires a Jali restart so listeners can be rebound.</small></div><input id="setting-production-bind" class="setting-input mono" value="${esc(server.productionBindAddress || '0.0.0.0')}" placeholder="0.0.0.0"></div>
+        <div class="settings-row"><div><b>Production bind address</b><small>IPv4 or IPv6 literal. Changing this requires a Jali restart so listeners can be rebound.</small></div><input id="setting-production-bind" class="setting-input mono" value="${esc(server.productionBindAddress || '127.0.0.1')}" placeholder="127.0.0.1"></div>
         <div class="settings-row"><div><b>Login IP policy</b><small>Allow any IP to attempt login or require an allowlist match before credential checks.</small></div><select id="setting-ip-mode"><option value="allowlist" ${security.ipMode==='allowlist'?'selected':''}>Allowlist only</option><option value="all" ${security.ipMode==='all'?'selected':''}>All IPs may attempt login</option></select></div>
         <div class="notice-box warning">This policy controls whether an IP may attempt authentication. It does not grant project access; developer authentication and RBAC still apply. The local main administrator remains loopback-only.</div>`;
     } else if (active === 'Security') {
@@ -2953,39 +2987,76 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
   }
 
-  function renderServers() {
-    if (isAdminView()) return renderAdminServers();
-    const project = state.projectInfo || projects.find(item => item.code === state.project) || {};
-    const prodPort = Number(project.prodPort ?? project.ProdPort ?? 0);
-    let prodContext = String(project.prodContext ?? project.ProdContext ?? '/').trim() || '/';
-    if (!prodContext.startsWith('/')) prodContext = `/${prodContext}`;
-    if (prodContext !== '/' && !prodContext.endsWith('/')) prodContext += '/';
-    const productionAddress = Number.isInteger(prodPort) && prodPort > 0
-      ? `http://${window.location.hostname}:${prodPort}${prodContext}` : 'Not configured';
-    const productionRow = state.project ? `<tr><td><b>${esc(state.project)} Production</b></td><td class="mono">${esc(productionAddress)}</td><td>Dedicated project HTTP listener</td><td>${prodPort>0?chip('AUTO-MANAGED','success'):chip('NOT CONFIGURED','warning')}</td><td>${prodPort>0?'Jali binds the configured Production port and retries if it is temporarily unavailable.':'Configure a Production port in Projects.'}</td></tr>` : '';
-    return `${pageHead('Servers','Management, Stage preview and dedicated Production application listeners.',`<button class="secondary" disabled title="Additional server registry is not implemented yet">Add server · planned</button>`)}<section class="workbench-panel table-panel"><div class="panel-title"><div><b>Runtime listeners</b><small>Project listeners are managed automatically by Jali.</small></div>${chip('LOCAL ENGINE','info')}</div><table class="data-table"><thead><tr><th>SERVER</th><th>ADDRESS</th><th>ROLE</th><th>STATUS</th><th>HEALTH</th></tr></thead><tbody><tr><td><b>Jali Management</b></td><td class="mono">127.0.0.1:9090</td><td>Control plane</td><td>${chip('ONLINE','success')}</td><td>Healthy</td></tr>${state.project?`<tr><td><b>${esc(state.project)} Stage</b></td><td class="mono">127.0.0.1:9090/stage/${esc(state.project)}</td><td>Shared-listener Stage preview</td><td>${chip('ROUTE ACTIVE','success')}</td><td>Serves committed ACTIVE versions automatically</td></tr>${productionRow}`:'<tr><td colspan="5">Select a project to see its Stage and Production listener settings.</td></tr>'}</tbody></table></section><div class="notice-box">Production binds to each project's configured Production port on <code>production.bindAddress</code> (default <code>0.0.0.0</code>). It serves only explicitly promoted versions. Listener start/stop and bind failures are recorded in the Jali startup log. This batch provides HTTP; HTTPS for project listeners remains a separate TLS configuration task.</div>`;
+  function listenerAddress(address, port) {
+    if (!address || !port) return '—';
+    const host = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address;
+    return `${host}:${port}`;
   }
 
-  function renderAdminServers() {
+  function renderServers() {
+    const owner = isAdminView();
+    const title = adminCopy('Servers', 'سرورها');
+    const panel = owner ? state.settingsConfig?.panel : null;
+    const productionListeners = panel?.productionListeners;
+    const hasSnapshot = Array.isArray(productionListeners);
+    const management = panel?.managementListener;
+    const unconfigured = adminCopy('Not configured', 'پیکربندی نشده');
+    const unbound = adminCopy('Not bound', 'شنونده فعال نیست');
     const project = state.projectInfo || projects.find(item => item.code === state.project);
     const productionPort = Number(project?.prodPort);
     const productionConfigured = Number.isInteger(productionPort) && productionPort > 0 && productionPort <= 65535;
-    const stage = project?.stageContext || (project?.code ? `/stage/${project.code}` : '');
-    const rows = [
-      ['Jali Management', window.location.host, 'Control plane', 'Current connection']
-    ];
-    if (project) {
-      rows.push([`${project.code} Stage`, stage, 'Stage preview', 'Configured route']);
-      rows.push([`${project.code} Production`, productionConfigured ? `${window.location.hostname}:${productionPort}${project.prodContext || '/'}` : '—', 'Dedicated listener', productionConfigured ? 'Configured port' : 'Port unavailable']);
+    const rows = [];
+
+    if (owner) {
+      const bound = management ? listenerAddress(management.address, management.port)
+        : panel && 'managementListener' in panel ? unbound : '—';
+      rows.push([
+        adminCopy('Management', 'مدیریت'), listenerAddress(panel?.bindAddress, panel?.port), bound
+      ]);
     }
-    return `${adminHeading(adminCopy('Servers','سرورها'), adminCopy('Review the management listener and the selected project’s runtime configuration.','شنوندهٔ مدیریت و پیکربندی اجرای پروژهٔ انتخاب‌شده را بررسی کنید.'), `<button type="button" class="secondary" data-view="logs">${ico('terminal',16)}${esc(adminCopy('Open server logs','باز کردن گزارش‌های سرور'))}</button>`)}
-      <section class="workbench-panel table-panel"><table class="data-table"><thead><tr><th>Listener</th><th>Address or route</th><th>Role</th><th>Configuration</th></tr></thead><tbody>
-        ${rows.map(([name,address,role,configuration])=>`<tr><td><strong>${esc(name)}</strong></td><td class="mono">${esc(address)}</td><td>${esc(role)}</td><td>${esc(configuration)}</td></tr>`).join('')}
-      </tbody></table></section>
-      ${project ? '' : `<p class="notice-box">${esc(adminCopy('Select a project to see its Stage and Production configuration.','برای مشاهدهٔ پیکربندی Stage و Production، پروژه‌ای انتخاب کنید.'))}</p>`}`;
+    if (project) {
+      const stageRoute = project.stageContext || `/stage/${project.code}`;
+      const productionRoute = project.prodContext || '/';
+      const name = project.name || project.code;
+      rows.push([
+        `${name} · ${adminCopy('Stage', 'مرحله')}`, stageRoute,
+        adminCopy('Shared management listener', 'شنوندهٔ مشترک مدیریت')
+      ]);
+      const bound = hasSnapshot && productionListeners.find(listener => listener.port === productionPort);
+      const configured = panel?.productionBindAddress
+        ? listenerAddress(panel.productionBindAddress, productionPort)
+        : `${adminCopy('Port', 'درگاه')} ${productionPort}`;
+      rows.push([
+        `${name} · ${adminCopy('Production', 'انتشار')}`,
+        productionConfigured ? `${configured} · ${productionRoute}` : unconfigured,
+        bound ? listenerAddress(bound.address, bound.port) : productionConfigured && hasSnapshot ? unbound : '—'
+      ]);
+    }
+
+    const description = owner
+      ? adminCopy('Compare the configured addresses with the sockets bound by the local engine.', 'نشانی‌های پیکربندی‌شده را با شنونده‌های فعال موتور محلی مقایسه کنید.')
+      : adminCopy('Review the selected project’s Stage and Production routes.', 'مسیرهای مرحله و انتشار پروژهٔ انتخاب‌شده را بررسی کنید.');
+    const heading = owner ? adminHeading(title, description,
+      `${btn(esc(adminCopy('Refresh listeners', 'تازه‌سازی شنونده‌ها')), 'refresh-settings', 'secondary', 'refresh')}
+      <button type="button" class="secondary" data-view="logs">${ico('terminal', 16)}${esc(adminCopy('Open server logs', 'باز کردن گزارش‌های سرور'))}</button>`)
+      : pageHead('Servers', description);
+    const loadStatus = !owner || panel ? '' : state.settingsError
+      ? `<p class="notice-box warning" role="alert">${esc(state.settingsError)}</p>`
+      : `<p class="notice-box" role="status">${esc(adminCopy('Loading listener status…', 'در حال بارگیری وضعیت شنونده‌ها…'))}</p>`;
+    return `${heading}${loadStatus}
+      ${rows.length ? `<section id="server-listeners" class="workbench-panel table-panel server-listeners" tabindex="0" aria-label="${esc(adminCopy('Runtime listeners', 'شنونده‌های اجرا'))}">
+        <table class="data-table"><thead><tr>
+          <th scope="col">${esc(adminCopy('Listener or route', 'شنونده یا مسیر'))}</th>
+          <th scope="col">${esc(adminCopy('Configured address or route', 'نشانی یا مسیر پیکربندی‌شده'))}</th>
+          ${owner ? `<th scope="col">${esc(adminCopy('Local binding', 'اتصال محلی'))}</th>` : ''}
+        </tr></thead><tbody>${rows.map(([name, configured, bound]) => `<tr><th scope="row">${esc(name)}</th><td><bdi>${esc(configured)}</bdi></td>${owner ? `<td><bdi>${esc(bound)}</bdi></td>` : ''}</tr>`).join('')}</tbody></table>
+      </section>` : ''}
+      ${project ? '' : `<p class="notice-box">${esc(adminCopy('Select a project to see its Stage and Production routes.', 'برای مشاهدهٔ مسیرهای مرحله و انتشار، پروژه‌ای انتخاب کنید.'))}</p>`}
+      ${owner && hasSnapshot ? `<p class="notice-box">${esc(adminCopy('A bound socket confirms a listener in this process. Route health and external reachability are unmeasured.', 'اتصال سوکت نشان می‌دهد این فرایند یک شنونده دارد. سلامت مسیر و دسترسی بیرونی اندازه‌گیری نشده‌اند.'))}</p>` : ''}`;
   }
 
   function renderView() {
+    if (projectSwitch) return `<p class="notice-box" role="status">${esc(adminCopy('Opening project…','در حال باز کردن پروژه…'))}</p>`;
     state.showDeps = !!state.showDeps;
     switch(state.view){
       case 'dashboard':return renderDashboard(); case 'projects':return renderProjects(); case 'templates':return renderTemplates(); case 'database':return renderDatabase(); case 'ui':return renderUiBuilder(); case 'services':return renderServices(); case 'libraries':return renderSharedLibraries(); case 'vc':return renderVc(); case 'deploy':return renderDeploy(); case 'files':return renderFiles(); case 'docs':return renderDocs(); case 'users':return renderUsers(); case 'security':return renderSecurity(); case 'servers':return renderServers(); case 'logs':return renderServerLogs(); case 'settings':return renderSettings(); case 'search':return renderSearch();
@@ -3018,6 +3089,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if(state.view==='login') { $('#app').innerHTML=renderLogin(); return; }
     if(state.view==='installation') { $('#app').innerHTML=renderInstall(); return; }
     renderShell();
+    populateDraftConfigurationInputs();
     updateConnectionStatus();
     scheduleConnectionCheck();
   }
@@ -3397,7 +3469,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       case 'open-stage': case 'open-prod': return Boolean(state.project);
       case 'run-query': return Boolean(state.project) && canOpenView('database');
       case 'test-service': return canOpenView('services');
-      case 'format-sql': return state.view === 'database' && Boolean($('#code-input:not([readonly])'));
+      case 'format-sql': return canFormatSqlEditor($('#code-input'));
       case 'undo': case 'redo': return Boolean($('#code-input:not([readonly])'));
       default: return true;
     }
@@ -3445,6 +3517,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function closeWorkbenchMenu(restoreFocus = false) {
     const trigger = workbenchMenuTrigger;
     workbenchMenuTrigger = null;
+    hoveredWorkbenchMenuTrigger = null;
     if (!trigger?.isConnected) return;
     trigger.setAttribute('aria-expanded','false');
     $('#workbench-header-menu').hidden = true;
@@ -3497,12 +3570,31 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   document.addEventListener('click', event => {
     const trigger = event.target.closest('[data-workbench-menu]');
     if (trigger) {
+      if (event.detail && hoveredWorkbenchMenuTrigger === trigger) {
+        hoveredWorkbenchMenuTrigger = null;
+        return;
+      }
       if (workbenchMenuTrigger === trigger) closeWorkbenchMenu(true);
       else openWorkbenchMenu(trigger);
       return;
     }
     const category = event.target.closest('[data-workbench-menu-category]');
     if (category && workbenchMenuTrigger) openWorkbenchMenu(workbenchMenuTrigger,category.dataset.workbenchMenuCategory);
+  });
+
+  document.addEventListener('pointerover', event => {
+    if (event.pointerType !== 'mouse' || !workbenchMenuTrigger) return;
+    const trigger = event.target.closest('[role="menubar"] [data-workbench-menu]');
+    if (!trigger || trigger === workbenchMenuTrigger) return;
+    openWorkbenchMenu(trigger);
+    hoveredWorkbenchMenuTrigger = trigger;
+  });
+
+  document.addEventListener('pointerout', event => {
+    if (!hoveredWorkbenchMenuTrigger || event.pointerType !== 'mouse') return;
+    if (hoveredWorkbenchMenuTrigger.contains(event.target) && !hoveredWorkbenchMenuTrigger.contains(event.relatedTarget)) {
+      hoveredWorkbenchMenuTrigger = null;
+    }
   });
 
   document.addEventListener('focusin', event => {
@@ -3654,6 +3746,14 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (workbenchSidebarOpen && event.target.closest('.workbench-sidebar-backdrop')) setWorkbenchSidebarOpen(false,true);
   });
 
+  document.addEventListener('click', event => {
+    const toggle = event.target.closest('[data-builder-explorer-toggle]');
+    if (!toggle) return;
+    state.builderExplorerOpen = toggle.getAttribute('aria-expanded') !== 'true';
+    toggle.setAttribute('aria-expanded',String(state.builderExplorerOpen));
+    toggle.closest('.builder-layout').dataset.builderExplorerOpen = String(state.builderExplorerOpen);
+  });
+
   window.addEventListener('resize',()=>{
     const sidebar = $('#workbench-sidebar');
     if (sidebar) updateWorkbenchPaneValue(sidebar);
@@ -3684,7 +3784,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       case 'toggle-theme': closeModal(true); applyTheme(state.theme==='dark'?'light':'dark'); return;
       case 'toggle-navbar': closeModal(true); updateAppearancePreference('navbarSide',state.navbarSide==='left'?'right':'left'); render(); return;
       case 'refresh-workspace': closeModal(true); await refreshWorkspace(); render(); toast('Workspace refreshed.','success'); return;
-      case 'format-sql': closeModal(true); if ($('#code-input')) { const input=$('#code-input'); input.value=formatSqlText(input.value); input.dispatchEvent(new Event('input',{bubbles:true})); } else toast('Open the SQL editor before formatting a query.','info'); return;
+      case 'format-sql': closeModal(true); formatActiveSqlEditor(); return;
       case 'undo': case 'redo':
         closeModal(true);
         if (state.view==='database' && state.dbObjectTab==='query') restoreQueryHistory(value);
@@ -3692,7 +3792,16 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         return;
       case 'docs-ecosystem': closeModal(true); state.docsMode='ecosystem'; await setView('docs'); return;
       case 'docs-project': closeModal(true); state.docsMode='project'; await setView('docs'); return;
-      case 'shortcuts': openModal('Workbench keyboard shortcuts',`<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>P</kbd><span>Open command center</span></div><div><kbd>Ctrl</kbd> + <kbd>Space</kbd><span>Open code / SQL suggestions when supported</span></div><div><kbd>Enter</kbd><span>Run a workspace search or select a command</span></div><div><kbd>Esc</kbd><span>Close the current dialog or command list</span></div></div>`,btn('Close','close-modal','secondary')); return;
+      case 'shortcuts': openModal('Workbench keyboard shortcuts',`<div class="shortcut-list">
+        <div><kbd>Ctrl</kbd> + <kbd>P</kbd><span>Open command center</span></div>
+        <div><kbd>Ctrl</kbd> + <kbd>Space</kbd><span>Open editor suggestions</span></div>
+        <div><kbd>Tab</kbd><span>Accept the visible suggestion or indent</span></div>
+        <div><kbd>Shift</kbd> + <kbd>Tab</kbd><span>Outdent in the editor</span></div>
+        <div><kbd>Esc</kbd> then <kbd>Tab</kbd><span>Move focus out of the editor</span></div>
+        <div><kbd>Ctrl</kbd> + <kbd>M</kbd><span>Toggle whether Tab moves focus</span></div>
+        <div><kbd>Enter</kbd><span>Run a workspace search or select a command</span></div>
+        <div><kbd>Esc</kbd><span>Close the current dialog or command list</span></div>
+      </div>`,btn('Close','close-modal','secondary')); return;
       default:
         if (value.startsWith('search:')) { closeModal(true); state.workspaceSearch=value.slice(7); await setView('search'); return; }
         toast('Command is not available in the current workspace.','warning');
@@ -3738,6 +3847,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function setView(view) {
+    if (projectSwitch) return;
     if(view!=='logs') stopServerLogsPolling();
     if (!view || !canOpenView(view)) {
       toast('Your current project role does not grant access to this module.','warning');
@@ -3766,6 +3876,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         const failure = outcomes.find(item => item.status === 'rejected');
         if (failure) state.projectDocsError = failure.reason?.message || 'Documentation source unavailable.';
         render();
+      } else if (view === 'servers' && state.userInfo?.administrator) {
+        try { await loadSettings(); } catch (_) { }
+        if (state.view === 'servers') render();
       } else if (view === 'settings' || view === 'security') {
         if (view === 'settings' && state.settingsSection === databaseBackupSection) {
           await requestDatabaseBackup();
@@ -3863,8 +3976,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       gutter.innerHTML=Array.from({length:count},(_,i)=>`<span class="${line===i+1?'error-line-number':''}">${i+1}</span>`).join('');
     };
     input.addEventListener('input',event=>{
+      if (editorTabEscapeInput === input) editorTabEscapeInput = null;
       renderSyntax();
-      if (!event.isComposing && !insertingEditorCompletion) maybeSuggest(input);
+      if (!event.isComposing && !applyingEditorEdit) maybeSuggest(input);
       if(state.view==='database' && state.dbObjectTab==='query'){
         const tab=activeQueryTab();
         if(tab.sql!==input.value){if(!tab.restoring){tab.undo=tab.undo||[];tab.redo=tab.redo||[];tab.undo.push(tab.sql||'');if(tab.undo.length>state.dbQueryHistoryLimit)tab.undo.shift();tab.redo=[];}tab.sql=input.value;tab.result=null;tab.error='';tab.diagnosticLine=0;}
@@ -3888,6 +4002,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     input.addEventListener('compositionstart', hideSuggestions);
     input.addEventListener('compositionend', () => maybeSuggest(input));
     input.addEventListener('blur', event => {
+      if (editorTabEscapeInput === input) editorTabEscapeInput = null;
       if (!$('#suggestion-list')?.contains(event.relatedTarget)) hideSuggestions();
     });
     $('#editor-suggestion-options')?.addEventListener('pointerdown', event => {
@@ -3906,7 +4021,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         if(state.view==='database'&&state.dbDetailTab==='definition'&&state.dbCodeEditable){e.preventDefault();restoreDbCodeHistory('redo');return;}
       }
       if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&state.view==='database'&&state.dbObjectTab==='query'){e.preventDefault();runDatabaseQuery();return;}
-      handleEditorCompletionKey(e, input);
+      handleEditorKey(e, input);
     });
     renderSyntax(); refreshSqlEditorControls();
   }
@@ -3956,7 +4071,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     tab.restoring=false;
   }
   let editorCompletion = null;
-  let insertingEditorCompletion = false;
+  let applyingEditorEdit = false;
+  let editorTabMovesFocus = false;
+  let editorTabEscapeInput = null;
+  const editorTabWidth = 4;
 
   function canCompleteIn(input) {
     return Boolean(input?.dataset.editorLanguage && !input.readOnly && !input.disabled);
@@ -4193,7 +4311,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
     const label = ({sql:'SQL Server', javascript:'JavaScript', java:'Java', html:'HTML', css:'CSS', json:'JSON'})[session.context.language];
     $('#editor-suggestion-title').textContent = adminCopy(label + ' suggestions', 'پیشنهادهای ' + label);
-    status.textContent = adminCopy(session.items.length + ' suggestions. Tab inserts the selected suggestion.', session.items.length + ' پیشنهاد. با کلید تب پیشنهاد انتخاب‌شده درج می‌شود.');
+    status.textContent = editorTabMovesFocus
+      ? adminCopy(session.items.length + ' suggestions. Use the arrow keys to select and Enter to insert.', session.items.length + ' پیشنهاد. با کلیدهای جهت‌نما انتخاب کنید و با اینتر درج کنید.')
+      : adminCopy(session.items.length + ' suggestions. Tab inserts the selected suggestion.', session.items.length + ' پیشنهاد. با کلید تب پیشنهاد انتخاب‌شده درج می‌شود.');
     options.innerHTML = session.items.map((item, index) => {
       const kind = ({object:'▦', column:'C', keyword:'SQL', function:'ƒ', symbol:'S'})[item.kind] || '•';
       return `<button id="editor-option-${index}" type="button" role="option" tabindex="-1" data-action="insert-suggestion" data-value="${esc(item.insertText)}"><span class="suggestion-kind" aria-hidden="true">${kind}</span><b>${esc(item.label)}</b><small>${esc(item.detail || '')}</small></button>`;
@@ -4226,33 +4346,100 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (status) status.textContent = '';
   }
 
-  function handleEditorCompletionKey(event, input) {
-    if (!canCompleteIn(input)) return;
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'Space') {
+  function handleEditorKey(event, input) {
+    if (input.readOnly || input.disabled) return;
+    if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.code === 'KeyM') {
       event.preventDefault();
+      if (event.repeat) return;
+      editorTabMovesFocus = !editorTabMovesFocus;
+      editorTabEscapeInput = null;
+      hideSuggestions();
+      $('#editor-suggestion-status').textContent = editorTabMovesFocus
+        ? adminCopy('Tab moves focus.', 'تب تمرکز را جابه‌جا می‌کند.')
+        : adminCopy('Tab indents or accepts suggestions.', 'تب تورفتگی ایجاد می‌کند یا پیشنهاد را می‌پذیرد.');
+      return;
+    }
+    if (canCompleteIn(input) && (event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'Space') {
+      event.preventDefault();
+      editorTabEscapeInput = null;
       showSuggestions(input, true);
       return;
     }
     if (event.key === 'Escape') {
       if (editorCompletion) event.preventDefault();
       hideSuggestions();
+      editorTabEscapeInput = input;
       return;
     }
 
     const session = editorCompletion;
-    if (event.key === 'Tab' && event.shiftKey) { hideSuggestions(); return; }
-    if (!editorCompletionCurrent(session) || !session.items.length || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const hasSuggestions = editorCompletionCurrent(session) && session.items.length > 0;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Tab') {
+      const moveFocus = editorTabMovesFocus || editorTabEscapeInput === input;
+      editorTabEscapeInput = null;
+      if (moveFocus) { hideSuggestions(); return; }
+
+      event.preventDefault();
+      if (!event.shiftKey && hasSuggestions) insertSuggestion(session.items[session.selected].insertText);
+      else {
+        hideSuggestions();
+        indentEditorSelection(input, event.shiftKey);
+      }
+      return;
+    }
+    if (event.key !== 'Shift') editorTabEscapeInput = null;
+    if (!hasSuggestions || event.shiftKey) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const offset = event.key === 'ArrowDown' ? 1 : -1;
       session.userSelected = true;
       selectEditorSuggestion(session, (session.selected + offset + session.items.length) % session.items.length);
-    } else if (event.key === 'Tab' || (event.key === 'Enter' && session.userSelected)) {
+    } else if (event.key === 'Enter' && session.userSelected) {
       event.preventDefault();
       insertSuggestion(session.items[session.selected].insertText);
     } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
       hideSuggestions();
     }
+  }
+
+  function indentEditorSelection(input, outdent) {
+    const { value, selectionStart, selectionEnd, selectionDirection } = input;
+    const lineStart = selectionStart === 0 ? 0 : value.lastIndexOf('\n', selectionStart - 1) + 1;
+    if (!outdent && selectionStart === selectionEnd) {
+      let column = 0;
+      for (const character of value.slice(lineStart, selectionStart)) {
+        column += character === '\t' ? editorTabWidth - column % editorTabWidth : 1;
+      }
+      const spaces = ' '.repeat(editorTabWidth - column % editorTabWidth);
+      applyEditorTextEdit(input, spaces, selectionStart, selectionEnd);
+      return;
+    }
+
+    // Keep an unselected line out of the block when the range ends at its start.
+    const lastSelectedCharacter = Math.max(selectionStart, selectionEnd - 1);
+    const nextBreak = value.indexOf('\n', lastSelectedCharacter);
+    const lineEnd = nextBreak === -1 ? value.length : nextBreak;
+    const lines = value.slice(lineStart, lineEnd).split('\n');
+    const prefix = outdent ? '' : ' '.repeat(editorTabWidth);
+    const edits = [];
+    let offset = lineStart;
+    const replacement = lines.map(line => {
+      const remove = outdent ? (line.match(/^(?: {0,3}\t| {1,4})/)?.[0].length || 0) : 0;
+      if (prefix || remove) edits.push({ offset, remove });
+      offset += line.length + 1;
+      return prefix + line.slice(remove);
+    }).join('\n');
+    if (!edits.length) return;
+
+    function adjustPosition(position) {
+      return edits.reduce((adjusted, edit) => {
+        if (position < edit.offset) return adjusted;
+        return adjusted + prefix.length - Math.min(edit.remove, position - edit.offset);
+      }, position);
+    }
+    applyEditorTextEdit(input, replacement, lineStart, lineEnd,
+      adjustPosition(selectionStart), adjustPosition(selectionEnd), selectionDirection);
   }
 
   function insertSuggestion(value) {
@@ -4274,22 +4461,27 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
 
     hideSuggestions();
+    const caret = insertStart + caretOffset;
+    applyEditorTextEdit(input, text, insertStart, end, caret);
+  }
+
+  function applyEditorTextEdit(input, text, start, end, nextStart = start + text.length, nextEnd = nextStart, direction = 'none') {
     input.focus({ preventScroll:true });
-    input.setSelectionRange(insertStart, end);
-    insertingEditorCompletion = true;
+    input.setSelectionRange(start, end);
+    applyingEditorEdit = true;
     try {
-      // Use the browser edit transaction so Ctrl+Z can undo the insertion in source editors.
+      // Use the browser edit transaction so source editors can undo the operation.
       let inputSent = false;
       const trackInput = () => { inputSent = true; };
       input.addEventListener('input', trackInput, { once:true });
       let edited = false;
-      try { edited = document.execCommand('insertText', false, text); } catch { /* Older browsers use the range fallback. */ }
+      try { edited = document.execCommand(text ? 'insertText' : 'delete', false, text); } catch { /* Older browsers use the range fallback. */ }
       input.removeEventListener('input', trackInput);
-      if (!edited && !inputSent) input.setRangeText(text, insertStart, end, 'end');
+      if (!edited && !inputSent) input.setRangeText(text, start, end, 'end');
       if (!inputSent) input.dispatchEvent(new Event('input', { bubbles:true }));
-      input.setSelectionRange(insertStart + caretOffset, insertStart + caretOffset);
+      input.setSelectionRange(nextStart, nextEnd, direction);
     } finally {
-      insertingEditorCompletion = false;
+      applyingEditorEdit = false;
     }
   }
 
@@ -4420,6 +4612,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (!user || state.userInfo?.username !== user.username) {
       sessionVersion += 1;
       localDraftContext = null;
+      projectSwitch = null;
       stopConnectionChecks();
       connectionSocketPort = undefined;
       Object.assign(connection, { state: 'checking', transport: null, latency: null, checkedAt: null });
@@ -4453,8 +4646,80 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     return state.installerStatus;
   }
 
+  function preserveWorkspaceEdits() {
+    saveActiveQueryDraft();
+    const context = localDraftContext;
+    const input = $('#code-input');
+    const path = state.activeFilePath;
+    if (input && !input.readOnly && path && draftMatchesEditor(context) && isArtifactEditing()
+        && state.activeFiles[path] !== input.value) {
+      state.activeFiles[path] = input.value;
+      rememberLocalDraft();
+    }
+    return context;
+  }
+
+  function resetWorkspaceProject(code, projectInfo) {
+    if (state.project === code) {
+      state.projectInfo = projectInfo;
+      return;
+    }
+    preserveWorkspaceEdits();
+    artifactSourceRequest += 1;
+    localDraftContext = null;
+    artifacts.length = 0;
+    dependencyCatalog.length = 0;
+    Object.assign(state, {
+      project: code, projectInfo, projectPermissions: [], projectDocs: null, projectDocsProject: '', projectDocsError: '',
+      activeArtifact: null, activeFiles: {}, activeFilePaths: [], activeFilePath: null, sourceLoaded: false,
+      editorEditable: false, serviceEditable: false, libraryEditable: false, editorDirty: false, pendingArtifactPurpose: '',
+      showDeps: false, dependencies: [], dependencyGraph: null, vcVersions: [], vcOpenTabs: [], vcCodeFiles: {}, vcCodeVersion: null,
+      dbActualName: '', dbSelectedObject: null, dbSelectedDeleted: false, dbSelectedColumns: [], dbSelectedRows: null,
+      dbQueryTabs: null, activeDbQueryTabId: '', nextDbQueryId: 1, queryResult: null, queryError: '', dbCodeEditable: false,
+      filePath: [], fileEntries: [], fileHistory: [], fileFuture: [], selectedFile: null
+    });
+    if (!projectSwitch && $('#code-input')) render();
+  }
+
+  async function switchWorkspaceProject(code) {
+    if (projectSwitch || !code || state.project === code) return false;
+    const previous = { code: state.project, info: state.projectInfo };
+    const draft = preserveWorkspaceEdits();
+    const switching = { session: sessionVersion };
+    projectSwitch = switching;
+    render();
+    try {
+      await draft?.operation;
+      if (projectSwitch !== switching || switching.session !== sessionVersion) return false;
+      if (draft && ['failed','conflict'].includes(draft.status) && state.editorDirty) {
+        toast(adminCopy('Local edits could not be saved. Copy or commit them before switching projects.',
+          'ویرایش‌های محلی ذخیره نشدند. قبل از تغییر پروژه از آن‌ها کپی بگیرید یا ثبتشان کنید.'), 'warning');
+        return false;
+      }
+      resetWorkspaceProject(code, projects.find(project => project.code === code) || null);
+      await refreshWorkspace();
+      if (projectSwitch !== switching || switching.session !== sessionVersion) return false;
+      if (!canOpenView(state.view)) state.view = 'dashboard';
+      if (state.view === 'files') await loadFileDirectory().catch(() => {});
+      return projectSwitch === switching && switching.session === sessionVersion;
+    } catch (error) {
+      if (projectSwitch === switching && switching.session === sessionVersion) {
+        resetWorkspaceProject(previous.code, previous.info);
+        state.view = 'dashboard';
+      }
+      throw error;
+    } finally {
+      if (projectSwitch === switching) {
+        projectSwitch = null;
+        render();
+      }
+    }
+  }
+
   async function refreshProjects(keepCurrent = true) {
+    const session = sessionVersion;
     const result = await jaliApi('/api/projects');
+    if (session !== sessionVersion) return [];
     const rows = Array.isArray(result?.projects) ? result.projects : [];
     projects.splice(0, projects.length, ...rows.map(p => ({
       code:p.code, name:p.name, active:p.active, prodPort:p.prodPort, stagePort:p.stagePort,
@@ -4468,21 +4733,22 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
     let selected = keepCurrent ? projects.find(p=>p.code===state.project) : null;
     if (!selected) selected = projects[0] || null;
-    if (selected) {
-      state.project = selected.code;
-      state.projectInfo = selected;
-    } else {
-      state.project = '';
-      state.projectInfo = null;
-    }
+    resetWorkspaceProject(selected?.code || '', selected);
     return rows;
   }
 
   async function refreshArtifacts() {
     if (!state.project) { artifacts.splice(0); dependencyCatalog.splice(0); return []; }
+    const project = state.project;
+    const session = sessionVersion;
     let result;
-    try { result = await jaliApi(`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts?limit=200`); }
-    catch (error) { artifacts.splice(0); dependencyCatalog.splice(0); state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; throw error; }
+    try { result = await jaliApi(`/api/projects/${encodeURIComponent(project)}/vc/artifacts?limit=200`); }
+    catch (error) {
+      if (project !== state.project || session !== sessionVersion) return [];
+      artifacts.splice(0); dependencyCatalog.splice(0); state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null;
+      throw error;
+    }
+    if (project !== state.project || session !== sessionVersion) return [];
     const rows = Array.isArray(result?.artifacts) ? result.artifacts : [];
     artifacts.splice(0, artifacts.length, ...rows.map(a=>({
       kind:a.kind, name:a.name, activeVersion:a.activeVersion || a.active?.version || null,
@@ -4607,10 +4873,14 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   async function refreshProjectPermissions() {
     if (state.userInfo?.administrator) { state.projectPermissions=['*']; return state.projectPermissions; }
     if (!state.project) { state.projectPermissions=[]; return state.projectPermissions; }
+    const project = state.project;
+    const session = sessionVersion;
     try {
-      const result = await jaliApi(`/api/authorization/projects/${encodeURIComponent(state.project)}/permissions`);
+      const result = await jaliApi(`/api/authorization/projects/${encodeURIComponent(project)}/permissions`);
+      if (project !== state.project || session !== sessionVersion) return [];
       state.projectPermissions = Array.isArray(result?.permissions) ? result.permissions : [];
     } catch (error) {
+      if (project !== state.project || session !== sessionVersion) return [];
       state.projectPermissions=[];
       if (error.status !== 403) console.warn('Project permissions could not be loaded:', error);
     }
@@ -6432,11 +6702,115 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }catch(error){toast(error.message,'error');}
   }
 
+  function canFormatSqlEditor(input) {
+    return Boolean(input?.dataset.editorLanguage === 'sql' && !input.readOnly && !input.disabled && activeSqlEditorMode());
+  }
+
+  function formatActiveSqlEditor() {
+    const input = $('#code-input');
+    if (!canFormatSqlEditor(input)) {
+      toast(adminCopy('Open an editable SQL editor to format a query.', 'برای قالب‌بندی، ویرایشگر قابل تغییر SQL را باز کنید.'), 'info');
+      return;
+    }
+    const { text, edits } = formatSqlText(input.value);
+    if (!edits.length) return;
+
+    const movePosition = position => {
+      let offset = 0;
+      for (const edit of edits) {
+        if (position <= edit.start) break;
+        if (position < edit.end) return edit.start + offset + Math.min(position - edit.start, edit.text.length);
+        offset += edit.text.length - (edit.end - edit.start);
+      }
+      return position + offset;
+    };
+    const selectionStart = movePosition(input.selectionStart);
+    const selectionEnd = movePosition(input.selectionEnd);
+    hideSuggestions();
+    applyEditorTextEdit(input, text, 0, input.value.length, selectionStart, selectionEnd, input.selectionDirection);
+  }
+
   function formatSqlText(sql) {
-    const tokens=['SELECT','FROM','WHERE','LEFT JOIN','RIGHT JOIN','INNER JOIN','FULL JOIN','ON','GROUP BY','ORDER BY','HAVING','UNION','UNION ALL','OFFSET','FETCH NEXT','VALUES','SET','AND','OR'];
-    let output=String(sql||'').trim();
-    for(const token of tokens){const re=new RegExp('\\s+\\b'+token.replace(/ /g,'\\s+')+'\\b','gi');output=output.replace(re,'\\n'+token);}
-    return output.replace(/,\\s*/g,',\\n    ').replace(/\\n{3,}/g,'\\n\\n')+'\\n';
+    const clause = /(?:SELECT|FROM|WHERE|GROUP[ \t]+BY|ORDER[ \t]+BY|HAVING|UNION|EXCEPT|INTERSECT|OFFSET|FETCH[ \t]+NEXT)\b/iy;
+    const batchHead = /[ \t]*GO\b/iy;
+    const lineBreak = sql.match(/\r\n|[\n\r]/)?.[0] || '\n';
+    const edits = [];
+    let depth = 0;
+    let lineStart = 0;
+    let lineHasText = false;
+    let cursor = 0;
+    while (cursor < sql.length) {
+      const character = sql[cursor];
+      const next = sql[cursor + 1];
+      if (character === ' ' || character === '\t') {
+        const start = cursor++;
+        while (sql[cursor] === ' ' || sql[cursor] === '\t') cursor++;
+        clause.lastIndex = cursor;
+        batchHead.lastIndex = lineStart;
+        // Avoid turning a leading GO identifier into a standalone batch separator.
+        if (depth === 0 && lineHasText && clause.test(sql) && !batchHead.test(sql)) {
+          edits.push({ start, end:cursor, text:lineBreak });
+          lineHasText = false;
+        }
+        continue;
+      }
+      if (character === '\n' || character === '\r') {
+        lineHasText = false;
+        lineStart = ++cursor;
+        continue;
+      }
+
+      lineHasText = true;
+      const start = cursor;
+      if (character === '-' && next === '-') {
+        cursor += 2;
+        while (cursor < sql.length && sql[cursor] !== '\r' && sql[cursor] !== '\n') cursor++;
+      } else if (character === '/' && next === '*') {
+        cursor = sqlBlockCommentEnd(sql, cursor + 2);
+      } else if (character === "'" || character === '"' || character === '[') {
+        cursor = sqlQuotedTextEnd(sql, cursor + 1, character === '[' ? ']' : character);
+      } else {
+        if (character === '(') depth++;
+        if (character === ')') depth = Math.max(0, depth - 1);
+        cursor++;
+      }
+      if (cursor - start > 1) {
+        let last = cursor - 1;
+        while (last >= start && sql[last] !== '\r' && sql[last] !== '\n') last--;
+        if (last >= start) lineStart = last + 1;
+      }
+    }
+
+    const parts = [];
+    let start = 0;
+    for (const edit of edits) {
+      parts.push(sql.slice(start, edit.start), edit.text);
+      start = edit.end;
+    }
+    parts.push(sql.slice(start));
+    return { text:parts.join(''), edits };
+  }
+
+  function sqlBlockCommentEnd(sql, cursor) {
+    let nesting = 1;
+    while (cursor < sql.length && nesting > 0) {
+      const pair = sql.slice(cursor, cursor + 2);
+      if (pair === '/*' || pair === '*/') {
+        nesting += pair === '/*' ? 1 : -1;
+        cursor += 2;
+      } else cursor++;
+    }
+    return cursor;
+  }
+
+  function sqlQuotedTextEnd(sql, cursor, delimiter) {
+    while (cursor < sql.length) {
+      const end = sql.indexOf(delimiter, cursor);
+      if (end === -1) return sql.length;
+      if (sql[end + 1] !== delimiter) return end + 1;
+      cursor = end + 2;
+    }
+    return cursor;
   }
 
   async function selectVcArtifact(kind,name) {
@@ -6667,7 +7041,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const action=e.target.closest('[data-action]');
     if (!action) return;
     const a=action.dataset.action;
-    const intercept=new Set(['menu-file','menu-edit','menu-view','menu-go','menu-run','menu-help','execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','clear-developer-filters','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
+    const intercept=new Set(['execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','clear-developer-filters','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
     if (!intercept.has(a) && !['open-deps','close-deps','remove-dep'].includes(a)) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
     const pending = pendingAdminActions.has(a);
@@ -6752,15 +7126,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
           if (!state.userInfo?.administrator) { toast('Only the local administrator can archive projects.','error'); break; }
           if (!window.confirm(`Archive project ${code}? Its SQL databases will be preserved.`)) break;
           await jaliApi(`/api/projects/${encodeURIComponent(code)}`,{method:'DELETE'});
-          if (state.project===code) { state.activeArtifact=null;state.activeFiles={};state.activeFilePaths=[];state.activeFilePath=null;state.vcVersions=[];state.dependencies=[]; }
           await refreshWorkspace();render();toast(`Project ${code} archived. Its SQL databases were not deleted.`,'success');break;
         }
         case 'select-project':
-          saveActiveQueryDraft();
-          state.project=action.dataset.code; state.dbActualName=''; state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.vcVersions=[]; state.dependencies=[]; state.dbSelectedObject=null; state.dbSelectedDeleted=false; state.dbSelectedColumns=[]; state.dbSelectedRows=null; state.queryResult=null; state.queryError='';
-          state.dbQueryTabs=null; state.activeDbQueryTabId=null; state.nextDbQueryId=2; ensureQueryTabs();
-          state.filePath=[]; state.fileEntries=[]; state.fileHistory=[]; state.fileFuture=[];
-          await refreshWorkspace(); if(!canOpenView(state.view)) state.view='dashboard'; render(); toast(`Project context changed to ${state.project}`,'success'); break;
+          if (await switchWorkspaceProject(action.dataset.code)) toast(`Project context changed to ${state.project}`,'success');
+          break;
         case 'project-workspace': {
           await refreshProjectPermissions();
           const workspace = ['ui', 'services', 'database', 'vc', 'libraries', 'deploy', 'files', 'docs'].find(canOpenView);
@@ -6851,8 +7221,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         }
         case 'create-service-folder': createServiceFolder(); break;
         case 'confirm-source-commit': await commitCurrentArtifact(); break;
-        case 'open-deps': state.showDeps=true; render(); break;
-        case 'close-deps': state.showDeps=false; render(); break;
+        case 'open-deps': state.showDeps=true; render(); $('[data-action="close-deps"]')?.focus(); break;
+        case 'close-deps': state.showDeps=false; render(); $('[data-action="open-deps"]')?.focus(); break;
         case 'remove-dep': {
           const index = Number(action.dataset.index);
           if (!Number.isInteger(index) || index < 0 || index >= state.dependencies.length
@@ -6959,7 +7329,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'redo-query': restoreQueryHistory('redo'); break;
         case 'undo-db-code': restoreDbCodeHistory('undo'); break;
         case 'redo-db-code': restoreDbCodeHistory('redo'); break;
-        case 'format-sql': { const input=$('#code-input');if(input){input.value=formatSqlText(input.value);input.dispatchEvent(new Event('input',{bubbles:true}));}break; }
+        case 'format-sql': formatActiveSqlEditor(); break;
         case 'add-db-schema': openSchemaSqlDraft(); break;
         case 'db-open-query': await switchDatabaseWorkspaceTab('query'); break;
         case 'open-stage': openStageInNewTab(); break;
@@ -7030,8 +7400,19 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
           const stageContext=$('#new-project-stage-context')?.value?.trim()||'';
           const prodContext=$('#new-project-prod-context')?.value?.trim()||'';
           if(!code||!name||!stagePort||!prodPort||!stageContext||!prodContext){toast('Complete all required project fields.','warning');break;}
-          const result=await jaliApi('/api/projects',{method:'POST',body:JSON.stringify({code,name,stagePort,prodPort,stageContext,prodContext,rootPage:'Home'})});
-          closeModal(true);state.project=code;state.activeArtifact=null;state.activeFiles={};state.activeFilePaths=[];state.activeFilePath=null;state.vcVersions=[];state.dependencies=[];await refreshWorkspace();render();toast(`Project ${result.project?.code || code} created.`,'success');break;
+          let result;
+          try {
+            result = await jaliApi('/api/projects', { method:'POST', body:JSON.stringify({code,name,stagePort,prodPort,stageContext,prodContext,rootPage:'Home'}) });
+          } catch (error) {
+            if (error.payload?.error !== 'project_database_permission_required') throw error;
+            toast(adminCopy('The SQL Server administrator needs to authorize creation of the Stage and Production databases. Your project details are still here.', 'مدیر SQL Server باید اجازهٔ ساخت پایگاه‌های دادهٔ مرحله و پروداکشن را بدهد. اطلاعات واردشدهٔ پروژه حفظ شده است.'), 'error');
+            break;
+          }
+          const createdCode = result.project?.code || code;
+          closeModal(true);
+          await switchWorkspaceProject(createdCode);
+          toast(`Project ${createdCode} created.`,'success');
+          break;
         }
         case 'template-export': await exportProjectTemplate(); break;
         case 'template-import': await importProjectTemplate(); break;
@@ -7115,12 +7496,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   document.addEventListener('change', async e => {
     if(e.target.id==='project-select') {
-      saveActiveQueryDraft(); state.project=e.target.value; state.projectDocs=null; state.projectDocsProject=''; state.projectDocsError=''; state.dbQueryTabs=null;state.activeDbQueryTabId='';ensureQueryTabs(); state.activeArtifact=null; state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null; state.vcVersions=[]; state.dependencies=[];
-      state.filePath=[]; state.fileHistory=[]; state.fileFuture=[]; state.fileEntries=[]; state.selectedFile=null;
-      await refreshWorkspace();
-      if(!canOpenView(state.view)) state.view='dashboard';
-      if(state.view==='files') { try { await loadFileDirectory(); } catch (_) { } }
-      render();
+      try { await switchWorkspaceProject(e.target.value); }
+      catch (error) { toast(error.message || 'Could not open the selected project.', 'error'); }
     }
     if(e.target.id==='service-procedure') applySelectedProcedure();
   }, true);

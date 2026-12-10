@@ -174,8 +174,7 @@ public final class StageRuntime implements Core.Subsystem {
             this.http = sharedHttp;
             this.registeredRoutes = List.copyOf(added);
             try {
-                this.productionBindAddress = InetAddress.getByName(
-                        core.configuration().getPanelProperty("production.bindAddress", "0.0.0.0"));
+                this.productionBindAddress = InetAddress.getByName(core.configuration().productionBindAddress());
             } catch (java.net.UnknownHostException invalidBindAddress) {
                 throw new IllegalStateException("The configured Production bind address is invalid.", invalidBindAddress);
             }
@@ -239,7 +238,16 @@ public final class StageRuntime implements Core.Subsystem {
 
     /** Returns the Production TCP ports that currently have a live listener. */
     public List<Integer> productionPorts() {
-        return productionListeners.keySet().stream().sorted().toList();
+        return productionListenerAddresses().stream().map(InetSocketAddress::getPort).toList();
+    }
+
+    /** Returns the addresses bound by this engine, without probing route health or network reachability. */
+    public List<InetSocketAddress> productionListenerAddresses() {
+        return productionListeners.values().stream()
+                .filter(HTTP.Listener::isRunning)
+                .map(HTTP.Listener::address)
+                .sorted(Comparator.comparingInt(InetSocketAddress::getPort))
+                .toList();
     }
 
     private void reconcileProductionListenersSafely() {
