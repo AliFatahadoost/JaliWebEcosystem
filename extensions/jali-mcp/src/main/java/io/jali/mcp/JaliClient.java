@@ -115,7 +115,10 @@ final class JaliClient {
                 .timeout(REQUEST_TIMEOUT)
                 .header("Accept", acceptType)
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
-        if (!handbook) request.header("Cookie", "jali_session=" + sessionToken);
+        if (!handbook) {
+            String cookieName = "https".equals(origin.getScheme()) ? "__Host-jali_tls_session" : "jali_session";
+            request.header("Cookie", cookieName + "=" + sessionToken);
+        }
         if (!"GET".equals(method)) request.header("Origin", origin.toString());
         if (body != null) request.header("Content-Type", requestType);
 

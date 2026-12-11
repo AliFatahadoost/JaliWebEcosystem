@@ -76,13 +76,14 @@ record McpPolicy(URI baseUrl, Set<String> allowedTools, Set<String> deniedTools,
 
     private static URI loopbackUrl(String value) {
         URI address = URI.create(value);
-        if (!"http".equals(address.getScheme()) || !"127.0.0.1".equals(address.getHost())
+        if (!Set.of("http", "https").contains(address.getScheme() == null ? "" : address.getScheme())
+                || !"127.0.0.1".equals(address.getHost())
                 || address.getPort() < 1 || address.getPort() > 65535 || address.getUserInfo() != null
                 || address.getRawQuery() != null || address.getRawFragment() != null
                 || (!address.getRawPath().isEmpty() && !"/".equals(address.getRawPath()))) {
-            throw new IllegalArgumentException("baseUrl must be an HTTP origin on 127.0.0.1 with an explicit port.");
+            throw new IllegalArgumentException("baseUrl must be an HTTP or HTTPS origin on 127.0.0.1 with an explicit port.");
         }
-        return URI.create("http://127.0.0.1:" + address.getPort());
+        return URI.create(address.getScheme() + "://127.0.0.1:" + address.getPort());
     }
 
     private static String optionalText(ObjectNode document, String field, String fallback) {
