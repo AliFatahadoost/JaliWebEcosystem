@@ -8,6 +8,8 @@ param(
     [ValidateRange(1, 65535)]
     [int] $PanelPort = 9090,
 
+    [switch] $Https,
+
     [ValidatePattern('^(?-i:JALI_MCP_[A-Z0-9_]{1,55})$')]
     [string] $SessionTokenEnv = 'JALI_MCP_SESSION',
 
@@ -21,7 +23,10 @@ if ($null -ne [Environment]::GetEnvironmentVariable($SessionTokenEnv, $target)) 
 }
 
 $clientCommand = Get-Command $Client -CommandType Application, ExternalScript -ErrorAction Stop | Select-Object -First 1
-$panel = [Uri]("http://127.0.0.1:$PanelPort/")
+if ($Https -and !$PSBoundParameters.ContainsKey('PanelPort')) { $PanelPort = 9443 }
+$scheme = if ($Https) { 'https' } else { 'http' }
+$cookieName = if ($Https) { '__Host-jali_tls_session' } else { 'jali_session' }
+$panel = [Uri]("${scheme}://127.0.0.1:$PanelPort/")
 $requests = @{
     WebSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
     Headers = @{ Origin = $panel.GetLeftPart([UriPartial]::Authority) }
@@ -56,7 +61,7 @@ try {
         $credential = $null
     }
 
-    $cookies = @($requests.WebSession.Cookies.GetCookies($panel) | Where-Object Name -CEQ 'jali_session')
+    $cookies = @($requests.WebSession.Cookies.GetCookies($panel) | Where-Object Name -CEQ $cookieName)
     if ($cookies.Count -ne 1 -or $cookies[0].Value -cnotmatch '^[A-Za-z0-9_-]{32,128}$') {
         throw 'Jali did not return the expected session cookie.'
     }
