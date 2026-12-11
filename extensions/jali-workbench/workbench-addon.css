@@ -1,0 +1,39 @@
+.jali-addon-explorer-toggle, .jali-addon-drawer-backdrop { display: none; }
+.side-panel .nav-group[data-jali-group-collapsed] > .nav-link { display: none; }
+.side-panel [data-action="nav-group"][aria-expanded="false"] { transform: rotate(-90deg); }
+[dir="rtl"] .side-panel [data-action="nav-group"][aria-expanded="false"] { transform: rotate(90deg); }
+.side-panel .side-heading { position: relative; }
+.jali-addon-sidebar-menu {
+  position: absolute;
+  z-index: 8;
+  inset-block-start: 100%;
+  inset-inline-end: 8px;
+  min-inline-size: 9rem;
+  padding: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.jali-addon-sidebar-menu .tool-btn { display: flex; inline-size: 100%; justify-content: flex-start; }
+.docs-article :is(h1, h2, h3)[id^="doc-"] { scroll-margin-block-start: 1rem; }
+
+@media (max-width: 680px) {
+  .workbench[data-jali-addon-layout] .jali-addon-explorer-toggle { display: inline-grid; min-inline-size: 32px; }
+  .workbench[data-jali-addon-layout] .workbench-body { position: relative; }
+  .workbench[data-jali-drawer-open] .side-panel {
+    display: flex;
+    position: absolute;
+    z-index: 35;
+    inset-block: 0;
+    inset-inline-start: 42px;
+    inline-size: min(18rem, calc(100% - 42px));
+    box-shadow: var(--shadow);
+  }
+  .workbench[data-jali-drawer-open] .jali-addon-drawer-backdrop {
+    display: block;
+    position: absolute;
+    z-index: 34;
+    inset: 0;
+    background: #0006;
+  }
+}
