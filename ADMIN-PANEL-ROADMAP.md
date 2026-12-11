@@ -7,8 +7,8 @@ The initial Workbench is based on `1d43c122`. The admin interface uses semantic 
 | Surface | Audience | Scope |
 | --- | --- | --- |
 | Installation | Local installer | Configure SQL Server, review and apply System Database migrations, create the local main administrator, and complete installation. |
-| Administration | Local main administrator | Users & Access, roles, project permissions, Security, Engine Settings, Servers, and Server Logs. |
-| Developer Workbench | Database-backed developer accounts | Assigned projects and authorized Stage and Production features. Developers can change their own password. |
+| Owner Workbench | Local main administrator | Users & Access, roles, project permissions, Security, Security Audit, Engine Settings, Servers, Server Logs, and Database Backup. |
+| Developer Workbench | Database-backed developer accounts | The shared Workbench with assigned projects and permitted Stage and Production workflows. Developers can manage their own sessions and change their password. |
 | Project user experience | Users of each Jali project | A separate project Page built in the UI Builder, with its own identity and authorization design when needed. |
 
 The engine serves the Workbench UI and management APIs on its loopback listener. It runs project Stage and Production on separately configured listeners and databases. The System Database contains platform identities, permissions, sessions, migration history, and project metadata.
@@ -37,10 +37,12 @@ The original Cloud desktop used a `jali-local` launcher. On Windows, the local d
 | Local drafts | IndexedDB stores work for the matching account, project, artifact and base version. Commit sends edits to Jali. | Reload an unfinished draft, switch projects during a slow request, and verify that a stale tab cannot overwrite a newer draft. |
 | Connection | The footer measures WebSocket round-trip latency with HTTP fallback and reports browser draft storage separately. | Check a signed-in browser on loopback and confirm that the footer reports WebSocket. |
 | Owner and developers | The local owner manages accounts, password resets and grants. Developers get project-scoped navigation and APIs. | Check live SQL-backed sign-in, mandatory password change, grant replacement, and deactivation. |
-| Backups | Settings supports the folder, interval, retention and on-demand backups of `JaliSystemDB`. | Run an on-demand copy and verify it with SQL Server `RESTORE VERIFYONLY WITH CHECKSUM`. Exercise restore in a separate database before relying on scheduled backups. |
+| Backups | Settings supports the folder, interval, retention and on-demand backups of `JaliSystemDB`. | Follow the [backup and recovery runbook](docs/RECOVERY.md) for a disposable database restore and a complete recovery drill. |
 | Published Web Services | Security settings allow exact HTTP(S) origins for published Production services. | Check allowed and denied origins, preflight, and isolation from the Workbench management origin. |
 
-Before a wider rollout, verify each editor, deployment and administration workflow across the supported browsers and devices. Test recovery of project databases, artifact files, private configuration, and any drafts users need to keep. Review separate SQL identities for provisioning and project work, privileged reauthentication, MFA, audit retention, and TLS and network boundaries appropriate for the deployment.
+The local administrator can enroll an authenticator and save recovery codes in Account Security. Review the session list there and use Security Audit for access, configuration, backup, and promotion history. Sensitive changes require fresh authentication. Workbench access stays on loopback, and published Web Services have their own origin allowlist and service authorization.
+
+Before a wider rollout, verify the remaining recovery workflows and supported browsers. Configure dedicated SQL Server identities for each deployment, enable owner MFA, and provision TLS and network controls for published routes. Only owner-approved Java revisions and pinned packages may execute. That Java still runs in the engine process. Untrusted Java execution requires an OS-isolated worker.
 
 ## Admin delivery checklist
 

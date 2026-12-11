@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -104,6 +105,9 @@ public final class Configuration {
             "security.properties";
 
     private static final String DEFAULT_PRODUCTION_BIND_ADDRESS = "127.0.0.1";
+
+    private static final String SYSTEM_DATABASE_PASSWORD = "systemDb.pass";
+    private static final Pattern SQL_IDENTITY_PASSWORD = Pattern.compile("sql\\.identity\\.[A-Za-z0-9._-]+\\.password");
 
 
     // ========================================================
@@ -298,6 +302,16 @@ public final class Configuration {
         );
     }
 
+    /** Returns the private panel property names without returning their values. */
+    public Set<String> panelPropertyKeys() {
+        lock.readLock().lock();
+        try {
+            return Set.copyOf(panelProperties.keySet());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
 
     /**
      * Gets an integer panel configuration property.
@@ -349,6 +363,33 @@ public final class Configuration {
                 key,
                 value
         );
+    }
+
+    /** Saves related database settings as a single replacement so retry and rollback use a complete configuration. */
+    public void setSystemDatabaseConnection(String url, String username, String password) throws IOException {
+        Map<String, String> updates = Map.of(
+                "systemDb.url", url, "systemDb.user", username, SYSTEM_DATABASE_PASSWORD, password);
+        updates.forEach(Configuration::validateProperty);
+        lock.writeLock().lock();
+        try {
+            Map<String, String> candidate = new LinkedHashMap<>(panelProperties);
+            candidate.putAll(updates);
+            candidate.put(SYSTEM_DATABASE_PASSWORD, protectSecret(SYSTEM_DATABASE_PASSWORD, password));
+            validateConfiguration(candidate, securityProperties);
+            savePanel(candidate);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /** Replace a legacy password only after the configured database connection succeeds. */
+    public void protectLegacyDatabaseCredentials() throws IOException {
+        lock.writeLock().lock();
+        try {
+            if (containsLegacyDatabaseSecrets(panelProperties)) savePanel(panelProperties);
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
 
@@ -467,10 +508,21 @@ public final class Configuration {
         try {
 
             Map<String, String> properties = panel ? panelProperties : securityProperties;
-            return properties.getOrDefault(
-                    key,
-                    fallback
-            );
+            String value = properties.get(key);
+            if (value == null) return fallback;
+            if (panel && isDatabaseSecret(key) && ProtectedSecrets.isEnvelope(value)) {
+                try {
+                    byte[] clear = ProtectedSecrets.open(key, value);
+                    try {
+                        return new String(clear, StandardCharsets.UTF_8);
+                    } finally {
+                        Arrays.fill(clear, (byte) 0);
+                    }
+                } catch (IOException exception) {
+                    throw new IllegalStateException("A protected database credential cannot be opened. Check the service account and secret provider.", exception);
+                }
+            }
+            return value;
 
         } finally {
 
@@ -511,7 +563,7 @@ public final class Configuration {
                             ? candidatePanel
                             : candidateSecurity;
 
-            candidate.put(key, value);
+            candidate.put(key, panel && isDatabaseSecret(key) ? protectSecret(key, value) : value);
 
 
             validateConfiguration(
@@ -522,13 +574,7 @@ public final class Configuration {
 
             if (panel) {
 
-                saveProperties(
-                        panelFile,
-                        candidatePanel,
-                        "Jali Panel Configuration"
-                );
-
-                panelProperties = candidatePanel;
+                savePanel(candidatePanel);
 
             } else {
 
@@ -584,13 +630,7 @@ public final class Configuration {
 
             if (panel) {
 
-                saveProperties(
-                        panelFile,
-                        candidatePanel,
-                        "Jali Panel Configuration"
-                );
-
-                panelProperties = candidatePanel;
+                savePanel(candidatePanel);
 
             } else {
 
@@ -777,7 +817,8 @@ public final class Configuration {
         }
 
 
-        if (created || defaultsAdded) {
+        if ((created || defaultsAdded)
+                && !(PANEL_FILE.equals(file.getFileName().toString()) && containsLegacyDatabaseSecrets(result))) {
 
             saveProperties(
                     file,
@@ -790,6 +831,50 @@ public final class Configuration {
         applyOwnerOnlyPermissions(file, false);
 
         return result;
+    }
+
+    private void savePanel(Map<String, String> values) throws IOException {
+        Map<String, String> protectedValues = new LinkedHashMap<>(values);
+        for (var entry : protectedValues.entrySet()) {
+            if (isUnprotectedDatabaseSecret(entry)) {
+                validateProperty(entry.getKey(), entry.getValue());
+                entry.setValue(protectSecret(entry.getKey(), entry.getValue()));
+            }
+        }
+        saveProperties(panelFile, protectedValues, "Jali Panel Configuration");
+        panelProperties = protectedValues;
+    }
+
+    private static boolean containsLegacyDatabaseSecrets(Map<String, String> values) {
+        return values.entrySet().stream().anyMatch(Configuration::isUnprotectedDatabaseSecret);
+    }
+
+    private static boolean isUnprotectedDatabaseSecret(Map.Entry<String, String> entry) {
+        return isDatabaseSecret(entry.getKey()) && !entry.getValue().isEmpty() && !ProtectedSecrets.isEnvelope(entry.getValue());
+    }
+
+    private static boolean isDatabaseSecret(String key) {
+        return SYSTEM_DATABASE_PASSWORD.equals(key) || SQL_IDENTITY_PASSWORD.matcher(key).matches();
+    }
+
+    private static String protectSecret(String key, String value) throws IOException {
+        if (value.isEmpty()) return value;
+        byte[] clear = value.getBytes(StandardCharsets.UTF_8);
+        try {
+            String envelope = ProtectedSecrets.seal(key, clear);
+            validateProperty(key, envelope);
+            byte[] roundTrip = ProtectedSecrets.open(key, envelope);
+            try {
+                if (!Arrays.equals(clear, roundTrip) || !value.equals(new String(roundTrip, StandardCharsets.UTF_8))) {
+                    throw new IOException("The protected database credential failed its read-back check.");
+                }
+                return envelope;
+            } finally {
+                Arrays.fill(roundTrip, (byte) 0);
+            }
+        } finally {
+            Arrays.fill(clear, (byte) 0);
+        }
     }
 
 

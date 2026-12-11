@@ -184,7 +184,7 @@ public final class DatabaseMigrations implements Core.Subsystem {
             ensureMigrationHistoryTable();
 
             Map<Integer, AppliedMigration> applied =
-                    loadAppliedMigrations();
+                    loadAppliedMigrations(true);
 
             List<Integer> newlyApplied = new ArrayList<>();
             List<Integer> alreadyApplied = new ArrayList<>();
@@ -261,10 +261,10 @@ public final class DatabaseMigrations implements Core.Subsystem {
                 continue;
             }
 
-            database.executeSystem(statement);
+            database.executeMigration(statement);
         }
 
-        database.updateSystem(
+        database.updateMigration(
                 """
                 INSERT INTO [System].[SchemaMigrations]
                 (
@@ -297,7 +297,7 @@ public final class DatabaseMigrations implements Core.Subsystem {
      */
     private void ensureMigrationHistoryTable() {
 
-        database.executeSystem(
+        database.executeMigration(
                 """
                 IF SCHEMA_ID(N'System') IS NULL
                 BEGIN
@@ -306,7 +306,7 @@ public final class DatabaseMigrations implements Core.Subsystem {
                 """
         );
 
-        database.executeSystem(
+        database.executeMigration(
                 """
                 IF OBJECT_ID(
                     N'[System].[SchemaMigrations]',
@@ -331,21 +331,27 @@ public final class DatabaseMigrations implements Core.Subsystem {
     /**
      * Loads all applied migrations from SQL Server.
      */
-    private Map<Integer, AppliedMigration> loadAppliedMigrations() {
+    private Map<Integer, AppliedMigration> loadAppliedMigrations(boolean applying) {
 
-        List<Map<String, Object>> rows =
-                database.querySystem(
-                        10000,
-                        """
-                        SELECT
-                            Version,
-                            Name,
-                            Checksum,
-                            AppliedAt
-                        FROM [System].[SchemaMigrations]
-                        ORDER BY Version ASC
-                        """
-                );
+        String history = """
+                SELECT Version, Name, Checksum, AppliedAt
+                FROM [System].[SchemaMigrations]
+                ORDER BY Version ASC
+                """;
+        List<Map<String, Object>> rows;
+        if (applying) {
+            rows = database.queryMigration(10000, history);
+        } else {
+            try {
+                rows = database.querySystem(10000, history);
+            } catch (Database.DatabaseException exception) {
+                // A fresh database has no history table. Status must never create it.
+                if (exception.getCause() instanceof java.sql.SQLException sql && sql.getErrorCode() == 208) {
+                    return new LinkedHashMap<>();
+                }
+                throw exception;
+            }
+        }
 
         Map<Integer, AppliedMigration> result =
                 new LinkedHashMap<>();
@@ -391,11 +397,9 @@ public final class DatabaseMigrations implements Core.Subsystem {
 
         synchronized (migrationLock) {
 
-            ensureMigrationHistoryTable();
-
             List<AppliedMigration> result =
                     new ArrayList<>(
-                            loadAppliedMigrations().values()
+                            loadAppliedMigrations(false).values()
                     );
 
             result.sort(
@@ -419,10 +423,8 @@ public final class DatabaseMigrations implements Core.Subsystem {
 
         synchronized (migrationLock) {
 
-            ensureMigrationHistoryTable();
-
             Map<Integer, AppliedMigration> applied =
-                    loadAppliedMigrations();
+                    loadAppliedMigrations(false);
 
             List<MigrationInfo> pending = new ArrayList<>();
 
@@ -490,10 +492,8 @@ public final class DatabaseMigrations implements Core.Subsystem {
 
         synchronized (migrationLock) {
 
-            ensureMigrationHistoryTable();
-
             Map<Integer, AppliedMigration> applied =
-                    loadAppliedMigrations();
+                    loadAppliedMigrations(false);
 
             Map<Integer, Migration> definitions =
                     new LinkedHashMap<>();
@@ -581,10 +581,8 @@ public final class DatabaseMigrations implements Core.Subsystem {
 
         synchronized (migrationLock) {
 
-            ensureMigrationHistoryTable();
-
             Map<Integer, AppliedMigration> applied =
-                    loadAppliedMigrations();
+                    loadAppliedMigrations(false);
 
             int latestApplied = 0;
 

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.jali.artifacts.ArtifactStore;
+import io.jali.authentication.Authentication;
 import io.jali.config.PublishedServiceCors;
 import io.jali.core.Core;
 import io.jali.http.HTTP;
@@ -350,12 +351,13 @@ public final class StageRuntime implements Core.Subsystem {
                     return productionSecuredResponse(HTTP.Response.json(503,
                             Map.of("error", "production_authorization_unavailable")));
                 }
+                HTTP.Request projectRequest = request.withoutCookie(Authentication.SESSION_COOKIE_NAME);
                 WebServices.PageAuthorizationResult authorization =
-                        webServices.authorizeProductionPageForRender(project.code(), request, "", "/",
+                        webServices.authorizeProductionPageForRender(project.code(), projectRequest, "", "/",
                                 true, true, productionVersionMap(snapshot));
                 if (!authorization.allowed()) return productionSecuredResponse(authorizationErrorPage(authorization.status()));
                 return productionSecuredResponse(writeBrowserUpload(projectRoot(project.code()).resolve("production").resolve("writable"),
-                        projectRoot(project.code()), request, contextBase));
+                        projectRoot(project.code()), projectRequest, contextBase));
             }
             if (serviceRoute) {
                 if (webServices == null) {
@@ -381,7 +383,7 @@ public final class StageRuntime implements Core.Subsystem {
                         "No promoted Page is configured for this context."));
             }
             return productionSecuredResponse(serveProductionPage(
-                    project, request, snapshot, page, contextPath));
+                    project, request.withoutCookie(Authentication.SESSION_COOKIE_NAME), snapshot, page, contextPath));
         } catch (StageRuntimeException exception) {
             return productionSecuredResponse(failure(exception));
         } catch (RuntimeException exception) {
@@ -789,10 +791,11 @@ public final class StageRuntime implements Core.Subsystem {
             if (webServices == null) {
                 return securedResponse(HTTP.Response.json(503, Map.of("error", "stage_authorization_unavailable")));
             }
-            HTTP.Response denied = webServices.authorizePageRequest(project.code(), request);
+            HTTP.Request projectRequest = request.withoutCookie(Authentication.SESSION_COOKIE_NAME);
+            HTTP.Response denied = webServices.authorizePageRequest(project.code(), projectRequest);
             if (denied != null) return securedResponse(denied);
             Path root = projectRoot(project.code());
-            return securedResponse(writeBrowserUpload(root.resolve("writable"), root, request,
+            return securedResponse(writeBrowserUpload(root.resolve("writable"), root, projectRequest,
                     "/stage/" + project.code() + "/"));
         } catch (StageRuntimeException exception) {
             return securedResponse(failure(exception));
@@ -1072,7 +1075,8 @@ public final class StageRuntime implements Core.Subsystem {
         String effectiveContext = requestedContext == null ? definition.context() : requestedContext;
         WebServices.PageAuthorizationResult authorization = webServices == null
                 ? new WebServices.PageAuthorizationResult(true, 200, "", html, Set.of())
-                : webServices.authorizePageForRender(project.code(), request, html, effectiveContext,
+                : webServices.authorizePageForRender(project.code(),
+                        request.withoutCookie(Authentication.SESSION_COOKIE_NAME), html, effectiveContext,
                         definition.requiredAuthentication(), definition.requiredAuthorization());
         if (!authorization.allowed()) {
             return authorizationErrorPage(authorization.status());

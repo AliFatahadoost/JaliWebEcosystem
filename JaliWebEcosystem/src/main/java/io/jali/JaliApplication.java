@@ -5,6 +5,7 @@ import io.jali.artifacts.ArtifactStore;
 import io.jali.artifacts.DependencyGraph;
 import io.jali.authentication.Authentication;
 import io.jali.authentication.ConnectionPing;
+import io.jali.authentication.StepUpAuthentication;
 import io.jali.authorization.Authorization;
 import io.jali.authorization.UserAccessManager;
 import io.jali.core.Core;
@@ -18,6 +19,7 @@ import io.jali.http.HTTP;
 import io.jali.installation.Installation;
 import io.jali.config.SettingsApi;
 import io.jali.logging.AuditLog;
+import io.jali.logging.SecurityAuditApi;
 import io.jali.logging.Logging;
 import io.jali.logging.SystemLogsApi;
 import io.jali.projects.Projects;
@@ -114,13 +116,15 @@ public final class JaliApplication {
                 authentication,
                 authorization
         );
+        AuditLog auditLog = new AuditLog(database);
         WebServices webServices = new WebServices(
                 database,
                 projects,
                 artifactStore,
                 dependencyGraph,
                 authentication,
-                authorization
+                authorization,
+                auditLog
         );
         StageRuntime stageRuntime = new StageRuntime(projects, artifactStore, webServices);
         ArtifactIndex artifactIndex = new ArtifactIndex(
@@ -143,7 +147,8 @@ public final class JaliApplication {
                 artifactIndex,
                 database
         );
-        AuditLog auditLog = new AuditLog(database);
+        authentication.setAuditLog(auditLog);
+        SecurityAuditApi securityAuditApi = new SecurityAuditApi(auditLog, authentication);
         DatabaseWorkbench databaseWorkbench = new DatabaseWorkbench(
                 database,
                 authentication,
@@ -174,14 +179,15 @@ public final class JaliApplication {
                 artifactIndex,
                 authentication,
                 authorization,
-                auditLog
+                auditLog,
+                webServices
         );
         Installation installation = new Installation(
                 database,
                 migrations,
                 authentication
         );
-        DatabaseBackups databaseBackups = new DatabaseBackups(database);
+        DatabaseBackups databaseBackups = new DatabaseBackups(database, auditLog);
         SettingsApi settingsApi = new SettingsApi(authentication, projects, databaseBackups, auditLog, stageRuntime);
         ProjectTemplates projectTemplates = new ProjectTemplates(
                 projects, artifactStore, artifactIndex, database, authentication);
@@ -208,6 +214,8 @@ public final class JaliApplication {
         core.registerSubsystem("system-logs-api", systemLogsApi);
         core.registerSubsystem("artifact-index-api", artifactIndexApi);
         core.registerSubsystem("audit-log", auditLog);
+        core.registerSubsystem("security-audit-api", securityAuditApi);
+        core.registerSubsystem("step-up-authentication", new StepUpAuthentication(authentication, authorization, auditLog));
         core.registerSubsystem("database-workbench", databaseWorkbench);
         core.registerSubsystem("database-stage-designer", databaseStageDesigner);
         core.registerSubsystem("user-access-manager", userAccessManager);

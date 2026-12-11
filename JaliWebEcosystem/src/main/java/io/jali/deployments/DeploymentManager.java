@@ -8,10 +8,12 @@ import io.jali.authentication.Authentication.Session;
 import io.jali.authorization.Authorization;
 import io.jali.core.Core;
 import io.jali.database.Database;
+import io.jali.database.DatabaseStageDesigner;
 import io.jali.http.HTTP;
 import io.jali.logging.AuditLog;
 import io.jali.projects.Projects;
 import io.jali.projects.Projects.ProjectInfo;
+import io.jali.webservices.WebServices;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -133,6 +135,7 @@ public final class DeploymentManager implements Core.Subsystem {
     private final Authentication authentication;
     private final Authorization authorization;
     private final AuditLog auditLog;
+    private final WebServices webServices;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ConcurrentHashMap<Long, ReentrantLock> deploymentLocks =
@@ -151,7 +154,8 @@ public final class DeploymentManager implements Core.Subsystem {
             ArtifactIndex artifactIndex,
             Authentication authentication,
             Authorization authorization,
-            AuditLog auditLog
+            AuditLog auditLog,
+            WebServices webServices
     ) {
         this.database = Objects.requireNonNull(database, "Database is required.");
         this.projects = Objects.requireNonNull(projects, "Projects is required.");
@@ -161,6 +165,7 @@ public final class DeploymentManager implements Core.Subsystem {
         this.authentication = Objects.requireNonNull(authentication, "Authentication is required.");
         this.authorization = Objects.requireNonNull(authorization, "Authorization is required.");
         this.auditLog = Objects.requireNonNull(auditLog, "AuditLog is required.");
+        this.webServices = Objects.requireNonNull(webServices, "WebServices is required.");
     }
 
     @Override
@@ -177,11 +182,12 @@ public final class DeploymentManager implements Core.Subsystem {
                 || !dependencyGraph.isRunning()
                 || !artifactIndex.isRunning()
                 || !authentication.isRunning()
-                || !authorization.isRunning()) {
+                || !authorization.isRunning()
+                || !webServices.isRunning()) {
             running.set(false);
             throw new IllegalStateException(
                     "Database, Projects, ArtifactStore, DependencyGraph, ArtifactIndex, "
-                            + "Authentication and Authorization must start before DeploymentManager."
+                            + "Authentication, Authorization and WebServices must start before DeploymentManager."
             );
         }
 
@@ -528,7 +534,7 @@ public final class DeploymentManager implements Core.Subsystem {
             PromotionResult result = promoteArtifactsToProduction(project, List.of(candidate));
             auditLog.record(AuditLog.Severity.INFO, "DEPLOYMENT", "PRODUCTION_ARTIFACT_PROMOTED",
                     session.userId(), actorName(session), project.code(), "ARTIFACT",
-                    kind.id() + "/" + input.name(), "SUCCESS", session.sourceIp(), null,
+                    kind.id() + "/" + input.name(), "SUCCESS", session.sourceIp(), AuditLog.correlationId(request),
                     Map.of("version", activeVersion, "files", result.fileCount(),
                             "databaseObjectsApplied", result.databaseObjectsApplied()));
             return HTTP.Response.json(200, Map.of(
@@ -536,6 +542,8 @@ public final class DeploymentManager implements Core.Subsystem {
                     "kind", kind.id(), "name", input.name(), "version", activeVersion,
                     "fileCount", result.fileCount(), "databaseObjectsApplied", result.databaseObjectsApplied(),
                     "message", "The selected active Stage artifact was promoted to Production."));
+        } catch (ProductionJavaTrustRequired exception) {
+            return productionJavaTrustConflict(exception.candidate);
         } catch (IllegalArgumentException exception) {
             return badRequest("invalid_production_promotion", safeMessage(exception));
         } catch (RuntimeException exception) {
@@ -578,7 +586,7 @@ public final class DeploymentManager implements Core.Subsystem {
             PromotionResult result = promoteArtifactsToProduction(project, candidates);
             auditLog.record(AuditLog.Severity.INFO, "DEPLOYMENT", "PRODUCTION_STAGE_SET_PROMOTED",
                     session.userId(), actorName(session), project.code(), "PROJECT",
-                    project.code(), "SUCCESS", session.sourceIp(), null,
+                    project.code(), "SUCCESS", session.sourceIp(), AuditLog.correlationId(request),
                     Map.of("artifactCount", candidates.size(), "files", result.fileCount(),
                             "databaseObjectsApplied", result.databaseObjectsApplied()));
             return HTTP.Response.json(200, Map.of(
@@ -586,6 +594,8 @@ public final class DeploymentManager implements Core.Subsystem {
                     "artifactCount", candidates.size(), "fileCount", result.fileCount(),
                     "databaseObjectsApplied", result.databaseObjectsApplied(),
                     "message", "The conflict-free active Stage artifact set was promoted. Database rows were not copied."));
+        } catch (ProductionJavaTrustRequired exception) {
+            return productionJavaTrustConflict(exception.candidate);
         } catch (IllegalArgumentException exception) {
             return badRequest("invalid_full_production_promotion", safeMessage(exception));
         } catch (RuntimeException exception) {
@@ -652,6 +662,15 @@ public final class DeploymentManager implements Core.Subsystem {
         return HTTP.Response.json(409, body);
     }
 
+    private static HTTP.Response productionJavaTrustConflict(PromotionCandidate candidate) {
+        return conflict("java_production_trust_required", Map.of(
+                "kind", candidate.kind().id(),
+                "name", candidate.name(),
+                "version", candidate.version(),
+                "environment", "PRODUCTION",
+                "message", "The owner must review and approve this exact Java Module version for Production."));
+    }
+
     private HTTP.Response productionConflictResponse(List<DependencyGraph.DependencyEdge> blockers) {
         List<Map<String, Object>> conflicts = blockers.stream().map(edge -> {
             Map<String, Object> row = new LinkedHashMap<>();
@@ -704,8 +723,24 @@ public final class DeploymentManager implements Core.Subsystem {
         Path productionRoot = projectRoot.resolve("production").normalize();
         if (!productionRoot.startsWith(projectRoot)) throw new IllegalArgumentException("Invalid Production directory.");
         try {
-            Files.createDirectories(productionRoot);
             Map<String, String> currentManifest = readProductionActiveManifest(project);
+            Map<PromotionCandidate, Map<String, byte[]>> reviewedJavaFiles = new LinkedHashMap<>();
+            for (PromotionCandidate candidate : candidates) {
+                if (candidate.kind() != ArtifactStore.ArtifactKind.JAVA_MODULE
+                        || Objects.equals(currentManifest.get(candidate.kind().id() + "|" + candidate.name()),
+                                candidate.version())) {
+                    continue;
+                }
+                Map<String, byte[]> files = artifactStore.readFiles(
+                        project.code(), candidate.kind(), candidate.name(), candidate.version());
+                if (!webServices.isJavaVersionTrusted(
+                        project.code(), candidate.name(), candidate.version(), Database.Environment.PRODUCTION, files)) {
+                    throw new ProductionJavaTrustRequired(candidate);
+                }
+                reviewedJavaFiles.put(candidate, files);
+            }
+
+            Files.createDirectories(productionRoot);
             Map<String, String> nextManifest = new LinkedHashMap<>(currentManifest);
             List<PreparedPromotion> prepared = new ArrayList<>();
             List<String> sqlBatches = new ArrayList<>();
@@ -718,8 +753,10 @@ public final class DeploymentManager implements Core.Subsystem {
                 ArtifactStore.ArtifactVersion version = artifactStore.getVersion(
                         project.code(), candidate.kind(), candidate.name(), candidate.version())
                         .orElseThrow(() -> new IllegalArgumentException("Stage artifact version no longer exists: " + candidate.name()));
-                Map<String, byte[]> files = artifactStore.readFiles(
-                        project.code(), candidate.kind(), candidate.name(), candidate.version());
+                Map<String, byte[]> files = reviewedJavaFiles.get(candidate);
+                if (files == null) {
+                    files = artifactStore.readFiles(project.code(), candidate.kind(), candidate.name(), candidate.version());
+                }
                 String productionRelative = productionRelativeDirectory(candidate.kind());
                 Path artifactBase = productionRoot.resolve(productionRelative).resolve(candidate.name()).normalize();
                 Path versionDirectory = artifactBase.resolve(candidate.version()).normalize();
@@ -926,6 +963,8 @@ public final class DeploymentManager implements Core.Subsystem {
                 validated.add(batch);
                 continue;
             }
+            String scopeError = DatabaseStageDesigner.validateProjectSqlScope(batch);
+            if (scopeError != null) throw new IllegalArgumentException(scopeError);
             java.util.regex.Matcher ddl = java.util.regex.Pattern.compile(
                     "(?is)^\\s*(CREATE|ALTER|DROP)\\s+(?:OR\\s+ALTER\\s+)?(TABLE|SCHEMA|VIEW|FUNCTION|PROC(?:EDURE)?)\\b")
                     .matcher(scrubbed);
@@ -1012,6 +1051,14 @@ public final class DeploymentManager implements Core.Subsystem {
     private record ProductionPromoteRequest(String kind, String name, String version, String justification) { }
     private record ProductionPromoteAllRequest(String confirmProjectCode, String justification) { }
     private record PromotionCandidate(ArtifactStore.ArtifactKind kind, String name, String version) { }
+    private static final class ProductionJavaTrustRequired extends RuntimeException {
+        private final PromotionCandidate candidate;
+
+        private ProductionJavaTrustRequired(PromotionCandidate candidate) {
+            this.candidate = candidate;
+        }
+    }
+
     private record PreparedPromotion(PromotionCandidate candidate, Path artifactBase, Path temporaryDirectory,
                                      Path versionDirectory, Map<String, byte[]> files) { }
     private record PromotionResult(int fileCount, int databaseObjectsApplied) { }

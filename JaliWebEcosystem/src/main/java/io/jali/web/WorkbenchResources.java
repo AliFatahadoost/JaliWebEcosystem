@@ -7,7 +7,10 @@ import io.jali.http.HTTP;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -47,25 +50,31 @@ public final class WorkbenchResources implements Core.Subsystem {
     private static final String ADMIN_STYLE_RESOURCE = "/assets/workbench/admin.css";
     private static final String DOC_EN_RESOURCE = "/assets/docs/jali-ecosystem.en.md";
     private static final String DOC_FA_RESOURCE = "/assets/docs/jali-ecosystem.fa.md";
+    private static final String SCRIPT_NONCE_PLACEHOLDER = "__JALI_WORKBENCH_SCRIPT_NONCE__";
+    private static final SecureRandom NONCE_RANDOM = new SecureRandom();
 
     private static final String CONTENT_SECURITY_POLICY =
-            "default-src 'self'; "
-            + "base-uri 'self'; "
-            + "connect-src 'self'; "
+            "default-src 'none'; "
+            + "base-uri 'none'; "
+            + "connect-src 'self'%s; "
             + "font-src 'self' data:; "
             + "form-action 'self'; "
             + "frame-ancestors 'none'; "
+            + "frame-src 'none'; "
             + "img-src 'self' data: blob:; "
             + "object-src 'none'; "
-            + "script-src 'self'; "
-            + "style-src 'self' 'unsafe-inline'";
+            + "script-src %s; "
+            + "script-src-attr 'none'; "
+            + "style-src 'self'; "
+            + "style-src-attr 'unsafe-inline'; "
+            + "worker-src 'none'";
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ConnectionPing connectionPing;
 
     private volatile HTTP http;
     private volatile int panelPort = 9090;
-    private volatile byte[] pageBytes;
+    private volatile String pageTemplate;
     private volatile byte[] scriptBytes;
     private volatile byte[] draftScriptBytes;
     private volatile byte[] styleBytes;
@@ -90,7 +99,7 @@ public final class WorkbenchResources implements Core.Subsystem {
         List<String> added = new ArrayList<>();
 
         try {
-            pageBytes = readResource(PAGE_RESOURCE);
+            pageTemplate = new String(readResource(PAGE_RESOURCE), StandardCharsets.UTF_8);
             scriptBytes = readResource(SCRIPT_RESOURCE);
             draftScriptBytes = readResource(DRAFT_SCRIPT_ROUTE);
             styleBytes = readResource(STYLE_RESOURCE);
@@ -152,10 +161,12 @@ public final class WorkbenchResources implements Core.Subsystem {
         if (!isLocalPanelRequest(request)) {
             return HTTP.Response.text(404, "Not found.");
         }
-        return secure(HTTP.Response.bytes(
-                200, "text/html; charset=UTF-8", pageBytes))
-                .withHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY.replace(
-                        "connect-src 'self';", "connect-src 'self'" + connectionPing.connectSources() + ";"));
+        byte[] nonceBytes = new byte[16];
+        NONCE_RANDOM.nextBytes(nonceBytes);
+        String nonce = Base64.getEncoder().withoutPadding().encodeToString(nonceBytes);
+        byte[] page = pageTemplate.replace(SCRIPT_NONCE_PLACEHOLDER, nonce).getBytes(StandardCharsets.UTF_8);
+        String policy = CONTENT_SECURITY_POLICY.formatted(connectionPing.connectSources(), "'nonce-" + nonce + "'");
+        return secure(HTTP.Response.bytes(200, "text/html; charset=UTF-8", page), policy);
     }
 
     private HTTP.Response serveAsset(
@@ -166,7 +177,7 @@ public final class WorkbenchResources implements Core.Subsystem {
         if (!isLocalPanelRequest(request)) {
             return HTTP.Response.text(404, "Not found.");
         }
-        return secure(HTTP.Response.bytes(200, contentType, bytes));
+        return secure(HTTP.Response.bytes(200, contentType, bytes), CONTENT_SECURITY_POLICY.formatted("", "'none'"));
     }
 
     private boolean isLocalPanelRequest(HTTP.Request request) {
@@ -180,11 +191,15 @@ public final class WorkbenchResources implements Core.Subsystem {
                 && request.localAddress().getPort() == panelPort;
     }
 
-    private static HTTP.Response secure(HTTP.Response response) {
+    private static HTTP.Response secure(HTTP.Response response, String policy) {
         return response
-                .withHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+                .withHeader("Content-Security-Policy", policy)
                 .withHeader("X-Content-Type-Options", "nosniff")
-                .withHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+                .withHeader("Referrer-Policy", "no-referrer")
+                .withHeader("Cross-Origin-Opener-Policy", "same-origin")
+                .withHeader("Cross-Origin-Resource-Policy", "same-origin")
+                .withHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+                .withHeader("X-Permitted-Cross-Domain-Policies", "none")
                 .withHeader("Cache-Control", "no-store")
                 .withHeader("X-Frame-Options", "DENY");
     }
@@ -218,7 +233,7 @@ public final class WorkbenchResources implements Core.Subsystem {
     }
 
     private void clear() {
-        pageBytes = null;
+        pageTemplate = null;
         scriptBytes = null;
         draftScriptBytes = null;
         styleBytes = null;

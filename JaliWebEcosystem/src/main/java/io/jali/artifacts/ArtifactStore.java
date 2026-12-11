@@ -692,6 +692,39 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
             String artifactName,
             CommitRequest request
     ) {
+        return commit(projectCode, kind, artifactName, request, true, null);
+    }
+
+    /** Publishes immutable source without changing what Stage runs. */
+    public ArtifactVersion commitInactive(
+            String projectCode,
+            ArtifactKind kind,
+            String artifactName,
+            CommitRequest request
+    ) {
+        return commit(projectCode, kind, artifactName, request, false, null);
+    }
+
+    /** Publishes immutable source with the exact parent version it was edited or imported from. */
+    public ArtifactVersion commitInactive(
+            String projectCode,
+            ArtifactKind kind,
+            String artifactName,
+            CommitRequest request,
+            String parentVersion
+    ) {
+        VersionIdentifier.parse(parentVersion);
+        return commit(projectCode, kind, artifactName, request, false, parentVersion);
+    }
+
+    private ArtifactVersion commit(
+            String projectCode,
+            ArtifactKind kind,
+            String artifactName,
+            CommitRequest request,
+            boolean activate,
+            String explicitParentVersion
+    ) {
 
         ensureRunning();
 
@@ -758,14 +791,14 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
             // PARENT VERSION
             // ----------------------------------------
 
-            Optional<String> activeVersion =
-                    readActiveVersionName(
-                            artifactDirectory
-                    );
-
-
-            String parentVersion =
-                    activeVersion.orElse(null);
+            String parentVersion = explicitParentVersion;
+            if (parentVersion == null) {
+                parentVersion = readActiveVersionName(artifactDirectory).orElse(null);
+            } else {
+                Path parentDirectory = artifactDirectory.resolve(parentVersion);
+                ensureExistingSafeDirectory(parentDirectory);
+                readMetadata(parentDirectory);
+            }
 
 
             // ----------------------------------------
@@ -862,10 +895,9 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
             // UPDATE ACTIVE POINTER
             // ----------------------------------------
 
-            writeActivePointer(
-                    artifactDirectory,
-                    nextVersion
-            );
+            if (activate) {
+                writeActivePointer(artifactDirectory, nextVersion);
+            }
 
 
             // ----------------------------------------
@@ -912,7 +944,7 @@ public final class ArtifactStore implements Core.Subsystem, AutoCloseable {
             );
 
 
-            if (versionPublished) {
+            if (versionPublished && activate) {
 
                 throw new ArtifactException(
                         "version_published_activation_failed",

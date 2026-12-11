@@ -3,6 +3,7 @@ package io.jali.config;
 import io.jali.http.HTTP;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -19,6 +20,10 @@ public final class PublishedServiceCors {
     private static final String REQUEST_HEADERS = "Access-Control-Request-Headers";
     private static final Set<String> ALLOWED_HEADERS = Set.of(
             "accept", "authorization", "content-type", "x-request-token");
+    private static final List<String> POLICY_RESPONSE_HEADERS = List.of(
+            "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials",
+            "Access-Control-Allow-Methods", "Access-Control-Allow-Headers",
+            "Access-Control-Allow-Private-Network", "Access-Control-Expose-Headers", "Access-Control-Max-Age");
 
     private PublishedServiceCors() { }
 
@@ -59,15 +64,17 @@ public final class PublishedServiceCors {
         String origin = originValues.size() == 1 ? originValues.get(0) : null;
         String normalized = canonicalOrigin(origin);
         String scheme = request.isSecure() ? "https" : "http";
-        String target = canonicalOrigin(scheme + "://" + request.header("Host"));
+        List<String> hostValues = request.headers().getOrDefault("Host", List.of());
+        String target = hostValues.size() == 1 ? canonicalOrigin(scheme + "://" + hostValues.get(0)) : null;
         boolean sameOrigin = normalized != null && normalized.equals(target);
-        if (normalized == null || (!sameOrigin && !configuredOrigins(configuration).contains(normalized))) {
+        if (normalized == null || target == null
+                || (!sameOrigin && !configuredOrigins(configuration).contains(normalized))) {
             return new Policy(null, preflight, null, List.of(), rejected("cors_origin_denied"));
         }
         if (!sameOrigin && request.header("Cookie") != null) {
             return new Policy(null, preflight, null, List.of(), rejected("cors_credentials_denied"));
         }
-        if (!preflight) return new Policy(origin, false, null, List.of(), null);
+        if (!preflight) return new Policy(normalized, false, null, List.of(), null);
 
         List<String> methods = request.headers().getOrDefault(REQUEST_METHOD, List.of());
         String method = methods.size() == 1 ? methods.get(0) : "";
@@ -82,7 +89,7 @@ public final class PublishedServiceCors {
                 headers.add(header);
             }
         }
-        return new Policy(origin, true, method, List.copyOf(headers), null);
+        return new Policy(normalized, true, method, List.copyOf(headers), null);
     }
 
     private static HTTP.Response rejected(String code) {
@@ -111,18 +118,32 @@ public final class PublishedServiceCors {
         }
     }
 
+    private static String vary(String current, boolean preflight) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        if (current != null) {
+            for (String value : current.split(",")) {
+                String field = value.trim();
+                if (field.equals("*")) return "*";
+                if (!field.isEmpty()) fields.putIfAbsent(field.toLowerCase(Locale.ROOT), field);
+            }
+        }
+        List<String> required = preflight ? List.of("Origin", REQUEST_METHOD, REQUEST_HEADERS) : List.of("Origin");
+        for (String field : required) fields.putIfAbsent(field.toLowerCase(Locale.ROOT), field);
+        return String.join(", ", fields.values());
+    }
+
     public record Policy(String origin, boolean preflight, String method,
                          List<String> headers, HTTP.Response rejection) {
 
         public HTTP.Response decorate(HTTP.Response response) {
-            String vary = preflight ? "Origin, " + REQUEST_METHOD + ", " + REQUEST_HEADERS : "Origin";
-            response = response.withHeader("Vary", vary);
+            for (String header : POLICY_RESPONSE_HEADERS) response = response.withoutHeader(header);
+            response = response.withHeader("Vary", vary(response.header("Vary"), preflight));
+            if (preflight) response = response.withHeader("Cache-Control", "no-store");
             if (origin == null || (preflight && response.status() != 204)) return response;
             response = response.withHeader("Access-Control-Allow-Origin", origin);
             if (!preflight) return response;
             response = response.withHeader("Access-Control-Allow-Methods", method)
-                    .withHeader("Access-Control-Max-Age", "0")
-                    .withHeader("Cache-Control", "no-store");
+                    .withHeader("Access-Control-Max-Age", "0");
             if (!headers.isEmpty()) {
                 response = response.withHeader("Access-Control-Allow-Headers", String.join(", ", headers));
             }

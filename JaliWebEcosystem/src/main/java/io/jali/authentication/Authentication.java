@@ -3,6 +3,7 @@ package io.jali.authentication;
 import io.jali.core.Core;
 import io.jali.database.Database;
 import io.jali.http.HTTP;
+import io.jali.logging.AuditLog;
 
 import java.io.IOException;
 
@@ -19,11 +20,13 @@ import java.sql.Timestamp;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.time.Duration;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Deque;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -158,7 +161,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             "pbkdf2-sha256";
 
 
-    private static final String COOKIE_NAME =
+    public static final String SESSION_COOKIE_NAME =
             "jali_session";
 
 
@@ -183,6 +186,15 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     private static final String SESSION_ROUTE =
             "/api/auth/me";
     private static final String CONNECTION_ROUTE = "/api/auth/connection";
+    private static final String ACCOUNT_SECURITY_ROUTE = "/api/auth/account-security";
+    private static final String ENROLL_MFA_ROUTE = "/api/auth/mfa/enrollment";
+    private static final String CONFIRM_MFA_ROUTE = "/api/auth/mfa/confirm";
+    private static final String DISABLE_MFA_ROUTE = "/api/auth/mfa/disable";
+    private static final String RECOVERY_CODES_ROUTE = "/api/auth/mfa/recovery-codes";
+    private static final String SESSIONS_ROUTE = "/api/auth/sessions";
+    private static final String REVOKE_SESSION_ROUTE = "/api/auth/sessions/revoke";
+    private static final List<String> AUTH_MUTATION_ROUTES = List.of(ENROLL_MFA_ROUTE, CONFIRM_MFA_ROUTE,
+            DISABLE_MFA_ROUTE, RECOVERY_CODES_ROUTE, REVOKE_SESSION_ROUTE);
 
 
     // ========================================================
@@ -203,6 +215,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
     private HTTP http;
 
+    private int panelPort;
 
     // ========================================================
     // ADMINISTRATOR SESSIONS
@@ -216,8 +229,11 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
      * Administrator sessions cannot be restored after
      * an application restart.
      */
-    private final Map<String, Session> administratorSessions =
+    private final Map<String, OwnerSession> administratorSessions =
             new ConcurrentHashMap<>();
+    private volatile AuditLog auditLog;
+    private OwnerMfa ownerMfa;
+    private Enrollment pendingEnrollment;
 
 
     // ========================================================
@@ -240,6 +256,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
     private final AttemptLimiter attemptLimiter =
             new AttemptLimiter();
+    private final LoginAttemptLimiter loginAttemptLimiter = new LoginAttemptLimiter();
 
 
     // ========================================================
@@ -332,6 +349,8 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         this.core = core;
 
         this.http = core.http();
+        this.panelPort = core.configuration().getPanelInt("port", 9090);
+        this.ownerMfa = new OwnerMfa(core.configuration());
 
 
         try {
@@ -372,6 +391,13 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     this::handleSessionInformation
             );
             http.get(CONNECTION_ROUTE, this::handleConnectionCheck);
+            http.get(ACCOUNT_SECURITY_ROUTE, this::handleAccountSecurity);
+            http.post(ENROLL_MFA_ROUTE, this::handleMfaEnrollment);
+            http.post(CONFIRM_MFA_ROUTE, this::handleMfaConfirmation);
+            http.post(DISABLE_MFA_ROUTE, this::handleDisableMfa);
+            http.post(RECOVERY_CODES_ROUTE, this::handleRegenerateRecovery);
+            http.get(SESSIONS_ROUTE, this::handleSessions);
+            http.post(REVOKE_SESSION_ROUTE, this::handleRevokeSession);
 
 
             running = true;
@@ -392,6 +418,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
             http.removeRoute("GET", SESSION_ROUTE);
             http.removeRoute("GET", CONNECTION_ROUTE);
+            removeAccountRoutes();
 
             this.http = null;
 
@@ -399,6 +426,16 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
             throw exception;
         }
+    }
+
+    private void removeAccountRoutes() {
+        http.removeRoute("GET", ACCOUNT_SECURITY_ROUTE);
+        http.removeRoute("GET", SESSIONS_ROUTE);
+        for (String path : AUTH_MUTATION_ROUTES) http.removeRoute("POST", path);
+    }
+
+    public void setAuditLog(AuditLog auditLog) {
+        this.auditLog = auditLog;
     }
 
 
@@ -546,7 +583,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         // --------------------------------------------
 
         String attemptKey =
-                sourceIp + "|" + username.toLowerCase();
+                sourceIp + "|" + username.toLowerCase(java.util.Locale.ROOT);
 
 
         int maxAttempts =
@@ -563,92 +600,36 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 );
 
 
-        long retryAfter =
-                attemptLimiter.retryAfterSeconds(
-                        attemptKey,
-                        maxAttempts,
-                        windowSeconds
-                );
-
-
-        if (retryAfter > 0) {
-
-            return HTTP.Response.json(
-                    429,
-                    Map.of(
-                            "error",
-                            "too_many_attempts",
-                            "retryAfterSeconds",
-                            retryAfter
-                    )
-            ).withHeader(
-                    "Retry-After",
-                    String.valueOf(retryAfter)
-            );
+        LoginAttemptLimiter.Admission admission = loginAttemptLimiter.begin(sourceIp, attemptKey,
+                maxAttempts, windowSeconds, System.nanoTime());
+        if (admission.retryAfterSeconds() > 0) {
+            int retryAfter = admission.retryAfterSeconds();
+            String message = admission.peerCooldown()
+                    ? "Too many sign-in failures from this IP address. Wait " + retryAfter + " seconds and try again."
+                    : "Too many sign-in attempts. Wait " + retryAfter + " seconds and try again.";
+            return noStore(HTTP.Response.json(429, Map.of("error", "too_many_attempts", "message", message,
+                    "retryAfterSeconds", retryAfter))).withHeader("Retry-After", Integer.toString(retryAfter));
         }
 
+        int status = 500;
+        try {
+            String administratorUsername = core.configuration().getPanelProperty("admin.username", "");
+            boolean owner = !administratorUsername.isBlank() && username.equals(administratorUsername);
+            HTTP.Response response = owner
+                    ? authenticateAdministrator(request, username, password, input.mfaCode(), sourceIp)
+                    : authenticateDeveloper(request, username, password, sourceIp);
 
-        // --------------------------------------------
-        // ADMINISTRATOR AUTHENTICATION
-        // --------------------------------------------
-
-        String administratorUsername =
-                core.configuration().getPanelProperty(
-                        "admin.username",
-                        ""
-                );
-
-
-        if (!administratorUsername.isBlank()
-                && username.equals(administratorUsername)) {
-
-            HTTP.Response response =
-                    authenticateAdministrator(
-                            request,
-                            username,
-                            password,
-                            sourceIp
-                    );
-
-
-            if (response.status() == 200) {
-
-                attemptLimiter.clear(attemptKey);
-
-            } else {
-
-                attemptLimiter.recordFailure(attemptKey);
+            status = response.status();
+            if (status == 200) {
+                invalidatePreviousBrowserSession(request);
+            } else if (status == 401) {
+                recordSecurity(request, null, owner ? administratorUsername : null, "SIGN_IN_FAILED", "DENIED",
+                        owner ? "owner" : "developer");
             }
-
-
             return response;
+        } finally {
+            loginAttemptLimiter.finish(admission, status, windowSeconds, System.nanoTime());
         }
-
-
-        // --------------------------------------------
-        // DEVELOPER AUTHENTICATION
-        // --------------------------------------------
-
-        HTTP.Response response =
-                authenticateDeveloper(
-                        request,
-                        username,
-                        password,
-                        sourceIp
-                );
-
-
-        if (response.status() == 200) {
-
-            attemptLimiter.clear(attemptKey);
-
-        } else if (response.status() == 401) {
-
-            attemptLimiter.recordFailure(attemptKey);
-        }
-
-
-        return response;
     }
 
 
@@ -670,6 +651,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             HTTP.Request request,
             String username,
             String password,
+            String mfaCode,
             String sourceIp
     ) {
 
@@ -739,6 +721,30 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             return unauthorized();
         }
 
+        try {
+            OwnerMfa.State mfa = ownerMfa.read();
+            if (mfa != null) {
+                if (mfaCode == null || mfaCode.isBlank()) {
+                    return authError(428, "mfa_required", "Enter the authenticator code or an unused recovery code.");
+                }
+                OwnerMfa.Factor verified = OwnerMfa.verify(mfa, normalizeCode(mfaCode), true, Instant.now());
+                if (verified == null) {
+                    recordSecurity(request, null, configuredUsername, "OWNER_MFA_LOGIN", "DENIED", "owner");
+                    return unauthorized();
+                }
+                ownerMfa.write(verified.state());
+                recordSecurity(request, null, configuredUsername,
+                        verified.recoveryUsed() ? "OWNER_RECOVERY_CODE_USED" : "OWNER_MFA_LOGIN", "SUCCESS", "owner");
+            }
+        } catch (IOException exception) {
+            LOGGER.warning("Owner authentication could not read or save MFA state.");
+            return authError(503, "authentication_unavailable", "Owner authentication is temporarily unavailable.");
+        }
+
+        return createOwnerSession(request, configuredUsername, sourceIp);
+    }
+
+    private HTTP.Response createOwnerSession(HTTP.Request request, String configuredUsername, String sourceIp) {
 
         // --------------------------------------------
         // CREATE ADMIN SESSION
@@ -752,15 +758,12 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 hashToken(token);
 
 
-        int ttlMinutes =
-                core.configuration().getSecurityInt(
-                        "session.ttlMinutes",
-                        180
-                );
+        int ttlMinutes = absoluteMinutes();
 
 
+        Instant issuedAt = Instant.now();
         Instant expiresAt =
-                Instant.now().plus(
+                issuedAt.plus(
                         ttlMinutes,
                         ChronoUnit.MINUTES
                 );
@@ -778,10 +781,8 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 );
 
 
-        administratorSessions.put(
-                tokenHash,
-                session
-        );
+        administratorSessions.entrySet().removeIf(entry -> ownerExpired(entry.getValue(), issuedAt));
+        administratorSessions.put(tokenHash, new OwnerSession(UUID.randomUUID(), session, issuedAt, issuedAt));
 
 
         // --------------------------------------------
@@ -811,7 +812,8 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             return false;
         }
         String token = readSessionCookie(request);
-        if (token == null || administratorSessions.get(hashToken(token)) != session) {
+        OwnerSession current = token == null ? null : administratorSessions.get(hashToken(token));
+        if (current == null || current.session() != session || ownerExpired(current, Instant.now())) {
             return false;
         }
 
@@ -824,8 +826,389 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
         configuration.setPanelProperty("admin.passHash", hashPassword(newPassword));
         administratorSessions.clear();
+        clearPendingEnrollment();
         return true;
     }
+
+    private synchronized HTTP.Response handleAccountSecurity(HTTP.Request request) {
+        if (ownerSession(request) == null) return unauthorized();
+        try {
+            OwnerMfa.State state = ownerMfa.read();
+            return noStore(HTTP.Response.json(Map.of(
+                    "mfaEnabled", state != null,
+                    "recoveryCodesRemaining", state == null ? 0 : state.recoveryHashes().size(),
+                    "ownerIdleMinutes", idleMinutes(),
+                    "ownerAbsoluteMinutes", absoluteMinutes())));
+        } catch (IOException exception) {
+            return mfaUnavailable();
+        }
+    }
+
+    private synchronized HTTP.Response handleMfaEnrollment(HTTP.Request request) throws HTTP.HttpException {
+        OwnerSession current = ownerSession(request);
+        if (current == null) return unauthorized();
+        if (!request.hasJsonContentType()) return jsonRequired();
+        OwnerCredentials input = request.json(OwnerCredentials.class);
+        try {
+            if (ownerMfa.read() != null) return authError(409, "mfa_already_enabled", "Owner MFA is already enabled.");
+            HTTP.Response rejected = verifyOwnerMfaChange(request, current, input);
+            if (rejected != null) return rejected;
+            byte[] seed = OwnerMfa.generateSeed();
+            Instant expiresAt = Instant.now().plus(Duration.ofMinutes(5));
+            clearPendingEnrollment();
+            pendingEnrollment = new Enrollment(current.id(), seed, expiresAt);
+            String secret = OwnerMfa.provisioningSecret(seed);
+            return noStore(HTTP.Response.json(Map.of(
+                    "success", true, "secret", secret, "otpauthUri", OwnerMfa.provisioningUri(current.session().username(), secret),
+                    "expiresAt", expiresAt.toString())));
+        } catch (IOException exception) {
+            return mfaUnavailable();
+        }
+    }
+
+    private synchronized HTTP.Response handleMfaConfirmation(HTTP.Request request) throws HTTP.HttpException {
+        OwnerSession current = ownerSession(request);
+        if (current == null) return unauthorized();
+        if (!request.hasJsonContentType()) return jsonRequired();
+        Enrollment enrollment = pendingEnrollment;
+        Instant now = Instant.now();
+        if (enrollment == null || !enrollment.sessionId().equals(current.id()) || !now.isBefore(enrollment.expiresAt())) {
+            return authError(409, "mfa_enrollment_expired", "Start a new authenticator enrollment.");
+        }
+        String attemptKey = ownerOperationKey(current);
+        HTTP.Response limited = rejectLimitedOwnerOperation(attemptKey);
+        if (limited != null) return limited;
+        Confirmation input = request.json(Confirmation.class);
+        long counter = OwnerMfa.verifyTotp(enrollment.seed(), input == null ? null : normalizeCode(input.code()), now, -1);
+        if (counter < 0) {
+            attemptLimiter.recordFailure(attemptKey);
+            recordSecurity(request, null, current.session().username(), "OWNER_MFA_ENROLLED", "DENIED", "owner");
+            return authError(400, "invalid_mfa_code", "The authenticator code was not accepted.");
+        }
+        try {
+            if (ownerMfa.read() != null) return authError(409, "mfa_already_enabled", "Owner MFA is already enabled.");
+            OwnerMfa.Recovery recovery = OwnerMfa.issueRecoveryCodes();
+            ownerMfa.write(new OwnerMfa.State(enrollment.seed().clone(), counter, recovery.hashes()));
+            clearPendingEnrollment();
+            attemptLimiter.clear(attemptKey);
+            recordSecurity(request, null, current.session().username(), "OWNER_MFA_ENROLLED", "SUCCESS", "owner");
+            return rotateOwnerSession(request, current, Map.of("success", true, "recoveryCodes", recovery.codes()));
+        } catch (IOException exception) {
+            return mfaUnavailable();
+        }
+    }
+
+    private HTTP.Response handleDisableMfa(HTTP.Request request) throws HTTP.HttpException {
+        return handleMfaConfigurationChange(request, true);
+    }
+
+    private HTTP.Response handleRegenerateRecovery(HTTP.Request request) throws HTTP.HttpException {
+        return handleMfaConfigurationChange(request, false);
+    }
+
+    private synchronized HTTP.Response handleMfaConfigurationChange(HTTP.Request request, boolean disable) throws HTTP.HttpException {
+        OwnerSession current = ownerSession(request);
+        if (current == null) return unauthorized();
+        if (!request.hasJsonContentType()) return jsonRequired();
+        OwnerCredentials input = request.json(OwnerCredentials.class);
+        try {
+            OwnerMfa.State state = ownerMfa.read();
+            if (state == null) return authError(409, "mfa_not_enabled", "Owner MFA is not enabled.");
+            String attemptKey = ownerOperationKey(current);
+            HTTP.Response limited = rejectLimitedOwnerOperation(attemptKey);
+            if (limited != null) return limited;
+            String event = disable ? "OWNER_MFA_DISABLED" : "OWNER_RECOVERY_CODES_REGENERATED";
+            OwnerMfa.Factor factor = input == null || !verifyOwnerPassword(input.password()) ? null
+                    : OwnerMfa.verify(state, normalizeCode(input.mfaCode()), true, Instant.now());
+            if (factor == null) {
+                attemptLimiter.recordFailure(attemptKey);
+                recordSecurity(request, null, current.session().username(), event, "DENIED", "owner");
+                return authError(403, "invalid_verification", "Owner verification was not accepted.");
+            }
+            Map<String, Object> response = Map.of("success", true);
+            if (disable) {
+                ownerMfa.write(null);
+            } else {
+                OwnerMfa.State verified = factor.state();
+                OwnerMfa.Recovery recovery = OwnerMfa.issueRecoveryCodes();
+                ownerMfa.write(new OwnerMfa.State(verified.seed(), verified.counter(), recovery.hashes()));
+                response = Map.of("success", true, "recoveryCodes", recovery.codes());
+            }
+            clearPendingEnrollment();
+            attemptLimiter.clear(attemptKey);
+            String username = current.session().username();
+            if (factor.recoveryUsed()) recordSecurity(request, null, username, "OWNER_RECOVERY_CODE_USED", "SUCCESS", "owner");
+            recordSecurity(request, null, username, event, "SUCCESS", "owner");
+            return rotateOwnerSession(request, current, response);
+        } catch (IOException exception) {
+            return mfaUnavailable();
+        }
+    }
+
+    private String ownerOperationKey(OwnerSession current) {
+        return "owner-mfa|" + current.session().sourceIp();
+    }
+
+    private HTTP.Response rejectLimitedOwnerOperation(String key) {
+        long retryAfter = attemptLimiter.retryAfterSeconds(key, 5, 300);
+        return retryAfter == 0 ? null : authError(429, "too_many_attempts", "Wait before retrying owner verification.")
+                .withHeader("Retry-After", String.valueOf(retryAfter));
+    }
+
+    private HTTP.Response verifyOwnerMfaChange(HTTP.Request request, OwnerSession current, OwnerCredentials input) {
+        String key = ownerOperationKey(current);
+        HTTP.Response limited = rejectLimitedOwnerOperation(key);
+        if (limited != null) return limited;
+        if (input != null && verifyOwnerPassword(input.password())) {
+            attemptLimiter.clear(key);
+            return null;
+        }
+        attemptLimiter.recordFailure(key);
+        recordSecurity(request, null, current.session().username(), "OWNER_MFA_ENROLLMENT_STARTED", "DENIED", "owner");
+        return authError(403, "invalid_verification", "Owner verification was not accepted.");
+    }
+
+    private boolean verifyOwnerPassword(String password) {
+        return password != null && !password.isEmpty() && password.length() <= MAX_PASSWORD_CODE_UNITS
+                && verifyPassword(password, core.configuration().getPanelProperty("admin.passHash", ""));
+    }
+
+    private void clearPendingEnrollment() {
+        if (pendingEnrollment != null) Arrays.fill(pendingEnrollment.seed(), (byte) 0);
+        pendingEnrollment = null;
+    }
+
+    private HTTP.Response rotateOwnerSession(HTTP.Request request, OwnerSession current, Map<String, Object> body) {
+        administratorSessions.clear();
+        String token = generateToken();
+        Instant now = Instant.now();
+        Instant expires = now.plus(Duration.ofMinutes(absoluteMinutes()));
+        Session session = new Session(null, current.session().username(), current.session().displayName(), true, false,
+                current.session().sourceIp(), expires);
+        administratorSessions.put(hashToken(token), new OwnerSession(UUID.randomUUID(), session, now, now));
+        return noStore(HTTP.Response.json(body)).withHeader("Set-Cookie", createSessionCookie(token, absoluteMinutes(), request.isSecure()));
+    }
+
+    private synchronized OwnerSession ownerSession(HTTP.Request request) {
+        Session session = currentSession(request);
+        String token = readSessionCookie(request);
+        if (token == null || session == null || !session.administrator() || !isAllowedAdministratorHost(request)) return null;
+        OwnerSession stored = administratorSessions.get(hashToken(token));
+        return stored == null || stored.session() != session || ownerExpired(stored, Instant.now()) ? null : stored;
+    }
+
+    private int idleMinutes() {
+        return Math.min(absoluteMinutes(), Math.max(5, core.configuration().getSecurityInt("session.idleMinutes", 30)));
+    }
+
+    private int absoluteMinutes() {
+        return core.configuration().getSecurityInt("session.ttlMinutes", 180);
+    }
+
+    private boolean ownerExpired(OwnerSession session, Instant now) {
+        return !now.isBefore(ownerAbsoluteExpiry(session))
+                || !now.isBefore(session.lastSeenAt().plus(Duration.ofMinutes(idleMinutes())));
+    }
+
+    private Instant ownerAbsoluteExpiry(OwnerSession session) {
+        Instant configuredExpiry = session.issuedAt().plus(Duration.ofMinutes(absoluteMinutes()));
+        Instant issuedExpiry = session.session().expiresAt();
+        return configuredExpiry.isBefore(issuedExpiry) ? configuredExpiry : issuedExpiry;
+    }
+
+    private static String normalizeCode(String input) {
+        return input == null ? null : input.strip();
+    }
+
+    private static HTTP.Response jsonRequired() {
+        return authError(415, "unsupported_media_type", "Send a JSON request.");
+    }
+
+    private static HTTP.Response noStore(HTTP.Response response) {
+        return response.withHeader("Cache-Control", "no-store");
+    }
+
+    private static HTTP.Response authError(int status, String error, String message) {
+        return noStore(HTTP.Response.json(status, Map.of("error", error, "message", message)));
+    }
+
+    private static HTTP.Response mfaUnavailable() {
+        LOGGER.warning("Jali could not read or save owner MFA state.");
+        return authError(503, "mfa_unavailable", "Owner MFA is temporarily unavailable.");
+    }
+
+    /** Checks whether the same authorized actor still owns the request's active cookie session. */
+    public String sessionBinding(HTTP.Request request) {
+        Session session = currentSession(request);
+        if (session == null || session.mustChangePassword()) return null;
+        String token = readSessionCookie(request);
+        if (token == null) return null;
+        Session resolved = resolveSession(token, getSourceIp(request), isLocalRequest(request), false);
+        if (resolved == null || resolved.administrator() != session.administrator()
+                || !resolved.username().equals(session.username()) || resolved.mustChangePassword()) return null;
+        return hashToken(token);
+    }
+
+    public synchronized boolean stepUpMfaRequired(HTTP.Request request) {
+        if (ownerSession(request) == null) return false;
+        try {
+            return ownerMfa.read() != null;
+        } catch (IOException exception) {
+            return true;
+        }
+    }
+
+    /** Verifies credentials again without generating an unrelated login session. */
+    public boolean verifyStepUp(HTTP.Request request, String password, String mfaCode) {
+        Session session = currentSession(request);
+        if (sessionBinding(request) == null || password == null || password.isEmpty()
+                || password.length() > MAX_PASSWORD_CODE_UNITS) return false;
+        if (session.administrator()) {
+            return verifyOwnerStepUp(request, session, password, mfaCode);
+        }
+        try {
+            List<Map<String, Object>> rows = database.querySystem(1, """
+                    SELECT PassHash FROM Auth.Users
+                    WHERE UserId = ? AND IsActive = 1 AND MustChangePassword = 0
+                    """, session.userId());
+            return !rows.isEmpty() && rows.get(0).get("PassHash") instanceof String storedHash
+                    && verifyPassword(password, storedHash);
+        } catch (Database.DatabaseException exception) {
+            LOGGER.warning("Could not verify developer credentials for a privileged action.");
+            return false;
+        }
+    }
+
+    private synchronized boolean verifyOwnerStepUp(HTTP.Request request, Session session, String password, String mfaCode) {
+        if (ownerSession(request) == null || !verifyOwnerPassword(password)) return false;
+        try {
+            OwnerMfa.State state = ownerMfa.read();
+            if (state == null) return true;
+            OwnerMfa.Factor verified = OwnerMfa.verify(state, normalizeCode(mfaCode), true, Instant.now());
+            if (verified == null) return false;
+            ownerMfa.write(verified.state());
+            if (verified.recoveryUsed()) recordSecurity(request, null, session.username(), "OWNER_RECOVERY_CODE_USED", "SUCCESS", "owner");
+            return true;
+        } catch (IOException exception) {
+            LOGGER.warning("Could not check owner MFA for a privileged action.");
+            return false;
+        }
+    }
+
+    private synchronized HTTP.Response handleSessions(HTTP.Request request) {
+        Session session = currentSession(request);
+        String binding = sessionBinding(request);
+        if (binding == null) return unauthorized();
+        if (session.administrator()) {
+            if (ownerSession(request) == null) return unauthorized();
+            Instant now = Instant.now();
+            administratorSessions.entrySet().removeIf(entry -> ownerExpired(entry.getValue(), now));
+            var sessions = administratorSessions.entrySet().stream()
+                    .sorted(Comparator.comparing((Map.Entry<String, OwnerSession> e) -> e.getValue().issuedAt()).reversed())
+                    .map(entry -> {
+                        OwnerSession item = entry.getValue();
+                        return sessionRow(item.id().toString(), item.issuedAt().toString(), item.lastSeenAt().toString(),
+                                ownerAbsoluteExpiry(item).toString(), binding.equals(entry.getKey()));
+                    }).toList();
+            return noStore(HTTP.Response.json(Map.of("sessions", sessions, "idleMinutes", idleMinutes())));
+        }
+        try {
+            var sessions = database.querySystem(100, """
+                    SELECT TokenId, CONVERT(varchar(33), IssuedAt, 127) + 'Z' AS IssuedAt,
+                        CONVERT(varchar(33), COALESCE(LastSeenAt, IssuedAt), 127) + 'Z' AS LastSeenAt,
+                        CONVERT(varchar(33), CASE WHEN configured.AbsoluteExpiresAt < ExpiresAt
+                            THEN configured.AbsoluteExpiresAt ELSE ExpiresAt END, 127) + 'Z' AS ExpiresAt,
+                        CASE WHEN TokenHash = ? THEN 1 ELSE 0 END AS CurrentSession
+                    FROM Auth.UserTokens
+                    CROSS APPLY (VALUES (DATEADD(MINUTE, ?, IssuedAt))) AS configured(AbsoluteExpiresAt)
+                    WHERE UserId = ? AND IsRevoked = 0 AND ExpiresAt > SYSUTCDATETIME()
+                      AND configured.AbsoluteExpiresAt > SYSUTCDATETIME()
+                      AND COALESCE(LastSeenAt, IssuedAt) > DATEADD(MINUTE, ?, SYSUTCDATETIME())
+                    ORDER BY CurrentSession DESC, IssuedAt DESC
+                    """, binding, absoluteMinutes(), session.userId(), -idleMinutes()).stream()
+                    .map(row -> sessionRow(row.get("TokenId").toString(), row.get("IssuedAt").toString(),
+                            row.get("LastSeenAt").toString(), row.get("ExpiresAt").toString(),
+                            asBoolean(row.get("CurrentSession")))).toList();
+            return noStore(HTTP.Response.json(Map.of("sessions", sessions, "idleMinutes", idleMinutes())));
+        } catch (Database.DatabaseException exception) {
+            return authError(503, "sessions_unavailable", "Jali could not read active sessions.");
+        }
+    }
+
+    private static Map<String, Object> sessionRow(String id, String issuedAt, String lastSeenAt, String expiresAt, boolean current) {
+        return Map.of("id", id, "issuedAt", issuedAt, "lastSeenAt", lastSeenAt, "expiresAt", expiresAt, "current", current);
+    }
+
+    private synchronized HTTP.Response handleRevokeSession(HTTP.Request request) throws HTTP.HttpException {
+        Session session = currentSession(request);
+        String binding = sessionBinding(request);
+        if (binding == null) return unauthorized();
+        if (!request.hasJsonContentType()) return jsonRequired();
+        SessionRevocation input = request.json(SessionRevocation.class);
+        UUID id = null;
+        boolean all = input != null && Boolean.TRUE.equals(input.all());
+        if (all ? input.id() != null : input == null || input.id() == null) {
+            return authError(400, "invalid_session_selection", "Select one session or all sessions.");
+        }
+        if (!all) {
+            try {
+                id = UUID.fromString(input.id());
+                if (!id.toString().equalsIgnoreCase(input.id())) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException exception) {
+                return authError(400, "invalid_session_selection", "Select one session or all sessions.");
+            }
+        }
+        boolean signedOut;
+        if (session.administrator()) {
+            OwnerSession current = ownerSession(request);
+            if (current == null) return unauthorized();
+            if (all) {
+                administratorSessions.clear();
+                clearPendingEnrollment();
+            } else {
+                UUID selected = id;
+                administratorSessions.entrySet().removeIf(entry -> entry.getValue().id().equals(selected));
+                if (pendingEnrollment != null && pendingEnrollment.sessionId().equals(selected)) clearPendingEnrollment();
+            }
+            signedOut = all || current.id().equals(id);
+        } else {
+            try {
+                if (all) {
+                    revokeAllDeveloperSessions(session.userId());
+                    signedOut = true;
+                } else {
+                    int revoked = database.updateSystem("""
+                            UPDATE Auth.UserTokens SET IsRevoked = 1
+                            WHERE UserId = ? AND TokenId = ? AND IsRevoked = 0
+                            """, session.userId(), id);
+                    signedOut = revoked > 0 && sessionBinding(request) == null;
+                }
+            } catch (Database.DatabaseException exception) {
+                return authError(503, "sessions_unavailable", "Jali could not revoke the selected session.");
+            }
+        }
+        recordSecurity(request, session.userId(), session.username(), "SESSION_REVOKED", "SUCCESS", all ? "all" : "one");
+        var response = noStore(HTTP.Response.json(Map.of("success", true, "signedOut", signedOut)));
+        return signedOut ? response.withHeader("Set-Cookie", expiredCookie(request)) : response;
+    }
+
+    private static String expiredCookie(HTTP.Request request) {
+        return SESSION_COOKIE_NAME + "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+                + (request.isSecure() ? "; Secure" : "");
+    }
+
+    private void recordSecurity(HTTP.Request request, Integer actorId, String actorName, String action, String outcome, String scope) {
+        AuditLog audit = auditLog;
+        if (audit == null) return;
+        audit.record(AuditLog.Severity.INFO, "SECURITY", action, actorId, actorName, null,
+                "ACCOUNT", null, outcome, getSourceIp(request), AuditLog.correlationId(request), Map.of("scope", scope));
+    }
+
+    private record OwnerSession(UUID id, Session session, Instant issuedAt, Instant lastSeenAt) {}
+    private record Enrollment(UUID sessionId, byte[] seed, Instant expiresAt) {}
+    private record OwnerCredentials(String password, String mfaCode) {}
+    private record Confirmation(String code) {}
+    private record SessionRevocation(String id, Boolean all) {}
 
 
     // ========================================================
@@ -999,11 +1382,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 UUID.randomUUID();
 
 
-        int ttlMinutes =
-                core.configuration().getSecurityInt(
-                        "session.ttlMinutes",
-                        180
-                );
+        int ttlMinutes = absoluteMinutes();
 
 
         // --------------------------------------------
@@ -1192,10 +1571,10 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 );
 
 
-        return HTTP.Response.json(
+        return noStore(HTTP.Response.json(
                 200,
                 response
-        ).withHeader(
+        )).withHeader(
                 "Set-Cookie",
                 cookie
         );
@@ -1214,7 +1593,12 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     private HTTP.Response handleLogout(
             HTTP.Request request
     ) {
+        invalidatePreviousBrowserSession(request);
+        return noStore(HTTP.Response.json(Map.of("success", true, "message", "Logged out successfully.")))
+                .withHeader("Set-Cookie", expiredCookie(request));
+    }
 
+    private synchronized void invalidatePreviousBrowserSession(HTTP.Request request) {
         String token =
                 readSessionCookie(request);
 
@@ -1229,7 +1613,11 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             // ADMINISTRATOR SESSION
             // ----------------------------------------
 
-            if (administratorSessions.remove(tokenHash) == null) {
+            OwnerSession owner = administratorSessions.remove(tokenHash);
+            if (owner != null && pendingEnrollment != null && pendingEnrollment.sessionId().equals(owner.id())) {
+                clearPendingEnrollment();
+            }
+            if (owner == null) {
 
 
                 // ------------------------------------
@@ -1264,29 +1652,6 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
             lastSeenUpdates.remove(tokenHash);
         }
-
-
-        String expiredCookie =
-                COOKIE_NAME
-                + "=;"
-                + " Path=/;"
-                + " HttpOnly;"
-                + " SameSite=Strict;"
-                + " Max-Age=0"
-                + (request.isSecure() ? "; Secure" : "");
-
-
-        return HTTP.Response.json(
-                Map.of(
-                        "success",
-                        true,
-                        "message",
-                        "Logged out successfully."
-                )
-        ).withHeader(
-                "Set-Cookie",
-                expiredCookie
-        );
     }
 
 
@@ -1365,11 +1730,14 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
     /** A lightweight, same-panel check without returning identity or session data. */
     private HTTP.Response handleConnectionCheck(HTTP.Request request) {
-        int panelPort = core.configuration().getPanelInt("port", 9090);
-        if (request.localAddress().getPort() != panelPort || !isLocalRequest(request)) {
+        if (!isManagementRequest(request)) {
             return HTTP.Response.text(404, "Not found.");
         }
         return isAuthenticated(request) ? HTTP.Response.noContent() : unauthorized();
+    }
+
+    private boolean isManagementRequest(HTTP.Request request) {
+        return request.localAddress().getPort() == panelPort && isLocalRequest(request);
     }
 
     // ========================================================
@@ -1396,6 +1764,10 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             HTTP.Handler next
     ) throws Exception {
 
+        // Host cookies span ports. Resolve the Workbench cookie only on the panel
+        // listener, including its Stage preview routes, before refreshing session activity.
+        if (!isManagementRequest(request)) return next.handle(request);
+
         String token =
                 readSessionCookie(request);
 
@@ -1406,7 +1778,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     resolveSession(
                             token,
                             getSourceIp(request),
-                            isLocalRequest(request),
+                            true,
                             !isConnectionProbe(request)
                     );
 
@@ -1459,29 +1831,22 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         // ADMINISTRATOR SESSION
         // --------------------------------------------
 
-        Session administrator =
-                administratorSessions.get(tokenHash);
+        OwnerSession administrator = administratorSessions.get(tokenHash);
 
 
         if (administrator != null) {
 
-            if (administrator.expiresAt().isBefore(
-                    Instant.now()
-            )) {
-
-                administratorSessions.remove(tokenHash);
-
-                return null;
+            if (!administrator.session().sourceIp().equals(sourceIp) || !local) return null;
+            Instant now = Instant.now();
+            if (recordActivity) {
+                administrator = administratorSessions.computeIfPresent(tokenHash, (key, stored) ->
+                        ownerExpired(stored, now) ? null : new OwnerSession(stored.id(), stored.session(), stored.issuedAt(),
+                                now.isAfter(stored.lastSeenAt()) ? now : stored.lastSeenAt()));
+                return administrator == null ? null : administrator.session();
             }
-
-
-            if (!administrator.sourceIp().equals(sourceIp) || !local) {
-
-                return null;
-            }
-
-
-            return administrator;
+            if (!ownerExpired(administrator, now)) return administrator.session();
+            administratorSessions.remove(tokenHash, administrator);
+            return null;
         }
 
 
@@ -1518,10 +1883,14 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                               AND t.SourceIp = ?
                               AND t.IsRevoked = 0
                               AND t.ExpiresAt > SYSUTCDATETIME()
+                              AND t.IssuedAt > DATEADD(MINUTE, ?, SYSUTCDATETIME())
+                              AND COALESCE(t.LastSeenAt, t.IssuedAt) > DATEADD(MINUTE, ?, SYSUTCDATETIME())
                               AND u.IsActive = 1
                             """,
                             tokenHash,
-                            sourceIp
+                            sourceIp,
+                            -absoluteMinutes(),
+                            -idleMinutes()
                     );
 
 
@@ -1633,19 +2002,13 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 );
 
 
-        if (previous == null) {
+        if (previous != null && now - previous < LAST_SEEN_UPDATE_INTERVAL) {
 
             return;
         }
 
 
-        if (now - previous < LAST_SEEN_UPDATE_INTERVAL) {
-
-            return;
-        }
-
-
-        if (!lastSeenUpdates.replace(
+        if (previous != null && !lastSeenUpdates.replace(
                 tokenHash,
                 previous,
                 now
@@ -1668,6 +2031,8 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
             );
 
         } catch (Database.DatabaseException exception) {
+
+            lastSeenUpdates.remove(tokenHash, now);
 
             LOGGER.log(
                     Level.WARNING,
@@ -2341,7 +2706,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
     private static String readSessionCookie(
             HTTP.Request request
     ) {
-        return readSessionCookie(request.header("Cookie"));
+        return readSessionCookie(String.join(";", request.headers().getOrDefault("Cookie", List.of())));
     }
 
     private static String readSessionCookie(String cookieHeader) {
@@ -2351,6 +2716,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         }
 
 
+        String found = null;
         for (String cookie : cookieHeader.split(";")) {
 
             String trimmed =
@@ -2371,7 +2737,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     trimmed.substring(0, separator).trim();
 
 
-            if (!name.equals(COOKIE_NAME)) {
+            if (!name.equals(SESSION_COOKIE_NAME)) {
 
                 continue;
             }
@@ -2381,17 +2747,17 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     trimmed.substring(separator + 1).trim();
 
 
-            if (!value.matches("[A-Za-z0-9_-]{40,64}")) {
+            if (found != null || !value.matches("[A-Za-z0-9_-]{40,64}")) {
 
                 return null;
             }
 
 
-            return value;
+            found = value;
         }
 
 
-        return null;
+        return found;
     }
 
 
@@ -2417,7 +2783,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                 new StringBuilder();
 
 
-        cookie.append(COOKIE_NAME)
+        cookie.append(SESSION_COOKIE_NAME)
                 .append("=")
                 .append(token);
 
@@ -2769,15 +3135,15 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
     private static HTTP.Response unauthorized() {
 
-        return HTTP.Response.json(
+        return noStore(HTTP.Response.json(
                 401,
                 Map.of(
                         "error",
                         "invalid_credentials",
                         "message",
-                        "Invalid username or password."
+                        "The credentials were not accepted."
                 )
-        );
+        ));
     }
 
 
@@ -2987,7 +3353,9 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
 
             String username,
 
-            String password
+            String password,
+
+            String mfaCode
 
     ) {}
 
@@ -3069,6 +3437,7 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
                     SESSION_ROUTE
             );
             http.removeRoute("GET", CONNECTION_ROUTE);
+            removeAccountRoutes();
         }
 
 
@@ -3077,6 +3446,8 @@ public final class Authentication implements Core.Subsystem, AutoCloseable {
         // --------------------------------------------
 
         administratorSessions.clear();
+        clearPendingEnrollment();
+        ownerMfa = null;
 
 
         // --------------------------------------------

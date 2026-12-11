@@ -39,9 +39,15 @@
   let serverLogsRequest = null;
   let serverLogsRenderPending = false;
   const databaseBackupSection = 'Database Backup';
+  const settingsSections = new Map([
+    ['general', 'General'], ['appearance', 'Appearance'], ['network', 'Network & Ports'],
+    ['security', 'Security'], ['storage', 'Storage'], ['database-backup', databaseBackupSection],
+    ['localization', 'Localization'], ['about', 'About']
+  ]);
   const databaseBackupApi = '/api/settings/database-backup';
   let databaseBackup = {};
   let sessionVersion = 0;
+  let vcJavaReview = null;
   let localDraftContext = null;
   let artifactSourceRequest = 0;
   let projectSwitch = null;
@@ -52,6 +58,10 @@
   let modalTrigger = null;
   let signInPending = false;
   let signInError = '';
+  let accountSecurity = null;
+  let accountSecurityLoad = 0;
+  let activeAuthenticationDialog = null;
+  const pendingStepUpRetries = new Map();
   let workbenchBooting = true;
   let workbenchMenuTrigger = null;
   let hoveredWorkbenchMenuTrigger = null;
@@ -115,6 +125,7 @@
 
   const fa = {
     dashboard:'داشبورد', projects:'پروژه‌ها', templates:'قالب‌های پروژه', database:'مدیریت پایگاه داده', ui:'صفحات و کامپوننت‌ها', vc:'کنترل نسخه', deploy:'مرحله و پروداکشن', files:'مدیریت فایل‌ها', services:'وب‌سرویس‌ها', libraries:'بسته‌ها و کتابخانه‌ها', docs:'مستندات', users:'کاربران و دسترسی‌ها', security:'امنیت', servers:'سرورها', settings:'تنظیمات Jali', logs:'گزارش‌های سرور',
+    'security-audit':'ممیزی امنیتی', 'account-security':'امنیت حساب', backup:'پشتیبان‌گیری پایگاه داده', 'access-denied':'دسترسی محدود',
     workspace:'فضای کاری', project:'پروژه', stage:'مرحله', production:'پروداکشن', overview:'نمای کلی', objects:'اشیای پایگاه داده', query:'ویرایشگر Query', easy:'وب‌سرویس آسان', java:'ماژول‌های Java', javaPackages:'بسته‌های Java', javascriptLib:'کتابخانه JavaScript', cssLib:'کتابخانه CSS', pages:'صفحات', components:'کامپوننت‌ها', editor:'ویرایشگر کد', dependencies:'وابستگی‌ها', history:'تاریخچه', folders:'ساختار پوشه‌ها', documentation:'مستندات', appearance:'ظاهر', language:'زبان', theme:'پوسته', light:'روشن', dark:'تیره', save:'ذخیره', cancel:'لغو', connect:'اتصال', search:'جستجو', version:'نسخه', close:'بستن', open:'باز کردن', refresh:'بازخوانی', upload:'بارگذاری فایل', newFolder:'پوشه جدید', moveToProd:'انتقال به Production', moveStageToProd:'انتقال کل Stage به Production', takeStage:'باز کردن Stage', takeProd:'باز کردن Production', addDependency:'افزودن وابستگی', selected:'انتخاب‌شده', noResults:'موردی پیدا نشد', signIn:'ورود', username:'نام کاربری', password:'گذرواژه'
   };
   const tr = (key, en) => state.locale === 'fa' ? `<span class="fa-text" lang="fa">${esc(fa[key] || en || key)}</span>` : esc(en || key);
@@ -125,61 +136,15 @@
     {group:'WORKBENCH',groupFa:'محیط کار',items:[['dashboard','Dashboard','dashboard'],['projects','Projects','projects'],['templates','Project Templates','folder']]},
     {group:'DEVELOPMENT',groupFa:'توسعه',items:[['database','Database','database'],['ui','UI Builder','code'],['services','Web Services','web'],['libraries','Custom Packages & Libs','grid'],['vc','Version Control','source'],['deploy','Stage / Production','deploy'],['files','File Explorer','folder']]},
     {group:'REFERENCE',groupFa:'مستندات',items:[['docs','Documentation','docs']]},
-    {group:'ADMINISTRATION',groupFa:'مدیریت',items:[['users','Users & Access','users'],['security','Security','shield'],['servers','Servers','server'],['logs','Server Logs','terminal'],['settings','Jali Engine Settings','settings']]}
+    {group:'ADMINISTRATION',groupFa:'مدیریت',items:[['users','Users & Access','users'],['security','Security','shield'],['account-security','Account Security','shield'],['security-audit','Security Audit','list'],['servers','Servers','server'],['logs','Server Logs','terminal'],['settings','Jali Engine Settings','settings'],['backup','Database Backup','archive']]}
   ];
-  const adminViews = new Set(['dashboard','projects','templates','users','security','settings','servers','logs']);
-  const adminNav = [
-    ['Workspace', 'فضای کاری', [['dashboard','Overview','dashboard'],['projects','Projects','folder'],['templates','Project Templates','grid']]],
-    ['Administration', 'مدیریت', [['users','Users & Access','users'],['security','Security','shield'],['servers','Servers','server'],['logs','Server Logs','terminal'],['settings','Jali Engine Settings','settings']]],
-    ['Development', 'توسعه', [['database','Database','db'],['ui','UI Builder','code'],['services','Web Services','web'],['libraries','Custom Packages & Libs','grid'],['vc','Version Control','source'],['deploy','Stage / Production','deploy'],['files','File Explorer','folder'],['docs','Documentation','docs']]]
-  ];
+  const viewEntries = new Map(nav.flatMap(group => group.items.map(([id,label,icon])=>[id,{label,icon}])));
+  viewEntries.set('search', {label:'Search',icon:'search'});
+  viewEntries.set('access-denied', {label:'Access restricted',icon:'shield'});
+  const ownerToolsViews = new Set(['dashboard','projects','templates','users','security','settings','servers','logs','security-audit','account-security']);
   const adminCopy = (english, persian) => state.locale === 'fa' ? persian : english;
-  const adminLabel = (view, english) => view === 'dashboard' ? adminCopy(english, 'نمای کلی') : text(view, english);
-  const isAdminView = () => Boolean(state.userInfo?.administrator && adminViews.has(state.view));
-
-  function renderAdminShell() {
-    const activeEntry = adminNav.flatMap(([, , items]) => items).find(([id]) => id === state.view);
-    const title = adminLabel(activeEntry[0], activeEntry[1]);
-    const user = esc(state.userInfo.displayName || state.userInfo.username);
-    const navigation = adminNav.map(([english,persian,items]) => `
-      <section class="jali-admin-nav-group">
-        <h2>${esc(adminCopy(english,persian))}</h2>
-        ${items.map(([id,label,icon]) => `<button type="button" class="jali-admin-nav-link" data-view="${id}"${state.view === id ? ' aria-current="page"' : ''}>${ico(icon,17)}<span>${esc(adminLabel(id,label))}</span></button>`).join('')}
-      </section>`).join('');
-
-    return `<div class="jali-admin" data-sidebar="${esc(state.navbarSide)}">
-      <aside class="jali-admin-sidebar">
-        <button type="button" class="jali-admin-brand" data-view="dashboard">
-          <span class="jali-admin-brand-icon">${ico('logo',23)}</span>
-          <span><strong>Jali</strong><small>${esc(adminCopy('Administration', 'مدیریت'))}</small></span>
-        </button>
-        <label class="jali-admin-project" for="project-select"><span>${esc(adminCopy('Active project','پروژهٔ فعال'))}</span>
-          <select id="project-select" ${projects.length && !projectSwitch ? '' : 'disabled'}>
-            ${projects.map(project => `<option value="${esc(project.code)}" ${state.project === project.code ? 'selected' : ''}>${esc(project.name || project.code)}</option>`).join('') || `<option>${esc(adminCopy('No projects','پروژه‌ای وجود ندارد'))}</option>`}
-          </select>
-        </label>
-        <nav class="jali-admin-navigation" aria-label="${esc(adminCopy('Administration','مدیریت'))}">${navigation}</nav>
-        <button type="button" class="jali-admin-account" data-action="profile">
-          <span class="jali-admin-avatar">${esc(userInitials())}</span>
-          <span><strong>${user}</strong><small>${esc(adminCopy('Local owner','مالک محلی'))}</small></span>
-          ${ico('more',18)}
-        </button>
-      </aside>
-      <div class="jali-admin-main">
-        <header class="jali-admin-topbar">
-          <div class="jali-admin-breadcrumb"><button type="button" data-view="dashboard">${esc(adminCopy('Workspace','فضای کاری'))}</button><span aria-hidden="true">/</span><strong>${esc(title)}</strong></div>
-          <div class="jali-admin-topbar-tools">
-            <div class="command-center jali-admin-command">${ico('search',16)}<input aria-label="${esc(adminCopy('Search the workbench','جستجو در فضای کاری'))}" id="command-search" autocomplete="off" placeholder="${esc(adminCopy('Search workbench','جستجو در فضای کاری'))}"><kbd>Ctrl P</kbd><div id="command-results" class="command-results hidden"></div></div>
-            <button type="button" class="jali-admin-icon-button jali-admin-mobile-search" data-view="search" aria-label="${esc(adminCopy('Search the workbench','جستجو در فضای کاری'))}">${ico('search',18)}</button>
-            <button type="button" class="jali-admin-icon-button" data-action="theme" aria-label="${esc(adminCopy('Toggle theme','تغییر پوسته'))}">${ico(state.theme === 'dark' ? 'sun' : 'moon',18)}</button>
-            <button type="button" class="jali-admin-icon-button" data-action="language" aria-label="${esc(adminCopy('Switch to Persian','تغییر زبان به انگلیسی'))}">${state.locale === 'en' ? 'FA' : 'EN'}</button>
-            <button type="button" class="jali-admin-icon-button jali-admin-mobile-account" data-action="profile" aria-label="${esc(adminCopy('Account','حساب کاربری'))}">${ico('users',18)}</button>
-          </div>
-        </header>
-        <main class="jali-admin-content" id="workspace-view">${renderView()}</main>
-        <footer class="jali-admin-statusbar" aria-label="${esc(adminCopy('Jali workspace status', 'وضعیت فضای کاری Jali'))}">${renderConnectionStatus()}</footer>
-      </div>
-    </div>`;
+  function workbenchViewLabel(view, label = viewEntries.get(view)?.label || 'Workspace') {
+    return view === 'dashboard' && state.userInfo?.administrator ? adminCopy('Overview', 'نمای کلی') : text(view, label);
   }
 
   const projects = [];
@@ -232,10 +197,14 @@
 
 
 
+  function renderSignInBrand() {
+    return `<div class="jali-sign-in-brand"><span class="jali-admin-brand-icon">${ico('logo',25)}</span><strong>Jali Workbench</strong><button type="button" class="jali-admin-icon-button jali-sign-in-language" data-action="language" aria-label="${esc(adminCopy('Switch to Persian', 'تغییر زبان به انگلیسی'))}">${state.locale === 'en' ? 'FA' : 'EN'}</button></div>`;
+  }
+
   function renderLogin() {
     return `<main class="jali-sign-in">
       <div class="jali-sign-in-card">
-        <div class="jali-sign-in-brand"><span class="jali-admin-brand-icon">${ico('logo',25)}</span><strong>Jali Workbench</strong><button type="button" class="jali-admin-icon-button jali-sign-in-language" data-action="language" aria-label="${esc(adminCopy('Switch to Persian', 'تغییر زبان به انگلیسی'))}">${state.locale === 'en' ? 'FA' : 'EN'}</button></div>
+        ${renderSignInBrand()}
         <h1>${tr('signIn','Sign in')}</h1>
         <p>${esc(adminCopy('Sign in with your local owner or developer account.', 'با حساب مالک محلی یا توسعه‌دهنده وارد شوید.'))}</p>
         <form id="jali-login-form" method="post" action="/api/auth/login">
@@ -243,6 +212,11 @@
           <input id="login-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" required>
           <label for="login-pass">${tr('password','Password')}</label>
           <div class="jali-sign-in-password"><input id="login-pass" name="password" type="password" dir="ltr" autocomplete="current-password" required><button type="button" class="jali-admin-icon-button" data-sign-in-password-toggle aria-pressed="false" aria-label="${esc(adminCopy('Show password','نمایش گذرواژه'))}">${ico('eye',18)}</button></div>
+          <div id="jali-login-mfa" hidden>
+            <label for="login-mfa-code">${esc(adminCopy('Verification or recovery code','کد تأیید یا بازیابی'))}</label>
+            <input id="login-mfa-code" type="password" dir="ltr" autocomplete="one-time-code" spellcheck="false" maxlength="128" aria-describedby="jali-login-mfa-hint">
+            <p class="muted-note" id="jali-login-mfa-hint">${esc(adminCopy('Use your authenticator app or one of your recovery codes.','از برنامهٔ احراز هویت یا یکی از کدهای بازیابی استفاده کنید.'))}</p>
+          </div>
           <p class="jali-sign-in-error" id="jali-login-error" role="alert" ${signInError ? '' : 'hidden'}>${esc(signInError)}</p>
           <button type="submit" class="primary" ${workbenchBooting ? 'disabled' : ''}>${tr('signIn','Sign in')}${ico('forward',16)}</button>
         </form>
@@ -310,7 +284,7 @@
     docs:'config:read',
     servers:'server:read'
   };
-  const adminOnlyViews = new Set(['templates','users','security','settings','logs']);
+  const adminOnlyViews = new Set(['templates','users','security','settings','logs','backup','security-audit']);
   function artifactReadPermission(kind) {
     if (['page','component'].includes(String(kind).toLowerCase())) return 'component:read';
     if (['table','procedure','view'].includes(String(kind).toLowerCase())) return 'db:read';
@@ -637,14 +611,15 @@
       }
       if (action !== 'resume') return;
       const active = artifacts.find(artifact => artifact.kind === draft.kind && artifact.name === draft.name);
-      if ((draft.version && active?.activeVersion !== draft.version) || (!draft.version && active)) {
+      const javaDraft = draft.kind === 'ws.java';
+      if ((draft.version && !javaDraft && active?.activeVersion !== draft.version) || (!draft.version && active)) {
         toast(adminCopy('The Stage base changed. Download this draft to review it.', 'نسخهٔ پایه تغییر کرده است. برای بررسی، پیش‌نویس را دانلود کنید.'), 'warning');
         return;
       }
       closeModal(true);
       if (draft.version) {
         if (view === 'ui') await openArtifactInBuilder(draft.kind, draft.name);
-        if (view === 'services') await openServiceInEditor(draft.kind, draft.name);
+        if (view === 'services') await openServiceInEditor(draft.kind, draft.name, javaDraft ? draft.version : undefined);
         if (view === 'libraries') await openSharedArtifact(draft.kind, draft.name);
         if (currentScope() && draft.key === localDraftContext?.key) await beginArtifactEdit();
         return;
@@ -682,31 +657,38 @@
     });
   }
   function canOpenView(view) {
+    if (!state.userInfo || state.userInfo.mustChangePassword || !viewEntries.has(view) || view === 'access-denied') return false;
     if (state.userInfo?.administrator) return true;
     if (adminOnlyViews.has(view)) return false;
-    if (view === 'dashboard' || view === 'projects' || view === 'search') return true;
+    if (view === 'dashboard' || view === 'projects' || view === 'search' || view === 'account-security') return true;
     if (view === 'libraries') return permissionAllows('component:read') || permissionAllows('webservice:read');
     return permissionAllows(viewPermission[view]);
+  }
+  function isCurrentWorkbenchView(view) {
+    if (view === 'backup') return state.view === 'settings' && state.settingsSection === databaseBackupSection;
+    return state.view === view && !(view === 'settings' && state.settingsSection === databaseBackupSection);
   }
   function renderNav() {
     const activity = [['explorer','projects','Explorer'],['search','search','Search'],['source','vc','Source Control'],['run','deploy','Run and Deploy'],['web','services','Web Services'],['docs','docs','Documentation']]
       .filter(([,view]) => canOpenView(view));
-    const visibleGroups = nav.map(group => ({...group, items:group.items.filter(([id])=>canOpenView(id))})).filter(group=>group.items.length);
+    const visibleGroups = nav.map(group => ({...group, items:group.items.filter(([id])=>canOpenView(id)
+      && (id !== 'account-security' || state.userInfo.administrator))})).filter(group=>group.items.length);
     const accountLabel = esc(adminCopy('Account menu', 'منوی حساب'));
     const projectLabel = esc(adminCopy('Project', 'پروژه'));
+    const projectOptions = projects.map(p => `<option value="${esc(p.code)}"${state.project===p.code?' selected':''}>${esc(p.code)}</option>`).join('');
     const dirtyCount = (state.dependencyGraph?.dirtyCount || 0) + (state.dependencyGraph?.blockedCount || 0);
     return `<nav class="activity-bar" aria-label="${esc(adminCopy('Workspace shortcuts', 'میان‌برهای فضای کاری'))}">
       ${activity.map(([icon,view,label])=>`<button type="button" class="activity-item ${state.view===view?'active':''}" aria-label="${esc(text(view,label))}"${state.view===view?' aria-current="page"':''} title="${esc(text(view,label))}" data-view="${view}">${ico(icon,19)}</button>`).join('')}
       <div class="activity-spacer"></div>
-      ${state.userInfo?.administrator ? `<button type="button" class="activity-item" aria-label="${esc(text('settings','Settings'))}" data-view="settings">${ico('settings',19)}</button>` : ''}
+      ${canOpenView('settings') ? `<button type="button" class="activity-item${state.view === 'settings' ? ' active' : ''}" aria-label="${esc(text('settings','Settings'))}"${state.view === 'settings'?' aria-current="page"':''} data-view="settings">${ico('settings',19)}</button>` : ''}
       <button type="button" class="activity-user" aria-label="${accountLabel}" data-action="profile">${esc(userInitials())}</button>
     </nav>
     <aside class="side-panel" id="workbench-sidebar" aria-label="${esc(adminCopy('Workspace explorer', 'کاوشگر فضای کاری'))}">
       <div class="side-heading"><span>${esc(adminCopy('JALI WORKSPACE', 'فضای کاری Jali'))}</span></div>
-      <div class="project-chooser"><div class="project-badge" aria-hidden="true">J</div><div class="project-chooser-meta"><label for="project-select"><small>${projectLabel}</small></label><select id="project-select"${projectSwitch?' disabled':''}>${projects.map(p=>`<option value="${esc(p.code)}"${state.project===p.code?' selected':''}>${esc(p.code)}</option>`).join('')}</select></div></div>
+      <div class="project-chooser"><div class="project-badge" aria-hidden="true">J</div><div class="project-chooser-meta"><label for="project-select"><small>${projectLabel}</small></label><select id="project-select"${!projectOptions || projectSwitch?' disabled':''}>${projectOptions || `<option>${esc(adminCopy('No projects', 'پروژه‌ای وجود ندارد'))}</option>`}</select></div></div>
       <div class="nav-scroll">${visibleGroups.map(group=>`<section class="nav-group">
         <div class="nav-group-title" role="heading" aria-level="2">${esc(state.locale==='fa'?group.groupFa:group.group)}</div>
-        ${group.items.map(([id,label,icon])=>`<button type="button" class="nav-link ${state.view===id?'active':''}"${state.view===id?' aria-current="page"':''} data-view="${id}">${ico(icon,16)}<span>${tr(id,label)}</span>${id==='vc' && dirtyCount > 0 ? `<i class="dirty-pill">${dirtyCount}</i>` : ''}</button>`).join('')}
+        ${group.items.map(([id,label,icon])=>`<button type="button" class="nav-link ${isCurrentWorkbenchView(id)?'active':''}"${isCurrentWorkbenchView(id)?' aria-current="page"':''} data-view="${id}">${ico(icon,16)}<span>${esc(workbenchViewLabel(id,label))}</span>${id==='vc' && dirtyCount > 0 ? `<i class="dirty-pill">${dirtyCount}</i>` : ''}</button>`).join('')}
       </section>`).join('')}</div>
       <div class="side-bottom"><div class="avatar-mini" aria-hidden="true">${esc(userInitials())}</div><div class="side-user"><b>${esc(state.userInfo?.displayName || state.userInfo?.username || 'Jali User')}</b><small>${esc(state.userInfo?.administrator ? adminCopy('Local administrator','مدیر محلی') : adminCopy('Developer','توسعه‌دهنده'))}</small></div><button type="button" class="icon-btn" aria-label="${accountLabel}" data-action="profile">${ico('more')}</button></div>
       <div data-workbench-pane-resizer class="workbench-pane-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-sidebar" aria-label="${esc(adminCopy('Resize workspace explorer','تغییر اندازهٔ کاوشگر فضای کاری'))}"></div>
@@ -1016,6 +998,7 @@
     const shortcuts = [
       ['users','Users & Access','users','Manage accounts and project permissions','مدیریت حساب‌ها و دسترسی پروژه'],
       ['security','Security','shield','Review sessions and login policy','بررسی نشست‌ها و سیاست ورود'],
+      ['security-audit','Security Audit','list','Review sensitive changes','بررسی تغییرات حساس'],
       ['logs','Server Logs','terminal','Inspect startup messages and exceptions','بررسی پیام‌های راه‌اندازی و خطاها']
     ];
     return `${adminHeading(adminCopy('Overview','نمای کلی'), adminCopy('Manage projects, developer access, and the local Jali engine.','مدیریت پروژه‌ها، دسترسی توسعه‌دهندگان و موتور محلی جالی.'), btn(esc(adminCopy('New project','پروژهٔ جدید')), 'new-project', 'primary', 'plus'))}
@@ -1032,7 +1015,7 @@
         </section>
         <section class="jali-admin-card jali-admin-shortcuts">
           <h2>${esc(adminCopy('Administration','مدیریت'))}</h2>
-          ${shortcuts.map(([view,label,icon,english,persian]) => `<button type="button" class="jali-admin-shortcut" data-view="${view}"><span class="jali-admin-tile-icon">${ico(icon,18)}</span><span><strong>${esc(adminLabel(view,label))}</strong><small>${esc(adminCopy(english,persian))}</small></span>${ico('chevron',16)}</button>`).join('')}
+          ${shortcuts.map(([view,label,icon,english,persian]) => `<button type="button" class="jali-admin-shortcut" data-view="${view}"><span class="jali-admin-tile-icon">${ico(icon,18)}</span><span><strong>${esc(workbenchViewLabel(view,label))}</strong><small>${esc(adminCopy(english,persian))}</small></span>${ico('chevron',16)}</button>`).join('')}
         </section>
       </div>`;
   }
@@ -1072,11 +1055,13 @@
       </tr>`).join('');
     const selected = projects.find(p => p.code === state.project);
     return `${pageHead('Projects','Create and manage project workspaces, ports, contexts and user access.',state.userInfo?.administrator?btn('Create project','new-project','primary','plus'):'')}
-      <section class="workbench-panel table-panel">
+      <section class="workbench-panel table-panel project-registry" aria-label="${esc(adminCopy('Project registry', 'فهرست پروژه‌ها'))}">
         <div class="table-toolbar"><div class="segmented"><button class="selected">Projects <small>${projects.length}</small></button></div>
         <div class="toolbar-right"><input class="compact-search" id="project-search" placeholder="Filter projects...">${btn('Refresh','refresh-projects','secondary','refresh')}</div></div>
-        <table class="data-table"><thead><tr><th>PROJECT</th><th>CODE</th><th>REGISTRY</th><th>PRODUCTION</th><th>STAGE / PROD PORT</th><th>MEMBERS</th><th></th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="7">No accessible projects are registered for this account.</td></tr>'}</tbody></table>
+        <div class="project-registry-scroll" tabindex="0" role="region" aria-label="${esc(adminCopy('Project table', 'جدول پروژه‌ها'))}">
+          <table class="data-table"><thead><tr><th>PROJECT</th><th>CODE</th><th>REGISTRY</th><th>PRODUCTION</th><th>STAGE / PROD PORT</th><th>MEMBERS</th><th></th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="7">No accessible projects are registered for this account.</td></tr>'}</tbody></table>
+        </div>
       </section>
       ${selected ? `<div class="project-detail-strip"><div><small>SELECTED PROJECT</small><b>${esc(selected.code)}</b></div><div><small>STAGE CONTEXT</small><b>${esc(selected.stageContext)}</b></div><div><small>STAGE PORT</small><b>${esc(selected.stagePort)}</b></div><div><small>PRODUCTION PORT</small><b>${esc(selected.prodPort)}</b></div><button class="secondary" data-action="project-workspace">Open workspace ${ico('chevron',13)}</button></div>` : ''}`;
   }
@@ -1655,7 +1640,14 @@
     const isHook = state.serviceTab === 'java' && definition.type === 'hook';
     const isPageAuthorizationHook = isHook && selected?.name === 'authorizationAccessPage';
     const editorPath = state.activeFilePath || (state.serviceTab==='easy'?'service.json':state.serviceTab==='packages'?javaFiles[0] || 'src/Example.java':`src/${selected?.name || 'Module'}.java`);
-    const artifactStatus = selected ? (selected.activeVersion ? chip(`ACTIVE ${selected.activeVersion}`,'success') : chip('NOT COMMITTED','warning')) : '';
+    const inactiveJavaSource = kind === 'ws.java' && selected?.version && selected.version !== selected.activeVersion;
+    const artifactStatus = selected ? (
+      inactiveJavaSource ? chip(`INACTIVE SOURCE ${selected.version}`, 'warning')
+        : selected.activeVersion ? chip(`ACTIVE ${selected.activeVersion}`, 'success') : chip('NOT COMMITTED', 'warning')
+    ) : '';
+    const stageServiceAction = selected?.activeVersion && !editing && !isHook && !isPackageTab
+      ? inactiveJavaSource ? btn('Open Stage source','open-active-java-module','secondary','code') : btn('Test','test-service','secondary','run')
+      : '';
     const tabTitle = state.serviceTab==='easy'?'Easy Web Services':'Java Modules';
     const createLabel = state.serviceTab==='easy'?'New Easy Web Service':'New Java Module';
     const emptyText = state.serviceTab==='easy'?'Select a committed Stage stored procedure to define a JSON/URL endpoint.':'Open a Java module to edit its endpoint logic or the three default request hooks.';
@@ -1665,7 +1657,7 @@
         <div class="service-search"><input placeholder="Search ${esc(tabTitle)}..." id="service-search"></div><div class="service-list-title">${isPackageTab?'CUSTOM PACKAGES':state.serviceTab==='easy'?'EASY SERVICES':'JAVA MODULES'} · ${services.length}</div>
         ${services.map(a=>{const c=state.serviceTab==='easy'?serviceCompatibility(a.name):null;return `<button class="service-entry ${selected?.name===a.name?'active':''}" data-action="open-service-artifact" data-kind="${kind}" data-name="${esc(a.name)}"><span class="service-glyph ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':isPackageTab?'{}':'J'}</span><span><b>${esc(a.name)}</b><small>${esc(a.activeVersion || 'No active version')}</small></span>${c?.status==='error'?'<i class="service-status-dot error" title="Procedure mapping error"></i>':c?.status==='warning'?'<i class="service-status-dot warning" title="Procedure changed"></i>':''}</button>`;}).join('') || `<div class="dep-empty">No ${isPackageTab?'custom packages':state.serviceTab==='easy'?'Easy Web Services':'Java Modules'} have been created in this project.</div>`}
         <div class="service-list-foot">${chip('STAGE ONLY','info')} <span>Changes are versioned in Stage.</span></div>
-      </aside><section class="service-editor"><div class="service-editor-header"><div class="service-title"><span class="service-glyph large ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':isPackageTab?'{}':'J'}</span><div><h2>${esc(selected?.name || (isPackageTab?'Select a package':'Select a service'))}</h2><small>${tabTitle} · ${esc(state.project)}</small></div></div><div class="toolbar-right">${artifactStatus}${selected ? (editing ? (isPackageTab?btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check')+btn('Add class','add-java-class','secondary','plus'):btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check')) : (canWrite ? btn(isHook?'Edit Code':'Edit Configuration','edit-service','primary','edit') : chip('READ ONLY','muted'))) : ''}${selected?.activeVersion&&!editing&&!isHook&&!isPackageTab?btn('Test','test-service','secondary','run'):''}${!isPackageTab?`<button class="icon-btn" data-action="refresh-service-metadata" title="Refresh procedure catalogue">${ico('refresh',14)}</button>`:''}</div></div>
+      </aside><section class="service-editor"><div class="service-editor-header"><div class="service-title"><span class="service-glyph large ${state.serviceTab}">${state.serviceTab==='easy'?'⇄':isPackageTab?'{}':'J'}</span><div><h2>${esc(selected?.name || (isPackageTab?'Select a package':'Select a service'))}</h2><small>${tabTitle} · ${esc(state.project)}</small></div></div><div class="toolbar-right">${artifactStatus}${selected ? (editing ? (isPackageTab?btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check')+btn('Add class','add-java-class','secondary','plus'):btn('Discard','discard-service','secondary','close')+btn('Commit','commit-service','primary','check')) : (canWrite ? btn(isHook?'Edit Code':'Edit Configuration','edit-service','primary','edit') : chip('READ ONLY','muted'))) : ''}${stageServiceAction}${!isPackageTab?`<button class="icon-btn" data-action="refresh-service-metadata" title="Refresh procedure catalogue">${ico('refresh',14)}</button>`:''}</div></div>
         ${metadataWarning}
         ${easyConfig}${javaConfig}${javaPackageDependencies}${packageConfig}
         ${isHook?`<div class="notice-box info"><b>Default request hook</b><br>This module runs on requests that have its corresponding gate enabled. The caller token is injected as the inherited <code>REQUEST_TOKEN</code> field. Return <code>true</code> to allow the request and <code>false</code> to reject it.</div>`:''}
@@ -1799,7 +1791,17 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
   function renderVcVersioning(active,versions,canActivate) {
     const tableRestoreNotice=active.kind==='table'?'<div class="notice-box warning">Historical Table activation is currently blocked when it would require changing the live SQL Server table. Jali will not guess a rollback that could destroy rows. Use a forward migration; data-preserving historical schema restore will be added with the Database migration planner.</div>':'';
-    return `<div class="vc-version-panel"><div class="vc-section-heading"><div><b>Version history</b><small>Immutable committed versions. A successful activation is reflected in Stage automatically.</small></div><span>${versions.length} version(s)</span></div>${tableRestoreNotice}${versions.map(version=>`<article class="version-row ${version.active?'current':''}"><div class="version-marker">${version.active?ico('check',13):ico('clock',13)}</div><div class="version-info"><b>${esc(version.version)} ${version.active?chip('ACTIVE IN STAGE','success'):''}</b><small>${esc(version.createdAt||'')} · ${esc(version.authorName||version.authorId||'Unknown author')}</small><p>${esc(version.message||'No commit message')}</p><small>${esc(version.purpose||'No purpose provided')} · Parent: ${esc(version.parentVersion||'—')}</small></div><div class="version-actions"><button class="tool-btn" data-action="vc-view-code" data-version="${esc(version.version)}">View code</button>${!version.active&&canActivate?`<button class="secondary" data-action="activate-stage-version" data-version="${esc(version.version)}">Set active</button>`:''}</div></article>`).join('')||'<div class="dep-empty">No committed versions are available.</div>'}</div>`;
+    const javaModule = active.kind === 'ws.java';
+    const canReview = javaModule && state.userInfo?.administrator;
+    const guidance = javaModule ? 'The local owner reviews each version before Java execution in Stage or Production.' : 'Immutable committed versions. A successful activation is reflected in Stage automatically.';
+    const rows = versions.map(version => {
+      const target = esc(version.version);
+      const review = canReview ? `<button type="button" class="tool-btn" data-action="review-java-execution" data-version="${target}">Review Java execution</button>` : '';
+      const activate = !version.active && canActivate && (!javaModule || canReview)
+        ? `<button type="button" class="secondary" data-action="activate-stage-version" data-version="${target}">Set active</button>` : '';
+      return `<article class="version-row ${version.active?'current':''}"><div class="version-marker">${version.active?ico('check',13):ico('clock',13)}</div><div class="version-info"><b>${target} ${version.active?chip('ACTIVE IN STAGE','success'):''}</b><small>${esc(version.createdAt||'')} · ${esc(version.authorName||version.authorId||'Unknown author')}</small><p>${esc(version.message||'No commit message')}</p><small>${esc(version.purpose||'No purpose provided')} · Parent: ${esc(version.parentVersion||'—')}</small></div><div class="version-actions"><button type="button" class="tool-btn" data-action="vc-view-code" data-version="${target}">View code</button>${review}${activate}</div></article>`;
+    }).join('');
+    return `<div class="vc-version-panel"><div class="vc-section-heading"><div><b>Version history</b><small>${guidance}</small></div><span>${versions.length} version(s)</span></div>${tableRestoreNotice}${rows||'<div class="dep-empty">No committed versions are available.</div>'}</div>`;
   }
   function renderVcDependencies(active) {
     const edges=(state.dependencyGraph?.edges||[]).filter(edge =>
@@ -1817,11 +1819,35 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }).join('')}</div>`;
   }
   function renderVcCode(active) {
-    const files=state.vcCodeFiles||{};
+    const review = currentVcJavaReview();
+    const files = review?.packageFiles || state.vcCodeFiles || {};
     const paths=Object.keys(files);
-    if(!state.vcCodeVersion || !paths.length) return `<div class="empty-object"><h2>View source code</h2><p>Select View code beside any historical version to inspect its exact committed files.</p></div>`;
+    const back = '<button type="button" class="tool-btn" data-action="select-vc-detail-tab" data-tab="versions">Back to versions</button>';
+    if(!review && (!state.vcCodeVersion || !paths.length)) return `<div class="empty-object"><h2>View source code</h2><p>Select View code beside any historical version to inspect its exact committed files.</p></div>`;
+    const source = review?.dependencies?.[review.packageIndex];
     const current=state.vcCodePath&&files[state.vcCodePath]!=null?state.vcCodePath:paths[0];
-    return `<div class="vc-code-view"><div class="vc-code-header"><b>${esc(active.name)} · ${esc(state.vcCodeVersion)}</b><span>${paths.length} file(s)</span><button class="tool-btn" data-action="select-vc-detail-tab" data-tab="versions">Back to versions</button></div><div class="vc-code-layout"><aside class="vc-code-files">${paths.map(path=>`<button class="${path===current?'active':''}" data-action="select-vc-code-file" data-path="${esc(path)}">${ico('file',13)} ${esc(path)}</button>`).join('')}</aside><pre class="vc-code-source">${esc(files[current]||'')}</pre></div></div>`;
+    const code = paths.length ? `<div class="vc-code-layout"><aside class="vc-code-files">${paths.map(path=>`<button class="${path===current?'active':''}" data-action="select-vc-code-file" data-path="${esc(path)}">${ico('file',13)} ${esc(path)}</button>`).join('')}</aside><pre class="vc-code-source">${esc(files[current]||'')}</pre></div>` : '';
+    return `<div class="vc-code-view"><div class="vc-code-header"><b>${esc(source?.name || active.name)} · ${esc(source?.version || state.vcCodeVersion)}</b><span>${paths.length} file(s)</span>${back}</div>${review ? renderVcJavaReview(review) : ''}${code}</div>`;
+  }
+  function renderVcJavaReview(review) {
+    if (review.error) return `<p class="notice-box warning" role="alert">${esc(review.error)} <button type="button" class="tool-btn" data-action="review-java-execution" data-version="${esc(review.version)}">Retry</button></p>`;
+    if (!review.statuses) return '<p class="notice-box" role="status">Loading Java execution review…</p>';
+    if (review.statuses.every(status => status.builtIn)) return '<p class="notice-box">This exact version is a built-in Jali hook and can run in either environment.</p>';
+    const packageOptions = review.dependencies.map(({name,version}, index) =>
+      `<option value="${index}"${review.packageIndex === index ? ' selected' : ''}>${esc(name)} · ${esc(version)}</option>`).join('');
+    const environments = review.statuses.map(({environment,approved,builtIn}) => {
+      const label = environment === 'STAGE' ? 'Stage' : 'Production';
+      const action = approved ? 'Revoke approval' : `Approve for ${label}`;
+      return `<div class="settings-row"><div><b>${label}</b><small>${builtIn ? 'Built-in Jali hook' : approved ? 'Approved' : 'Approval required'}</small></div>
+        ${builtIn ? '' : `<button type="button" class="secondary" data-action="save-java-trust" data-environment="${environment}" aria-label="${approved ? `Revoke ${label} approval` : action}" ${approved ? '' : 'data-review-required'} ${review.pending || (!approved && !review.confirmed) ? 'disabled' : ''}>${action}</button>`}</div>`;
+    }).join('');
+    return `<section class="workbench-panel" aria-label="Java execution review">
+      <div class="notice-box warning">Approved Java runs with the Jali engine’s privileges. Review every source file in this version and its pinned packages. Apply Stage activation or Production promotion separately.</div>
+      <div class="settings-row"><div><b>${esc(review.project)} / ${esc(review.name)} · ${esc(review.version)}</b><small>SHA-256 <code dir="ltr">${review.statuses[0].digest.match(/.{16}/g).join('<wbr>')}</code></small></div></div>
+      <div class="settings-row"><label for="vc-review-source"><b>Source to inspect</b></label><select class="setting-input" id="vc-review-source">
+        <option value="-1" ${review.packageIndex === -1 ? 'selected' : ''}>Java module · ${esc(review.version)}</option>${packageOptions}</select></div>
+      <div class="settings-row"><label class="service-toggle"><input type="checkbox" id="vc-java-reviewed" ${review.confirmed ? 'checked' : ''} ${review.pending ? 'disabled' : ''}> I reviewed this exact version and its pinned packages.</label></div>
+      ${environments}</section>`;
   }
   function renderVc() {
     const active=state.activeArtifact;
@@ -2112,6 +2138,153 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       </div>`;
   }
 
+  function newSecurityAuditState() {
+    return {filters:{q:'',category:'',outcome:'',days:'30'}, events:[], cursor:'', loading:false,
+      loadingEarlier:false, hasLoaded:false, error:'', retentionDays:0, saving:false, droppedEvents:0};
+  }
+
+  let securityAudit = newSecurityAuditState();
+
+  function renderSecurityAudit() {
+    const label = (english, persian) => esc(adminCopy(english,persian));
+    const audit = securityAudit;
+    const option = (value, selected, title) => `<option value="${esc(value)}"${selected===value?' selected':''}>${title}</option>`;
+    const category = [
+      ['',label('All categories','همهٔ گروه‌ها')], ['SECURITY',label('Security','امنیت')],
+      ['DEPLOYMENT',label('Production promotion','انتشار در پروداکشن')]
+    ].map(([value,title])=>option(value,audit.filters.category,title)).join('');
+    const outcome = [
+      ['',label('All outcomes','همهٔ نتایج')], ['SUCCESS',label('Success','موفق')],
+      ['SUCCEEDED',label('Completed','تکمیل‌شده')], ['FAILED',label('Failed','ناموفق')],
+      ['DENIED',label('Denied','رد دسترسی')], ['REJECTED',label('Rejected','ردشده')]
+    ].map(([value,title])=>option(value,audit.filters.outcome,title)).join('');
+    const days = ['7','30','90','365','3650'].map(value =>
+      option(value,audit.filters.days,label(`${value} days`,`${Number(value).toLocaleString('fa')} روز`))).join('');
+    const issue = audit.error ? `<p role="alert" class="notice-box warning">${esc(audit.error)}</p>` : '';
+    const dropped = audit.droppedEvents > 0 ? `<p class="notice-box warning" role="status">${label(
+      'The audit writer dropped events since startup. Recent history may be incomplete.',
+      'از زمان راه‌اندازی، تعدادی رویداد ثبت نشده است. تاریخچهٔ اخیر ممکن است ناقص باشد.')}</p>` : '';
+    const busy = audit.loading ? ' disabled' : '';
+    const columns = [['Time','زمان'], ['Actor','انجام‌دهنده'], ['Action','اقدام'], ['Target','هدف'],
+      ['Outcome','نتیجه'], ['Correlation ID','شناسهٔ پیگیری']].map(([en, fa])=>`<th scope="col">${label(en, fa)}</th>`).join('');
+    const rows = audit.events.map(event => {
+      const time = new Date(event.occurredAt);
+      const shownTime = Number.isNaN(time.getTime()) ? '—' : time.toLocaleString(state.locale === 'fa' ? 'fa' : 'en', {dateStyle:'short',timeStyle:'medium'});
+      const target = [event.projectCode, event.resourceType, event.resourceId].filter(Boolean).join(' · ');
+      return `<tr><td><time datetime="${esc(event.occurredAt || '')}">${esc(shownTime)}</time></td>
+        <td>${esc(event.actorName || (event.actorId == null ? '—' : String(event.actorId)))}</td>
+        <td><span class="mono" dir="ltr">${esc(event.action)}</span></td><td dir="auto">${esc(target || '—')}</td>
+        <td>${esc(event.outcome)}</td><td class="mono" dir="ltr">${esc(event.correlationId || '—')}</td></tr>`;
+    }).join('');
+    const status = audit.loading ? label('Loading security events…','در حال بارگیری رویدادهای امنیتی…') :
+      audit.hasLoaded ? (audit.events.length ? label(`${audit.events.length} event(s)`, `${audit.events.length.toLocaleString('fa')} رویداد`) :
+        label('No security events match these filters.','رویداد امنیتی مطابق این فیلترها یافت نشد.')) : '';
+    return `${pageHead(adminCopy('Security Audit','ممیزی امنیتی'),adminCopy(
+      'Review account, access, and Production changes. Diagnostic messages are in Server Logs.',
+      'تغییرات حساب، دسترسی و پروداکشن را بررسی کنید. پیام‌های تشخیصی در گزارش‌های سرور هستند.'))}
+      <section class="workbench-panel security-audit-panel" aria-labelledby="security-audit-history">
+        <h2 id="security-audit-history" tabindex="-1">${label('Event history','تاریخچهٔ رویدادها')}</h2>
+        <form id="security-audit-filter" class="security-audit-form">
+          <label>${label('Search events','جستجوی رویدادها')}<input type="search" name="q" maxlength="80" value="${esc(audit.filters.q)}"
+            placeholder="${label('Actor, action, target, or correlation ID','انجام‌دهنده، اقدام، هدف یا شناسه')}"${busy}></label>
+          <label>${label('Category','گروه')}<select name="category"${busy}>${category}</select></label>
+          <label>${label('Outcome','نتیجه')}<select name="outcome"${busy}>${outcome}</select></label>
+          <label>${label('Time range','بازهٔ زمانی')}<select name="days"${busy}>${days}</select></label>
+          <button type="submit" class="secondary"${busy}>${label('Apply filters','اعمال فیلترها')}</button>
+        </form>
+        ${issue}${dropped}<p id="security-audit-status" role="status">${status}</p>
+        ${rows ? `<div class="security-audit-scroll" role="region" tabindex="0" aria-label="${label('Security events','رویدادهای امنیتی')}">
+          <table class="data-table"><thead><tr>${columns}</tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+        ${audit.cursor || audit.loadingEarlier ? `<div class="security-audit-pages">
+          <button type="button" class="secondary" data-security-audit-page="latest"${busy}>${label('Newest events','جدیدترین رویدادها')}</button>
+          <button type="button" class="secondary" data-security-audit-page="older"${busy || (!audit.cursor?' disabled':'')}>${label('Older events','رویدادهای قدیمی‌تر')}</button></div>` : ''}
+      </section>
+      <section class="workbench-panel security-audit-panel" aria-labelledby="security-audit-retention-heading">
+        <h2 id="security-audit-retention-heading">${label('Security audit retention','مدت نگهداری ممیزی امنیتی')}</h2>
+        <p id="security-audit-retention-note">${label('Use 0 to keep all security events, or enter 30–3650 days. The policy removes older security records in batches. Production deployment history is kept separately.',
+          'برای نگهداری همهٔ رویدادهای امنیتی ۰ یا برای مدت محدود ۳۰ تا ۳۶۵۰ روز وارد کنید. رویدادهای قدیمی به‌صورت دسته‌ای حذف می‌شوند. تاریخچهٔ پروداکشن جداگانه نگهداری می‌شود.')}</p>
+        <form id="security-audit-retention" class="security-audit-form">
+          <label>${label('Retention days','روزهای نگهداری')}<input aria-describedby="security-audit-retention-note" name="retentionDays" type="number" min="0" max="3650" step="1" required dir="ltr" value="${audit.retentionDays}"${audit.saving||!audit.hasLoaded?' disabled':''}></label>
+          <button type="submit" class="secondary"${audit.saving||!audit.hasLoaded?' disabled':''}>${label('Save retention policy','ذخیرهٔ سیاست نگهداری')}</button>
+        </form>
+      </section>`;
+  }
+
+  async function loadSecurityAudit(older = false, focus = false) {
+    const audit = securityAudit;
+    if (!state.userInfo?.administrator || audit.loading || (older && !audit.cursor)) return;
+    const params = new URLSearchParams(Object.entries(audit.filters).filter(([, value]) => value));
+    if (older) params.set('before',audit.cursor);
+    audit.loading = true;
+    audit.error = '';
+    if (state.view === 'security-audit') render();
+    try {
+      const response = await jaliApi(`/api/admin/security-audit?${params}`);
+      if (securityAudit !== audit) return;
+      audit.events = response.events || [];
+      audit.cursor = response.nextCursor || '';
+      audit.loadingEarlier = older;
+      audit.retentionDays = Number(response.retentionDays || 0);
+      audit.droppedEvents = Number(response.droppedEvents || 0);
+      audit.hasLoaded = true;
+    } catch (error) {
+      audit.error = error.message || adminCopy('Could not read security audit history.','خواندن تاریخچهٔ ممیزی ممکن نبود.');
+    } finally {
+      audit.loading = false;
+      if (securityAudit === audit && state.view === 'security-audit') {
+        render();
+        if (focus) $('#security-audit-history')?.focus();
+      }
+    }
+  }
+
+  async function saveSecurityAuditRetention(form) {
+    const audit = securityAudit;
+    if (!state.userInfo?.administrator || audit.saving || !audit.hasLoaded) return;
+    const field = form.elements.retentionDays;
+    const days = Number(field.value);
+    if (days !== 0 && days < 30) {
+      toast(adminCopy('Enter 0 or a retention period of at least 30 days.','۰ یا دست‌کم ۳۰ روز وارد کنید.'),'warning');
+      field.focus();
+      return;
+    }
+    if (days > 0 && (audit.retentionDays === 0 || days < audit.retentionDays) && !window.confirm(adminCopy(
+      'Apply retention to existing security records? Older events can be permanently removed.',
+      'سیاست نگهداری به رویدادهای موجود اعمال شود؟ رویدادهای قدیمی ممکن است به‌طور دائمی حذف شوند.'))) return;
+    audit.saving = true;
+    const saveButton = $('button[type="submit"]',form);
+    saveButton.disabled = true;
+    try {
+      const response = await jaliApi('/api/admin/security-audit/retention', {method:'PUT',body:JSON.stringify({retentionDays:days})});
+      if (securityAudit !== audit) return;
+      audit.retentionDays = Number(response.retentionDays);
+      toast(adminCopy('Security audit retention saved.','سیاست نگهداری ممیزی ذخیره شد.'),'success');
+    } catch (error) {
+      if (securityAudit === audit) toast(error.message,'error');
+    } finally {
+      audit.saving = false;
+      if (saveButton.isConnected) saveButton.disabled = false;
+    }
+  }
+
+  document.addEventListener('submit', event => {
+    if (event.target.id === 'security-audit-filter') {
+      event.preventDefault();
+      if (securityAudit.loading) return;
+      const values = new FormData(event.target);
+      Object.keys(securityAudit.filters).forEach(key => { securityAudit.filters[key] = String(values.get(key) || '').trim(); });
+      void loadSecurityAudit(false,true);
+    } else if (event.target.id === 'security-audit-retention') {
+      event.preventDefault();
+      void saveSecurityAuditRetention(event.target);
+    }
+  });
+
+  document.addEventListener('click', event => {
+    const pageButton = event.target.closest('[data-security-audit-page]');
+    if (pageButton) void loadSecurityAudit(pageButton.dataset.securityAuditPage === 'older',true);
+  });
+
   function renderServerLogEntries() {
     const query=String(state.serverLogSearch||'').trim().toLowerCase();
     const level=state.serverLogSeverity||'ALL';
@@ -2157,9 +2330,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if(!fields.code||!fields.name||!fields.prodPort||!fields.stagePort||!fields.prodContext||!fields.stageContext) throw new Error('Complete the project identity, both ports and both contexts.');
     if(!window.confirm(`Create ${fields.code} as a new project from this ZIP? Jali will create two new empty databases and restore only the schema and selected artifact versions. No existing project will be overwritten.`)) return;
     const query=new URLSearchParams(fields);
-    const response=await fetch(`/api/project-templates/import?${query}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/zip','Accept':'application/json'},body:state.templateFile});
-    const raw=await response.text();let payload=null;try{payload=raw?JSON.parse(raw):null;}catch(_){}
-    if(!response.ok) throw new Error(payload?.message||payload?.error||`Import failed (HTTP ${response.status}).`);
+    const payload=await jaliApi(`/api/project-templates/import?${query}`, {
+      method:'POST', headers:{'Content-Type':'application/zip'}, body:state.templateFile
+    });
     const createdCode=payload?.project?.code||fields.code;
     state.templateFile=null;
     await switchWorkspaceProject(createdCode);
@@ -2626,9 +2799,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderSettings() {
-    const sections = ['General','Appearance','Network & Ports','Security','Storage',databaseBackupSection,'Localization','About'];
+    const sections = Array.from(settingsSections.values());
     const active = sections.includes(state.settingsSection) ? state.settingsSection : 'General';
     const selected = name => active === name ? 'active' : '';
+    const persianSections = {
+      General:'عمومی', Appearance:'ظاهر', 'Network & Ports':'شبکه و درگاه‌ها', Security:'امنیت',
+      Storage:'ذخیره‌سازی', [databaseBackupSection]:'پشتیبان‌گیری پایگاه داده', Localization:'زبان', About:'دربارهٔ جالی'
+    };
     const server = state.settingsConfig?.panel || {};
     const security = state.settingsConfig?.security || {};
     let content = '';
@@ -2685,10 +2862,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const saveButton = ['Appearance','Localization','About',databaseBackupSection].includes(active) || !state.settingsConfig ? '' : `${btn('Save server settings','save-settings','primary','check')}<small class="settings-save-note">Saved to local Jali configuration files. Some settings require a restart.</small>`;
     const reload = btn(esc(adminCopy('Reload', 'بارگیری دوباره')), 'refresh-settings', 'secondary', 'refresh');
     const heading = active === databaseBackupSection
-      ? adminHeading(adminCopy('Jali Settings', 'تنظیمات Jali'), adminCopy('Manage engine and Workbench settings.', 'تنظیمات موتور و محیط کاری را مدیریت کنید.'), reload)
+      ? adminHeading(adminCopy(databaseBackupSection, persianSections[databaseBackupSection]), adminCopy('Manage backups of the Jali System Database.', 'پشتیبان‌های پایگاه دادهٔ سامانهٔ جالی را مدیریت کنید.'), reload)
       : pageHead('Jali Settings', 'Manage effective panel settings and personal workbench appearance.', reload);
     return `${heading}
-      <div class="settings-layout"><aside class="settings-nav">${sections.map(name=>`<button type="button" class="${selected(name)}" aria-current="${active === name ? 'true' : 'false'}" data-action="setting-section" data-name="${esc(name)}">${esc(name === databaseBackupSection ? adminCopy(name, 'پشتیبان‌گیری پایگاه داده') : name)}</button>`).join('')}</aside><section class="settings-content">${error}${content}${saveButton}</section></div>`;
+      <div class="settings-layout"><nav class="settings-nav" aria-label="${esc(adminCopy('Settings sections', 'بخش‌های تنظیمات'))}">${sections.map(name=>`<button type="button" class="${selected(name)}" aria-current="${active === name ? 'true' : 'false'}" data-action="setting-section" data-name="${esc(name)}">${esc(adminCopy(name, persianSections[name]))}</button>`).join('')}</nav><section class="settings-content">${error}${content}${saveButton}</section></div>`;
   }
 
   function formatDatabaseBackupTime(value) {
@@ -2994,7 +3171,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   function renderServers() {
-    const owner = isAdminView();
+    const owner = Boolean(state.userInfo?.administrator);
     const title = adminCopy('Servers', 'سرورها');
     const panel = owner ? state.settingsConfig?.panel : null;
     const productionListeners = panel?.productionListeners;
@@ -3057,37 +3234,41 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   function renderView() {
     if (projectSwitch) return `<p class="notice-box" role="status">${esc(adminCopy('Opening project…','در حال باز کردن پروژه…'))}</p>`;
+    if (!canOpenView(state.view)) return `${adminHeading(adminCopy('Access restricted','دسترسی محدود'), adminCopy('Your current role or project assignment does not grant access to this view.','نقش یا دسترسی پروژهٔ کنونی شما اجازهٔ باز کردن این بخش را نمی‌دهد.'))}<button type="button" class="secondary" data-view="dashboard">${esc(adminCopy('Back to workspace','بازگشت به فضای کاری'))}</button>`;
     state.showDeps = !!state.showDeps;
     switch(state.view){
       case 'dashboard':return renderDashboard(); case 'projects':return renderProjects(); case 'templates':return renderTemplates(); case 'database':return renderDatabase(); case 'ui':return renderUiBuilder(); case 'services':return renderServices(); case 'libraries':return renderSharedLibraries(); case 'vc':return renderVc(); case 'deploy':return renderDeploy(); case 'files':return renderFiles(); case 'docs':return renderDocs(); case 'users':return renderUsers(); case 'security':return renderSecurity(); case 'servers':return renderServers(); case 'logs':return renderServerLogs(); case 'settings':return renderSettings(); case 'search':return renderSearch();
+      case 'security-audit':return renderSecurityAudit();
+      case 'account-security':return renderAccountSecurity();
       default:return renderDashboard();
     }
   }
 
   function renderShell() {
+    const restorePaneFocus = document.activeElement?.matches('[data-workbench-pane-resizer]');
     closeWorkbenchMenu();
-    if (isAdminView()) {
-      $('#app').innerHTML = renderAdminShell();
-      return;
-    }
-    const [,label,icon] = nav.flatMap(group=>group.items).find(([id])=>id===state.view) || ['', 'Workspace', 'logo'];
-    const workspaceLabel = text(state.view,label);
+    const active = isCurrentWorkbenchView('backup') ? 'backup' : state.view;
+    const icon = viewEntries.get(active)?.icon || 'logo';
+    const workspaceLabel = workbenchViewLabel(active);
+    const contentClass = state.userInfo?.administrator && ownerToolsViews.has(state.view) ? ' owner-tools' : '';
     const path = ['ui','services','libraries'].includes(state.view) ? state.activeFilePath : '';
     const title = path ? `${workspaceLabel} · ${path}` : workspaceLabel;
     $('#app').innerHTML = `<div class="workbench" data-navbar-side="${esc(state.navbarSide)}" data-sidebar-open="${workbenchSidebarOpen}">
       ${renderTopbar()}<div class="workbench-body">${renderNav()}
-      <main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active" title="${esc(title)}">${ico(icon,14)}<span>${esc(title)}</span></div></div><div class="workspace-view" id="workspace-view">${renderView()}</div></main>
+      <main class="editor-group"><div class="editor-group-tabs"><div class="workspace-tab active" title="${esc(title)}">${ico(icon,14)}<span>${esc(title)}</span></div></div><div class="workspace-view${contentClass}" id="workspace-view" tabindex="-1">${renderView()}</div></main>
       </div>${renderStatus()}</div>`;
     const sidebar = $('#workbench-sidebar');
     if (workbenchSidebarWidth > 0) sidebar.closest('.workbench').style.setProperty('--workspace-sidebar-width',`${workbenchSidebarWidth}px`);
     updateWorkbenchPaneValue(sidebar);
     bindEditor();
+    if (restorePaneFocus) $('[data-workbench-pane-resizer]',sidebar).focus({ preventScroll: true });
   }
 
   function render() {
     applyAppearance();
     if(state.view==='login') { $('#app').innerHTML=renderLogin(); return; }
     if(state.view==='installation') { $('#app').innerHTML=renderInstall(); return; }
+    if (state.userInfo?.mustChangePassword) { $('#app').innerHTML = renderRequiredPasswordChange(); return; }
     renderShell();
     populateDraftConfigurationInputs();
     updateConnectionStatus();
@@ -3429,10 +3610,14 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   function commandChoices(query) {
     const q = String(query || '').trim().toLowerCase();
-    const views = nav.flatMap(group => group.items.map(([id,label]) => ({label,detail:`Open ${label}`,command:`view:${id}`}))).filter(item=>canOpenView(item.command.slice(5)));
+    const views = nav.flatMap(group => group.items.map(([id,english]) => {
+      const label = workbenchViewLabel(id,english);
+      return { label, detail:adminCopy(`Open ${label}`, `باز کردن ${label}`), command:`view:${id}`, english };
+    }));
     const fixed = [
       ...(q.length >= 2 && state.project ? [{label:`Find "${String(query).trim()}" in workspace`,detail:'Search names, source files, commits, purposes, Stage database structures and documentation',command:`search:${String(query).trim()}`} ] : []),
       {label:'Search workspace',detail:'Search files, SQL objects, Web Services and documentation',command:'view:search'},
+      {label:adminCopy('New Project','پروژهٔ جدید'),detail:adminCopy('Create a project with Stage and Production databases','ساخت پروژه با پایگاه دادهٔ مرحله و پروداکشن'),command:'new-project'},
       {label:'Open Stage',detail:'Open the selected project Stage context',command:'open-stage'},
       {label:'Open Production',detail:'Open the selected project Production context',command:'open-prod'},
       {label:'Run current SQL query',detail:'Execute the active Stage SQL query',command:'run-query'},
@@ -3441,7 +3626,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       {label:'Open Project Documentation',detail:'Read this project schema and commit history',command:'docs-project'},
       {label:'Refresh workspace',detail:'Reload project artifacts and database metadata',command:'refresh-workspace'}
     ];
-    return [...views,...fixed].filter(item=>canExecuteWorkbenchCommand(item.command) && (!q || `${item.label} ${item.detail} ${item.command}`.toLowerCase().includes(q))).slice(0,10);
+    return [...views,...fixed].filter(item=>canExecuteWorkbenchCommand(item.command) && (!q || `${item.label} ${item.english || ''} ${item.detail} ${item.command}`.toLowerCase().includes(q))).slice(0,10);
   }
 
   function updateCommandResults(query) {
@@ -3464,6 +3649,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function canExecuteWorkbenchCommand(command) {
     if (command.startsWith('view:')) return canOpenView(command.slice(5));
     switch (command) {
+      case 'new-project': return canOpenView('settings');
       case 'docs-ecosystem': return canOpenView('docs');
       case 'docs-project': return Boolean(state.project) && canOpenView('docs');
       case 'open-stage': case 'open-prod': return Boolean(state.project);
@@ -3481,6 +3667,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       : adminCopy('Move explorer to the right','انتقال کاوشگر به راست');
     const menus = {
       file: [
+        [adminCopy('New Project','پروژهٔ جدید'),'new-project','plus'],
         [text('projects','Projects'),'view:projects','folder'],
         [adminCopy('Refresh workspace','بازخوانی فضای کاری'),'refresh-workspace','refresh'],
         [text('files','File Explorer'),'view:files','explorer'],
@@ -3498,7 +3685,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         [state.theme === 'dark' ? adminCopy('Switch to light theme','تغییر به پوسته روشن') : adminCopy('Switch to dark theme','تغییر به پوسته تیره'),'toggle-theme',state.theme === 'dark' ? 'sun' : 'moon'],
         [sideLabel,'toggle-navbar','sidebar']
       ],
-      go: nav.flatMap(group=>group.items.map(([id,label,icon])=>[text(id,label),`view:${id}`,icon])),
+      go: nav.flatMap(group=>group.items.map(([id,label,icon])=>[workbenchViewLabel(id,label),`view:${id}`,icon])),
       run: [
         [text('takeStage','Open Stage'),'open-stage','external'],
         [text('takeProd','Open Production'),'open-prod','external'],
@@ -3735,7 +3922,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       event.preventDefault();
       resizeWorkbenchPane(sidebar,width,true);
     }
-    if (event.key === 'Escape' && workbenchSidebarOpen && !$(':is(#modal-root .modal-backdrop,#workbench-header-menu:not([hidden]))')) {
+    if (event.key === 'Escape' && workbenchSidebarOpen && !$(':is(dialog[open],#modal-root .modal-backdrop,#workbench-header-menu:not([hidden]))')) {
       event.preventDefault();
       setWorkbenchSidebarOpen(false,true);
     }
@@ -3770,6 +3957,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
     if (value.startsWith('view:')) { closeModal(true); await setView(value.slice(5)); return; }
     switch(value) {
+      case 'new-project': projectModal(); return;
       case 'open-stage': closeModal(true); openStageInNewTab(); return;
       case 'open-prod': closeModal(true); openProductionInNewTab(); return;
       case 'run-query':
@@ -3834,9 +4022,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         return;
       }
       if (['table','procedure','view','function','database-script'].includes(kind)) {
-        state.view = 'vc';
         await setView('vc');
-        await selectVcArtifact(kind,result.name);
+        if (state.view === 'vc') await selectVcArtifact(kind,result.name);
         return;
       }
     }
@@ -3846,25 +4033,73 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
   }
 
-  async function setView(view) {
+  function writeWorkbenchLocation(view, replace = false) {
+    const route = new URLSearchParams({ view });
+    if (view === 'settings') {
+      const section = Array.from(settingsSections).find(([, label]) => label === state.settingsSection);
+      if (section) route.set('section', section[0]);
+    }
+    const hash = `#${route}`;
+    if (window.location.hash === hash) return;
+    if (replace) window.history.replaceState(null, '', hash);
+    else window.history.pushState(null, '', hash);
+  }
+
+  async function openWorkbenchLocation(useDefault = false) {
+    if (!state.userInfo || state.userInfo.mustChangePassword) return false;
+    if (projectSwitch) {
+      projectSwitch.restoreLocation = true;
+      return true;
+    }
+    const route = new URLSearchParams(window.location.hash.slice(1));
+    const view = route.get('view') ?? (useDefault ? 'dashboard' : null);
+    if (view === null) return false;
+    await setView(view, { fromLocation: true, settingsSection: settingsSections.get(route.get('section')) || 'General' });
+    return true;
+  }
+
+  window.addEventListener('hashchange', () => { void openWorkbenchLocation(true); });
+
+  async function setView(view, { fromLocation = false, settingsSection } = {}) {
     if (projectSwitch) return;
-    if(view!=='logs') stopServerLogsPolling();
-    if (!view || !canOpenView(view)) {
-      toast('Your current project role does not grant access to this module.','warning');
+    if (!canOpenView(view)) {
+      if (fromLocation) {
+        stopServerLogsPolling();
+        state.view = 'access-denied';
+        render();
+      } else {
+        toast(adminCopy('Your current role does not grant access to this view.', 'نقش کنونی شما اجازهٔ باز کردن این بخش را نمی‌دهد.'),'warning');
+      }
       return;
     }
+    if (view === 'backup') {
+      view = 'settings';
+      settingsSection = databaseBackupSection;
+    }
+    if (view === 'settings') {
+      const previousSection = state.settingsSection;
+      state.settingsSection = settingsSection || (previousSection === databaseBackupSection ? 'General' : previousSection);
+    }
+    if (view !== 'logs') stopServerLogsPolling();
 
     if (workbenchSidebarOpen) setWorkbenchSidebarOpen(false);
     state.view = view;
     state.showDeps = false;
+    if (!fromLocation) writeWorkbenchLocation(view);
     render();
+    const scope = { session: sessionVersion, project: state.project };
+    const stillOpen = () => state.view === view && !projectSwitch && scope.session === sessionVersion && scope.project === state.project;
 
     try {
       if (view === 'users') {
         await loadAdminAccess();
+      } else if (view === 'security-audit') {
+        await loadSecurityAudit();
+      } else if (view === 'account-security') {
+        await loadAccountSecurity();
       } else if (view === 'logs') {
         await loadServerLogs(false);
-        startServerLogsPolling();
+        if (stillOpen()) startServerLogsPolling();
       } else if (view === 'docs') {
         state.docsLoading = true;
         render();
@@ -3875,32 +4110,33 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         state.docsLoading = false;
         const failure = outcomes.find(item => item.status === 'rejected');
         if (failure) state.projectDocsError = failure.reason?.message || 'Documentation source unavailable.';
-        render();
+        if (stillOpen()) render();
       } else if (view === 'servers' && state.userInfo?.administrator) {
         try { await loadSettings(); } catch (_) { }
-        if (state.view === 'servers') render();
+        if (stillOpen()) render();
       } else if (view === 'settings' || view === 'security') {
         if (view === 'settings' && state.settingsSection === databaseBackupSection) {
           await requestDatabaseBackup();
-        } else {
+        } else if (view === 'security' || !['Appearance','Localization','About'].includes(state.settingsSection)) {
           try { await loadSettings(); } catch (_) { }
-          render();
+          if (stillOpen()) render();
         }
       } else if (view === 'search') {
         await loadEcosystemGuide().catch(error => console.warn('Jali handbook unavailable to search:', error));
+        if (!stillOpen()) return;
         if (state.workspaceSearch.trim().length >= 2) await runWorkspaceSearch(state.workspaceSearch);
         else render();
       } else if (view === 'database') {
         if (state.project) await refreshDatabaseMetadata();
-        render();
+        if (stillOpen()) render();
       } else if (view === 'deploy') {
         if (state.project) await refreshDeployments();
-        render();
+        if (stillOpen()) render();
       } else if (view === 'files') {
         state.filePath = [];
         state.selectedFile = null;
         if (state.project) await loadFileDirectory();
-        render();
+        if (stillOpen()) render();
       } else if (view === 'ui') {
         const page = state.activeArtifact?.kind === state.builderKind
           ? state.activeArtifact
@@ -3910,7 +4146,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         }
       } else if (view === 'services') {
         await refreshServiceMetadata();
+        if (!stillOpen()) return;
         await refreshArtifacts();
+        if (!stillOpen()) return;
         const kind = state.serviceTab === 'easy' ? 'ws.easy' : 'ws.java';
         const current = state.activeArtifact?.kind === kind ? state.activeArtifact : null;
         const service = current || artifacts.find(a => a.kind === kind && a.activeVersion) || artifacts.find(a => a.kind === kind) || null;
@@ -3919,6 +4157,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         } else render();
       } else if (view === 'libraries') {
         await refreshArtifacts();
+        if (!stillOpen()) return;
         const kinds = state.libraryTab === 'java' ? ['ws.package'] : state.libraryTab === 'js' ? ['shared.js'] : ['shared.css'];
         const item = artifacts.find(a => kinds.includes(a.kind) && a.activeVersion)
           || artifacts.find(a => kinds.includes(a.kind)) || null;
@@ -3936,6 +4175,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         }
       }
     } catch (error) {
+      if (!stillOpen()) return;
       console.error(`Could not open Jali module: ${view}`, error);
       toast(`Could not open ${view}: ${error.message || 'module initialization failed'}`, 'error');
     }
@@ -3955,7 +4195,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
   function closeModal(force = false) {
     const root = $('#modal-root');
-    if (!force && root?.querySelector('.mandatory-password-backdrop')) return false;
+    if (!force && activeAuthenticationDialog?.open) return false;
     if (root) root.replaceChildren();
     document.body.classList.remove('jali-modal-open');
     state.pendingSqlScript = null;
@@ -3963,7 +4203,20 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     modalTrigger = null;
     return true;
   }
-  function projectModal() { openModal('Create project',`<label>Project name<input id="new-project-name" placeholder="My Application"></label><label>Project code<input id="new-project-code" placeholder="MYAPP"></label><div class="two-fields"><label>Stage port<input id="new-project-stage-port" value="8081"></label><label>Production port<input id="new-project-prod-port" value="8082"></label></div><label>Stage context<input id="new-project-stage-context" value="/stage/MYAPP/"></label><label>Production context<input id="new-project-prod-context" value="/myapp/"></label><p class="muted-note">Jali creates the project registry and project filesystem. Database provisioning is handled by the project service.</p>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="new-project-confirm">Create project</button>`); }
+  function projectModal() {
+    const title = adminCopy('Create project', 'ساخت پروژه');
+    openModal(title,`
+      <label>${esc(adminCopy('Project name', 'نام پروژه'))}<input id="new-project-name" placeholder="My Application" required></label>
+      <label>${esc(adminCopy('Project code', 'کد پروژه'))}<input id="new-project-code" placeholder="MYAPP" dir="ltr" required></label>
+      <div class="two-fields">
+        <label>${esc(adminCopy('Stage port', 'درگاه مرحله'))}<input id="new-project-stage-port" value="8081" inputmode="numeric" dir="ltr" required></label>
+        <label>${esc(adminCopy('Production port', 'درگاه پروداکشن'))}<input id="new-project-prod-port" value="8082" inputmode="numeric" dir="ltr" required></label>
+      </div>
+      <label>${esc(adminCopy('Stage context', 'مسیر مرحله'))}<input id="new-project-stage-context" value="/stage/MYAPP/" dir="ltr" required></label>
+      <label>${esc(adminCopy('Production context', 'مسیر پروداکشن'))}<input id="new-project-prod-context" value="/myapp/" dir="ltr" required></label>
+      <p id="new-project-error" role="alert" class="notice-line warning"></p>`,
+      `${btn(esc(adminCopy('Cancel', 'لغو')), 'close-modal')}${btn(esc(title), 'new-project-confirm', 'primary')}`);
+  }
   function simpleModal(title,fields='') { openModal(title,fields||'<p>This action is represented in the visual prototype. It is not connected to the live Jali backend.</p>',`${btn('Cancel','close-modal','secondary')}${btn('Continue','mock-action','primary')}`); }
 
   function bindEditor() {
@@ -4555,6 +4808,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   // File preview and folder navigation are backed by the ProjectFiles API above.
 
   window.addEventListener('keydown',e=>{
+    if (!state.authenticated || state.userInfo?.mustChangePassword || activeAuthenticationDialog?.open) return;
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'){e.preventDefault();$('#command-search')?.focus();}
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f' && state.view==='docs'){e.preventDefault();$('#docs-search')?.focus();}
   });
@@ -4584,15 +4838,167 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     constructor(message, status, payload) { super(message); this.status=status; this.payload=payload; }
   }
 
+  function showAuthenticationDialog({title, description = '', details = '', fields = '', submitLabel, submit}) {
+    if (activeAuthenticationDialog) {
+      return Promise.reject(new Error(adminCopy('Finish the open verification first.','ابتدا تأیید باز را تکمیل کنید.')));
+    }
+    const trigger = document.activeElement;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal-window jali-auth-dialog';
+    dialog.setAttribute('aria-labelledby','jali-auth-dialog-title');
+    dialog.innerHTML = `<form><div class="modal-head"><h2 id="jali-auth-dialog-title">${esc(title)}</h2></div>
+      <div class="modal-body">${description ? `<p>${esc(description)}</p>` : ''}${details}${fields}
+      <p class="jali-auth-error" role="alert" hidden></p></div>
+      <div class="modal-actions"><button type="button" class="secondary" data-auth-dialog-close>${esc(submit ? adminCopy('Cancel','انصراف') : adminCopy('Close','بستن'))}</button>
+      ${submit ? `<button type="submit" class="primary">${esc(submitLabel)}</button>` : ''}</div></form>`;
+    activeAuthenticationDialog = dialog;
+    document.body.append(dialog);
+    const form = $('form', dialog);
+    const errorArea = $('.jali-auth-error',dialog);
+    const dismiss = $('[data-auth-dialog-close]',dialog);
+    const submitButton = $('button[type=submit]',dialog);
+    let pending = false;
+    let expired = false;
+    let output;
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (activeAuthenticationDialog === dialog) activeAuthenticationDialog = null;
+        if (trigger?.isConnected) trigger.focus();
+        resolve(output);
+      }, {once:true});
+      dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
+      dismiss.addEventListener('click', () => dialog.close());
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (pending || expired || !submit) return;
+        pending = true;
+        const values = new FormData(form);
+        $$('input[type=password]', form).forEach(input => { input.value = ''; });
+        errorArea.hidden = true;
+        dismiss.disabled = submitButton.disabled = true;
+        form.setAttribute('aria-busy','true');
+        try {
+          output = await submit(values);
+          if (dialog.open) dialog.close();
+        } catch (error) {
+          if (!dialog.open) return;
+          errorArea.textContent = error.message || adminCopy('Verification could not be completed.','تأیید انجام نشد.');
+          errorArea.hidden = false;
+          expired = ['step_up_expired','mfa_enrollment_expired'].includes(error.payload?.error);
+          if (!expired) $('input[type=password]',dialog)?.focus();
+        } finally {
+          values.delete('password');
+          values.delete('mfaCode');
+          pending = false;
+          dismiss.disabled = false;
+          submitButton.disabled = expired;
+          form.removeAttribute('aria-busy');
+          if (expired) dismiss.focus();
+        }
+      });
+      dialog.showModal();
+      ($('input:not([readonly])',dialog) || dismiss).focus();
+    });
+  }
+
+  function authenticationFields(withPassword, codeLabel = '') {
+    return `${withPassword ? `<label>${esc(adminCopy('Current password','گذرواژهٔ فعلی'))}<input name="password" type="password" autocomplete="current-password" maxlength="${maximumPasswordUnits}" dir="ltr" required></label>` : ''}
+      ${codeLabel ? `<label>${esc(codeLabel)}<input name="mfaCode" type="password" autocomplete="one-time-code" spellcheck="false" maxlength="128" dir="ltr" required></label>` : ''}`;
+  }
+
+  async function approveWorkbenchAction(challenge, path) {
+    const names = {
+      create_developer:['Create developer','ایجاد توسعه‌دهنده'], reset_developer_password:['Reset developer password','بازنشانی گذرواژهٔ توسعه‌دهنده'],
+      create_role:['Create role','ایجاد نقش'], run_backup:['Run database backup','اجرای پشتیبان‌گیری پایگاه داده'],
+      create_project:['Create project','ایجاد پروژه'], import_project_template:['Import project template','واردکردن الگوی پروژه'],
+      promote_production:['Promote to Production','انتشار در پروداکشن'], update_developer:['Update developer account','به‌روزرسانی حساب توسعه‌دهنده'],
+      update_role:['Update role','به‌روزرسانی نقش'], change_membership:['Change project membership','تغییر عضویت پروژه'],
+      remove_membership:['Remove project membership','حذف عضویت پروژه'], archive_project:['Archive project','بایگانی پروژه'],
+      change_owner_password:['Change owner password','تغییر گذرواژهٔ مالک'],
+      change_project_root:['Change root page for Stage and Production','تغییر صفحهٔ اصلی محیط آزمایشی و پروداکشن'],
+      update_java_trust:['Change Java module trust','تغییر اعتماد به ماژول جاوا'], update_settings:['Change engine settings','تغییر تنظیمات موتور'],
+      update_backup:['Change backup settings','تغییر تنظیمات پشتیبان‌گیری'], update_audit_retention:['Change audit retention','تغییر مدت نگهداری گزارش ممیزی']
+    };
+    const title = Object.hasOwn(names,challenge.action) ? adminCopy(...names[challenge.action]) : adminCopy('Verify this action','این اقدام را تأیید کنید');
+    const target = path.match(/^\/api\/(?:admin\/)?projects\/([A-Za-z0-9_-]{1,64})(?:\/|$)/)?.[1];
+    const approved = await showAuthenticationDialog({
+      title,
+      description:adminCopy('Confirm your identity to continue with this change.','برای ادامهٔ این تغییر، هویت خود را تأیید کنید.'),
+      details:target ? `<p>${esc(adminCopy('Project','پروژه'))} <bdi>${esc(target)}</bdi></p>` : '',
+      fields:authenticationFields(true, challenge.mfaRequired ? adminCopy('Authenticator code','کد برنامهٔ احراز هویت') : ''),
+      submitLabel:adminCopy('Verify and continue','تأیید و ادامه'),
+      submit:async values => {
+        await jaliApi('/api/auth/step-up', {method:'POST', body:JSON.stringify({
+          challengeId:challenge.challengeId, password:values.get('password'), mfaCode:values.get('mfaCode') || undefined
+        })});
+        return true;
+      }
+    });
+    if (!approved) throw new JaliApiError(adminCopy('Verification canceled. The change was not sent.','تأیید لغو شد و تغییر ارسال نشد.'), 428, {error:'step_up_canceled'});
+  }
+
+  async function readJaliResponse(url, options) {
+    const response = await fetch(url, options);
+    const raw = await response.text();
+    let payload = raw;
+    try { payload = raw ? JSON.parse(raw) : null; } catch (_) { }
+    return {response,payload};
+  }
+
+  async function stepUpRetryKey(url, request) {
+    if (!globalThis.crypto?.subtle) return null;
+    const body = request.body instanceof Blob
+      ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await request.body.arrayBuffer())))
+      : request.body ?? '';
+    const key = new TextEncoder().encode(JSON.stringify([String(url), request.method, request.headers.get('Content-Type'), body]));
+    const hash = await crypto.subtle.digest('SHA-256', key);
+    return Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2,'0')).join('');
+  }
+
   async function jaliApi(url, options = {}) {
     const version = sessionVersion;
     const headers = new Headers(options.headers || {});
     if (options.body && !headers.has('Content-Type')) headers.set('Content-Type','application/json');
     if (!headers.has('Accept')) headers.set('Accept','application/json');
-    const response = await fetch(url, { ...options, headers, credentials:'same-origin' });
-    const raw = await response.text();
-    let payload = raw;
-    try { payload = raw ? JSON.parse(raw) : null; } catch (_) { }
+    const request = { ...options, headers, credentials:'same-origin' };
+    const path = String(url);
+    const method = (request.method || 'GET').toUpperCase();
+    const canApprove = state.authenticated && ['POST','PUT','PATCH','DELETE'].includes(method)
+      && path.startsWith('/api/') && path !== '/api/auth/step-up'
+      && (typeof request.body === 'string' || request.body == null || request.body instanceof Blob);
+    let retryKey = canApprove && pendingStepUpRetries.size ? await stepUpRetryKey(url, request) : null;
+    let approval = retryKey ? pendingStepUpRetries.get(retryKey) : null;
+    if (approval && approval.version !== version) approval = null;
+    let outcome;
+    if (!approval) {
+      outcome = await readJaliResponse(url,request);
+      const {response,payload} = outcome;
+      if (canApprove && response.status === 428 && payload?.error === 'step_up_required'
+          && typeof payload.challengeId === 'string' && version === sessionVersion) {
+        await approveWorkbenchAction(payload,path);
+        if (version !== sessionVersion) throw new JaliApiError(adminCopy('Your session changed. Sign in again.','نشست شما تغییر کرد. دوباره وارد شوید.'),401);
+        approval = {id:payload.challengeId,version};
+        retryKey ||= await stepUpRetryKey(url,request);
+        if (retryKey) {
+          if (pendingStepUpRetries.size >= 24) pendingStepUpRetries.delete(pendingStepUpRetries.keys().next().value);
+          pendingStepUpRetries.set(retryKey,approval);
+        }
+      }
+    }
+    if (approval) {
+      if (version !== sessionVersion) throw new JaliApiError(adminCopy('Your session changed. Sign in again.','نشست شما تغییر کرد. دوباره وارد شوید.'),401);
+      headers.set('X-Jali-Step-Up',approval.id);
+      try {
+        outcome = await readJaliResponse(url,request);
+      } catch (error) {
+        if (error.name === 'AbortError' || version !== sessionVersion) throw error;
+        // Ask for the same operation result once. Never open a second challenge on an uncertain write.
+        outcome = await readJaliResponse(url,request);
+      }
+      if (retryKey && outcome.payload?.error !== 'step_up_in_progress') pendingStepUpRetries.delete(retryKey);
+    }
+    const {response,payload} = outcome;
     if (!response.ok) {
       if (response.status === 401 && version === sessionVersion && state.authenticated
           && !['/api/auth/login','/api/auth/logout','/api/auth/change-password'].includes(url)) {
@@ -4602,7 +5008,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         signInError = adminCopy('Your session expired. Sign in again.', 'نشست شما پایان یافته است. دوباره وارد شوید.');
         render();
       }
-      const message = payload?.message || payload?.error || `Jali API returned HTTP ${response.status}`;
+      const messages = {
+        step_up_expired:adminCopy('Verification expired. Refresh the view and check whether your change was applied before retrying.','تأیید منقضی شد. پیش از تلاش دوباره، نما را تازه کنید و بررسی کنید تغییر اعمال شده یا نه.'),
+        step_up_in_progress:adminCopy('The approved change is still running. Check again in a moment.','تغییر تأییدشده در حال اجراست. لحظه‌ای دیگر دوباره بررسی کنید.'),
+        step_up_verification_failed:adminCopy('Verification failed. Check the password and, if required, the current authenticator code.','تأیید ناموفق بود. گذرواژه و در صورت نیاز کد فعلی برنامهٔ احراز هویت را بررسی کنید.')
+      };
+      const message = Object.hasOwn(messages,payload?.error) ? messages[payload.error]
+        : payload?.message || payload?.error || `Jali API returned HTTP ${response.status}`;
       throw new JaliApiError(message, response.status, payload);
     }
     return payload;
@@ -4611,6 +5023,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   function setSessionUser(user) {
     if (!user || state.userInfo?.username !== user.username) {
       sessionVersion += 1;
+      securityAudit = newSecurityAuditState();
+      accountSecurityLoad += 1;
+      accountSecurity = null;
+      pendingStepUpRetries.clear();
+      activeAuthenticationDialog?.close();
       localDraftContext = null;
       projectSwitch = null;
       stopConnectionChecks();
@@ -4645,6 +5062,143 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.installerStatus = await jaliApi('/api/installer/status');
     return state.installerStatus;
   }
+
+  function renderAccountSecurity() {
+    const owner = state.userInfo?.administrator;
+    const heading = adminHeading(adminCopy('Account security','امنیت حساب'),
+      owner ? adminCopy('Manage your authenticator, recovery codes, and sessions.','برنامهٔ احراز هویت، کدهای بازیابی و نشست‌های خود را مدیریت کنید.')
+        : adminCopy('Review and revoke your active Workbench sessions.','نشست‌های فعال محیط کار خود را بررسی یا لغو کنید.'));
+    if (!accountSecurity || accountSecurity.loading) return `${heading}<p class="notice-box" role="status">${esc(adminCopy('Loading account security…','در حال بارگیری امنیت حساب…'))}</p>`;
+    const action = (name, english, persian, type = 'secondary') => `<button type="button" class="${type}" data-account-security="${name}">${esc(adminCopy(english,persian))}</button>`;
+    if (accountSecurity.error) return `${heading}<p class="notice-box warning" role="alert">${esc(accountSecurity.error)}</p>${action('refresh','Retry','تلاش دوباره')}`;
+
+    const {status,sessions,idleMinutes} = accountSecurity;
+    const format = value => {
+      const date = new Date(value);
+      return value && Number.isFinite(date.valueOf()) ? date.toLocaleString(state.locale === 'fa' ? 'fa-IR' : 'en') : '—';
+    };
+    const rows = sessions.map(session => `<tr><th scope="row">${esc(adminCopy(session.current ? 'This session' : 'Other session', session.current ? 'این نشست' : 'نشست دیگر'))}</th>
+      <td>${esc(format(session.issuedAt))}</td><td>${esc(format(session.lastSeenAt))}</td><td>${esc(format(session.expiresAt))}</td>
+      <td><button type="button" class="secondary" data-account-security="revoke" data-session-id="${esc(session.id)}" data-current-session="${Boolean(session.current)}">${esc(adminCopy('Revoke','لغو نشست'))}</button></td></tr>`).join('');
+    const column = (english,persian) => `<th scope="col">${esc(adminCopy(english,persian))}</th>`;
+    return `${heading}${owner ? `<section class="workbench-panel jali-owner-security" aria-labelledby="owner-authenticator-heading">
+      <h2 id="owner-authenticator-heading">${esc(adminCopy('Two-factor authentication','احراز هویت دومرحله‌ای'))}</h2>
+      <p>${esc(status.mfaEnabled ? adminCopy('Enabled for the local owner.','برای مالک محلی فعال است.') : adminCopy('Add an authenticator app to protect owner sign-in.','برای محافظت از ورود مالک، برنامهٔ احراز هویت اضافه کنید.'))}</p>
+      ${status.mfaEnabled ? `<p>${esc(adminCopy('Recovery codes remaining','کدهای بازیابی باقی‌مانده'))}: <strong>${esc(status.recoveryCodesRemaining ?? 0)}</strong></p>` : ''}
+      <div class="jali-owner-security-actions">${status.mfaEnabled
+        ? action('recovery','Replace recovery codes','جایگزینی کدهای بازیابی') + action('disable','Disable two-factor authentication','غیرفعال‌کردن احراز هویت دومرحله‌ای')
+        : action('enable','Set up authenticator','راه‌اندازی برنامهٔ احراز هویت','primary')}</div>
+    </section>` : ''}<section class="workbench-panel jali-owner-security" aria-labelledby="account-session-heading">
+      <h2 id="account-session-heading">${esc(owner ? adminCopy('Owner sessions','نشست‌های مالک') : adminCopy('Your sessions','نشست‌های شما'))}</h2>
+      <p>${esc(adminCopy('Idle limit','سقف بی‌کاری'))} ${esc(idleMinutes ?? '—')} ${esc(adminCopy('minutes','دقیقه'))}
+        ${owner ? ` · ${esc(adminCopy('Maximum lifetime','حداکثر مدت نشست'))} ${esc(status.ownerAbsoluteMinutes ?? '—')} ${esc(adminCopy('minutes','دقیقه'))}` : ''}</p>
+      <div class="jali-owner-security-actions">${action('refresh','Refresh sessions','تازه‌سازی نشست‌ها')}${action('revoke-all','Revoke all sessions','لغو همهٔ نشست‌ها')}</div>
+      ${rows ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${esc(adminCopy('Active sessions','نشست‌های فعال'))}"><table class="data-table"><thead><tr>${column('Session','نشست')}${column('Signed in','زمان ورود')}${column('Last activity','آخرین فعالیت')}${column('Expires','پایان اعتبار')}${column('Action','اقدام')}</tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<p role="status">${esc(adminCopy('No active sessions to display.','نشست فعالی برای نمایش وجود ندارد.'))}</p>`}
+    </section>`;
+  }
+
+  async function loadAccountSecurity() {
+    if (!canOpenView('account-security')) return;
+    const version = sessionVersion;
+    const load = ++accountSecurityLoad;
+    accountSecurity = {loading:true};
+    if (state.view === 'account-security') render();
+    let next;
+    try {
+      const [status,data] = await Promise.all([
+        state.userInfo.administrator ? jaliApi('/api/auth/account-security') : null,
+        jaliApi('/api/auth/sessions')
+      ]);
+      next = {status,idleMinutes:data?.idleMinutes ?? status?.ownerIdleMinutes,sessions:Array.isArray(data?.sessions) ? data.sessions : []};
+    } catch (error) {
+      next = {error:error.message || adminCopy('Could not load account security.','بارگیری امنیت حساب انجام نشد.')};
+    }
+    if (version !== sessionVersion || load !== accountSecurityLoad) return;
+    accountSecurity = next;
+    if (state.view === 'account-security') render();
+  }
+
+  async function showOwnerRecoveryCodes(codes) {
+    if (!Array.isArray(codes) || !codes.length) return;
+    await showAuthenticationDialog({
+      title:adminCopy('Save your recovery codes','کدهای بازیابی را نگه دارید'),
+      description:adminCopy('Save these codes in a secure place. Each can sign you in once if you lose access to your authenticator. Jali only displays this set once.','کدها را در جای امنی نگه دارید. اگر به برنامهٔ احراز هویت دسترسی نداشتید، هر کد فقط یک بار برای ورود قابل استفاده است. جالی این مجموعه را فقط همین بار نمایش می‌دهد.'),
+      details:`<ul class="jali-auth-recovery-codes" dir="ltr">${codes.map(code => `<li><code>${esc(code)}</code></li>`).join('')}</ul>`
+    });
+  }
+
+  async function completeOwnerEnrollment() {
+    const enrollment = await showAuthenticationDialog({
+      title:adminCopy('Set up authenticator','راه‌اندازی برنامهٔ احراز هویت'),
+      description:adminCopy('First verify your owner password.','ابتدا گذرواژهٔ مالک را تأیید کنید.'),
+      fields:authenticationFields(true), submitLabel:adminCopy('Get setup key','دریافت کلید راه‌اندازی'),
+      submit:values => jaliApi('/api/auth/mfa/enrollment',{method:'POST',body:JSON.stringify({password:values.get('password')})})
+    });
+    if (!enrollment?.secret || !state.userInfo?.administrator) return;
+    const result = await showAuthenticationDialog({
+      title:adminCopy('Confirm authenticator','تأیید برنامهٔ احراز هویت'),
+      description:adminCopy('In your authenticator, add a time-based account named Jali and enter this setup key. Then enter the current six-digit code. Closing before confirmation leaves two-factor authentication disabled.','در برنامهٔ احراز هویت، یک حساب زمان‌محور به نام جالی اضافه کنید و این کلید را وارد کنید. سپس کد شش‌رقمی فعلی را وارد کنید. اگر پیش از تأیید ببندید، احراز هویت دومرحله‌ای غیرفعال می‌ماند.'),
+      details:`<label>${esc(adminCopy('Setup key','کلید راه‌اندازی'))}<input readonly dir="ltr" value="${esc(enrollment.secret)}"></label>`,
+      fields:authenticationFields(false,adminCopy('Six-digit authenticator code','کد شش‌رقمی برنامهٔ احراز هویت')),
+      submitLabel:adminCopy('Enable two-factor authentication','فعال‌کردن احراز هویت دومرحله‌ای'),
+      submit:values => jaliApi('/api/auth/mfa/confirm',{method:'POST',body:JSON.stringify({code:values.get('mfaCode')})})
+    });
+    if (result?.success && state.userInfo?.administrator) await showOwnerRecoveryCodes(result.recoveryCodes);
+  }
+
+  async function updateOwnerMfa(action) {
+    const disable = action === 'disable';
+    const result = await showAuthenticationDialog({
+      title:disable ? adminCopy('Disable two-factor authentication','غیرفعال‌کردن احراز هویت دومرحله‌ای') : adminCopy('Replace recovery codes','جایگزینی کدهای بازیابی'),
+      description:disable ? adminCopy('Disabling reduces protection for future owner sign-ins.','با غیرفعال‌کردن، امنیت ورودهای بعدی مالک کاهش می‌یابد.')
+        : adminCopy('Replacing codes invalidates all unused recovery codes in the current set.','جایگزینی، کدهای استفاده‌نشدهٔ مجموعهٔ فعلی را بی‌اعتبار می‌کند.'),
+      fields:authenticationFields(true,adminCopy('Authenticator or recovery code','کد برنامهٔ احراز هویت یا بازیابی')),
+      submitLabel:disable ? adminCopy('Disable','غیرفعال‌کردن') : adminCopy('Replace codes','جایگزینی کدها'),
+      submit:values => jaliApi(`/api/auth/mfa/${disable ? 'disable' : 'recovery-codes'}`,{method:'POST',body:JSON.stringify({password:values.get('password'),mfaCode:values.get('mfaCode')})})
+    });
+    if (result?.success && !disable && state.userInfo?.administrator) await showOwnerRecoveryCodes(result.recoveryCodes);
+  }
+
+  async function revokeAccountSession(action, button) {
+    const all = action === 'revoke-all';
+    const signOut = all || button.dataset.currentSession === 'true';
+    const result = await showAuthenticationDialog({
+      title:all ? adminCopy('Revoke all sessions','لغو همهٔ نشست‌ها') : adminCopy('Revoke this session','لغو این نشست'),
+      description:signOut ? adminCopy('You will return to sign-in. Browser-local drafts remain on this device.','به صفحهٔ ورود برمی‌گردید. پیش‌نویس‌های محلی در این دستگاه باقی می‌مانند.')
+        : adminCopy('The selected session will have to sign in again.','برای ادامهٔ نشست انتخاب‌شده، ورود دوباره لازم است.'),
+      submitLabel:adminCopy('Revoke','لغو نشست'),
+      submit:() => jaliApi('/api/auth/sessions/revoke',{method:'POST',body:JSON.stringify(all ? {all:true} : {id:button.dataset.sessionId})})
+    });
+    if (result?.signedOut) {
+      closeModal(true);
+      setSessionUser(null);
+      signInError = '';
+      state.view = 'login';
+      render();
+    }
+  }
+
+  document.addEventListener('click', async event => {
+    if (event.target.closest('[data-open-account-security]') && canOpenView('account-security')) {
+      closeModal(true);
+      await setView('account-security');
+      return;
+    }
+    const button = event.target.closest('[data-account-security]');
+    if (!button || state.view !== 'account-security' || !canOpenView('account-security') || button.disabled) return;
+    const action = button.dataset.accountSecurity;
+    const owner = state.userInfo.administrator;
+    button.disabled = true;
+    try {
+      if (owner && action === 'enable') await completeOwnerEnrollment();
+      if (owner && (action === 'disable' || action === 'recovery')) await updateOwnerMfa(action);
+      if (action === 'revoke' || action === 'revoke-all') await revokeAccountSession(action,button);
+      if (state.view === 'account-security') await loadAccountSecurity();
+    } catch (error) {
+      toast(error.message || adminCopy('Account security request failed.','درخواست امنیت حساب ناموفق بود.'),'error');
+    } finally { button.disabled = false; }
+  });
 
   function preserveWorkspaceEdits() {
     saveActiveQueryDraft();
@@ -4699,19 +5253,23 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       resetWorkspaceProject(code, projects.find(project => project.code === code) || null);
       await refreshWorkspace();
       if (projectSwitch !== switching || switching.session !== sessionVersion) return false;
-      if (!canOpenView(state.view)) state.view = 'dashboard';
+      if (!canOpenView(state.view)) {
+        state.view = 'dashboard';
+        if (!switching.restoreLocation) writeWorkbenchLocation('dashboard', true);
+      }
       if (state.view === 'files') await loadFileDirectory().catch(() => {});
       return projectSwitch === switching && switching.session === sessionVersion;
     } catch (error) {
       if (projectSwitch === switching && switching.session === sessionVersion) {
         resetWorkspaceProject(previous.code, previous.info);
         state.view = 'dashboard';
+        if (!switching.restoreLocation) writeWorkbenchLocation('dashboard', true);
       }
       throw error;
     } finally {
       if (projectSwitch === switching) {
         projectSwitch = null;
-        render();
+        if (!switching.restoreLocation || !(await openWorkbenchLocation(true))) render();
       }
     }
   }
@@ -4786,12 +5344,15 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       state.serviceMetadataError = '';
       return;
     }
+    const project = state.project;
+    const session = sessionVersion;
     state.serviceMetadataError = '';
-    const base = `/api/projects/${encodeURIComponent(state.project)}/webservices`;
+    const base = `/api/projects/${encodeURIComponent(project)}/webservices`;
     const [procedures, compatibility] = await Promise.allSettled([
       jaliApi(`${base}/procedures`),
       jaliApi(`${base}/compatibility`)
     ]);
+    if (project !== state.project || session !== sessionVersion) return;
     if (procedures.status === 'fulfilled') {
       state.serviceProcedures = Array.isArray(procedures.value?.procedures) ? procedures.value.procedures : [];
     }
@@ -4802,6 +5363,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       try { await refreshArtifacts(); }
       catch (error) { console.warn('Could not refresh the artifact index after hook initialization:', error); }
     }
+    if (project !== state.project || session !== sessionVersion) return;
     const failed = [procedures, compatibility].filter(result => result.status === 'rejected');
     if (failed.length) state.serviceMetadataError = failed.map(result => result.reason?.message || 'metadata unavailable').join(' · ');
     return { procedures: state.serviceProcedures, services: state.serviceCompatibility };
@@ -5101,19 +5663,30 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     `, `${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="save-dev-password" data-user-id="${esc(userId)}">Reset password</button>`);
   }
 
-  function openOwnPasswordDialog(mandatory=false) {
-    const title=mandatory?'Password change required':'Change password';
-    const body=`
-      ${mandatory ? '<p class="muted-note">Your administrator requires a password change before you can access project tools.</p>' : ''}
-      <label>Current password<input id="own-current-password" type="password" autocomplete="current-password"></label>
-      <label>New password<input id="own-new-password" ${newPasswordAttributes} aria-describedby="own-password-help"></label>
+  function ownPasswordFields() {
+    return `<label for="own-current-password">${esc(adminCopy('Current password','گذرواژهٔ فعلی'))}</label><input id="own-current-password" type="password" dir="ltr" autocomplete="current-password" required>
+      <label for="own-new-password">${esc(adminCopy('New password','گذرواژهٔ جدید'))}</label><input id="own-new-password" ${newPasswordAttributes} dir="ltr" aria-describedby="own-password-help" required>
       <p class="muted-note" id="own-password-help">${esc(newPasswordHelp())}</p>
-      <label>Confirm new password<input id="own-confirm-password" ${newPasswordAttributes}></label>`;
-    if(mandatory) {
-      $('#modal-root').innerHTML=`<div class="modal-backdrop mandatory-password-backdrop"><div class="modal-window" role="dialog" aria-modal="true" aria-labelledby="mandatory-password-title"><div class="modal-head"><b id="mandatory-password-title">${title}</b></div><div class="modal-body">${body}</div><div class="modal-actions"><button class="primary" data-action="save-own-password">Change password and continue</button></div></div></div>`;
-    } else {
-      openModal(title,body,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="save-own-password">Change password</button>`);
-    }
+      <label for="own-confirm-password">${esc(adminCopy('Confirm new password','تأیید گذرواژهٔ جدید'))}</label><input id="own-confirm-password" ${newPasswordAttributes} dir="ltr" required>`;
+  }
+
+  function renderRequiredPasswordChange() {
+    return `<main class="jali-sign-in"><div class="jali-sign-in-card">
+      ${renderSignInBrand()}
+      <h1>${esc(adminCopy('Change your password','گذرواژه‌تان را تغییر دهید'))}</h1>
+      <p>${esc(adminCopy('Your administrator requires a password change before you can open the Workbench.','برای باز کردن محیط کار، ابتدا باید گذرواژه را تغییر دهید.'))}</p>
+      <form id="jali-password-change-form" method="post" action="/api/auth/change-password">
+        ${ownPasswordFields()}
+        <p class="jali-sign-in-error" role="alert" hidden></p>
+        <button class="primary" type="submit">${esc(adminCopy('Change password and sign in again','تغییر گذرواژه و ورود دوباره'))}</button>
+      </form>
+      <div class="jali-sign-in-footer"><button type="button" data-action="logout">${esc(adminCopy('Sign out','خروج'))}</button></div>
+    </div></main>`;
+  }
+
+  function openOwnPasswordDialog() {
+    const title = esc(adminCopy('Change password','تغییر گذرواژه'));
+    openModal(title,ownPasswordFields(),`${btn(esc(adminCopy('Cancel','انصراف')),'close-modal','secondary')}<button class="primary" data-action="save-own-password">${title}</button>`);
   }
 
   async function saveUserProjectAccess(action) {
@@ -5204,6 +5777,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function saveOwnPassword() {
+    const version = sessionVersion;
     const currentPassword=$('#own-current-password')?.value||'';
     const passwordInput = $('#own-new-password');
     if (!validateNewPassword(passwordInput)) return;
@@ -5211,6 +5785,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const confirmPassword=$('#own-confirm-password')?.value||'';
     if(newPassword!==confirmPassword) { toast('Password confirmation does not match.','warning'); return; }
     const result=await jaliApi('/api/auth/change-password',{method:'POST',body:JSON.stringify({currentPassword,newPassword,confirmPassword})});
+    if (version !== sessionVersion) return;
     closeModal(true);
     if(result?.reloginRequired) {
       setSessionUser(null);
@@ -5228,13 +5803,13 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     state.view = 'dashboard';
     if (user.mustChangePassword) {
       render();
-      openOwnPasswordDialog(true);
+      $('#own-current-password')?.focus();
       return;
     }
     const version = sessionVersion;
     try {
       await refreshWorkspace();
-      if (version === sessionVersion) render();
+      if (version === sessionVersion && !(await openWorkbenchLocation())) render();
     } catch (error) {
       if (version !== sessionVersion) return;
       render();
@@ -5282,6 +5857,9 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const passwordInput = $('#login-pass');
     const password = passwordInput?.value || '';
     if (!username || !password) return;
+    const mfaSection = $('#jali-login-mfa');
+    const mfaInput = $('#login-mfa-code');
+    const mfaCode = mfaSection?.hidden ? '' : mfaInput?.value.trim();
     const form = $('#jali-login-form');
     const submit = form?.querySelector('[type=submit]');
     const errorMessage = $('#jali-login-error');
@@ -5292,7 +5870,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (errorMessage) errorMessage.hidden = true;
     form?.setAttribute('aria-busy','true');
     try {
-      const result = await jaliApi('/api/auth/login',{method:'POST',body:JSON.stringify({username,password})});
+      const result = await jaliApi('/api/auth/login',{method:'POST',body:JSON.stringify({username,password,mfaCode:mfaCode || undefined})});
       if (!result?.success) throw new Error('Authentication was not successful.');
       const user = result.user || (await jaliApi('/api/auth/me'))?.user;
       if (version !== sessionVersion) return;
@@ -5301,15 +5879,25 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         passwordInput.value = '';
         passwordInput.type = 'password';
       }
+      if (mfaInput) mfaInput.value = '';
       await enterWorkspace(user);
     } catch (error) {
       if (state.view !== 'login') return;
+      if (error.payload?.error === 'mfa_required' && mfaSection?.isConnected) {
+        mfaSection.hidden = false;
+        mfaInput.required = true;
+        mfaInput.focus();
+        return;
+      }
       signInError = error.message || adminCopy('Sign in failed.','ورود ناموفق بود.');
       if (errorMessage) {
         errorMessage.textContent = signInError;
         errorMessage.hidden = false;
       }
-      if (passwordInput?.isConnected) {
+      if (mfaInput?.isConnected && !mfaSection.hidden) {
+        mfaInput.value = '';
+        mfaInput.focus();
+      } else if (passwordInput?.isConnected) {
         passwordInput.value = '';
         passwordInput.focus();
       }
@@ -5320,7 +5908,27 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
   }
 
-  document.addEventListener('submit', event => {
+  document.addEventListener('submit', async event => {
+    if (event.target.id === 'jali-password-change-form') {
+      event.preventDefault();
+      const form = event.target;
+      if (form.getAttribute('aria-busy') === 'true') return;
+      const submit = $('button[type=submit]',form);
+      const errorArea = $('[role=alert]',form);
+      submit.disabled = true;
+      errorArea.hidden = true;
+      form.setAttribute('aria-busy','true');
+      try {
+        await saveOwnPassword();
+      } catch (error) {
+        errorArea.textContent = error.message;
+        errorArea.hidden = false;
+      } finally {
+        submit.disabled = false;
+        form.removeAttribute('aria-busy');
+      }
+      return;
+    }
     if (event.target.id === 'database-backup-form') {
       event.preventDefault();
       if (databaseBackup.pending && databaseBackup.pending !== 'status') return;
@@ -5340,6 +5948,14 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
   document.addEventListener('input', event => {
     const form = event.target.form;
+    if (form?.id === 'jali-login-form' && ['login-user','login-pass'].includes(event.target.id)) {
+      const mfaSection = $('#jali-login-mfa');
+      const mfaInput = $('#login-mfa-code');
+      mfaSection.hidden = true;
+      mfaInput.required = false;
+      mfaInput.value = '';
+      return;
+    }
     if (form?.id !== 'database-backup-form') return;
     const values = new FormData(form);
     const draft = {
@@ -5423,7 +6039,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       throw requestCurrent() ? error : superseded();
     }
     if (!requestCurrent()) throw superseded();
-    state.activeArtifact = {kind,name,activeVersion:ver,version:detail?.version?.version || ver,dependencies:detail?.version?.dependencies || []};
+    const activeVersion = kind === 'ws.java' && !detail?.version?.active ? artifact.activeVersion : ver;
+    state.activeArtifact = {kind,name,activeVersion,version:detail?.version?.version || ver,dependencies:detail?.version?.dependencies || []};
     state.activeFiles = contents;
     state.activeFilePaths = paths;
     state.activeFilePath = paths.find(p=>p.toLowerCase().endsWith('.html')) || paths[0] || null;
@@ -5443,9 +6060,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function openArtifactInBuilder(kind,name) {
+    if (!canOpenView('ui')) return;
     state.builderKind = kind;
     state.vcArtifact = name;
     state.editorEditable = false;
+    if (state.view !== 'ui') writeWorkbenchLocation('ui');
     state.view = 'ui';
     state.showDeps = false;
     render();
@@ -5462,10 +6081,12 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function openSharedArtifact(kind, name) {
+    if (!canOpenView('libraries') || !permissionAllows(artifactReadPermission(kind))) return;
     state.libraryTab = kind === 'ws.package' ? 'java' : kind === 'shared.js' ? 'js' : 'css';
     state.libraryEditable = false;
     state.serviceEditable = false;
     state.editorEditable = false;
+    if (state.view !== 'libraries') writeWorkbenchLocation('libraries');
     state.view = 'libraries';
     state.showDeps = false;
     state.sourceLoaded = false;
@@ -5731,22 +6352,36 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     } catch (error) { toast('Could not suggest Java imports: '+error.message,'error'); }
   }
 
-  async function openServiceInEditor(kind,name) {
+  async function openServiceInEditor(kind,name,version) {
     if (kind === 'ws.package') return openSharedArtifact(kind, name);
+    if (!canOpenView('services')) return;
     state.serviceTab = kind === 'ws.easy' ? 'easy' : 'java';
     state.serviceEditable = false;
+    if (state.view !== 'services') writeWorkbenchLocation('services');
     state.view='services';
     state.sourceLoaded = false;
     render();
+    const project = state.project;
+    const session = sessionVersion;
+    let request = ++artifactSourceRequest;
+    const current = () => request === artifactSourceRequest && project === state.project && session === sessionVersion && state.view === 'services';
     try {
-      await loadArtifactSource(kind,name);
+      if (kind === 'ws.java' && !version) {
+        const base = `/api/projects/${encodeURIComponent(project)}/vc/artifacts/ws.java/${encodeURIComponent(name)}/versions`;
+        const history = await jaliApi(base + '?limit=1');
+        if (!current()) return;
+        version = history?.versions?.[0]?.version;
+      }
+      const source = loadArtifactSource(kind,name,version);
+      request = artifactSourceRequest;
+      await source;
       const opened = state.activeArtifact;
       if (kind === 'ws.java') await refreshJavaPackageVersions();
-      if (state.view !== 'services' || opened !== state.activeArtifact) return;
+      if (!current() || opened !== state.activeArtifact) return;
       state.activeFilePath = kind === 'ws.easy' ? 'service.json' : kind === 'ws.package' ? (state.activeFilePaths.find(path=>path.toLowerCase().endsWith('.java')) || 'package.json') : `src/${name}.java`;
       render();
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (error.name === 'AbortError' || !current()) return;
       state.activeArtifact = artifacts.find(a=>a.kind===kind&&a.name===name) || null;
       state.activeFiles={}; state.activeFilePaths=[]; state.activeFilePath=null;
       render();
@@ -6206,6 +6841,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (!message) { toast('Enter a commit message.','warning'); return; }
     rememberLocalDraft();
     const payload={message,purpose,files:state.activeFiles,dependencies:state.dependencies.map(d=>({kind:d.kind,name:d.name,version:d.version}))};
+    if (art.kind === 'ws.java' && art.version) payload.parentVersion = art.version;
     let result;
     try {
       result=await jaliApi(`/api/projects/${encodeURIComponent(project)}/vc/artifacts/${encodeURIComponent(art.kind)}/${encodeURIComponent(art.name)}/commit`,{method:'POST',body:JSON.stringify(payload)});
@@ -6224,7 +6860,10 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       if (['ws.easy','ws.java','ws.package'].includes(art.kind)) state.activeFilePath = art.kind==='ws.easy'?'service.json':art.kind==='ws.package'?(state.activeFilePaths.find(path=>path.toLowerCase().endsWith('.java')) || 'package.json'):`src/${art.name}.java`;
       if (['shared.js','shared.css'].includes(art.kind)) state.activeFilePath = state.activeFilePaths.find(path=>path.toLowerCase().endsWith(art.kind==='shared.js'?'.js':'.css')) || 'library.json';
       render();
-      toast(`Committed ${art.name} ${result?.version?.version || ''}`,'success');
+      const committed = `Committed ${art.name} ${result?.version?.version || ''}`.trim();
+      toast(art.kind === 'ws.java' && result?.stageUpdatedAutomatically === false
+        ? `${committed}. The local owner can review it in Version Control for Stage activation.`
+        : committed, 'success');
     } catch (error) {
       if (error.name !== 'AbortError') toast('Committed, but the updated source could not be loaded. Reopen the artifact to refresh it.','warning');
     }
@@ -6814,6 +7453,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }
 
   async function selectVcArtifact(kind,name) {
+    vcJavaReview = null;
     state.vcArtifact=name;
     state.activeArtifact=artifacts.find(a=>a.kind===kind&&a.name===name)||null;
     const key=`${kind}|${name}`;
@@ -6824,20 +7464,132 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     render();
   }
 
-  async function loadVcVersionCode(version) {
-    if(!state.activeArtifact) return;
-    const {kind,name}=state.activeArtifact;
-    const base=`/api/projects/${encodeURIComponent(state.project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
+  async function fetchVcVersionFiles(project,kind,name,version) {
+    const base=`/api/projects/${encodeURIComponent(project)}/vc/artifacts/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
     const listing=await jaliApi(base+'/files');
     const paths=Array.isArray(listing.files)?listing.files:[];
-    const files={};
+    const files=Object.create(null);
     await Promise.all(paths.map(async path=>{
       const response=await fetch(base+'/file?path='+encodeURIComponent(path),{credentials:'same-origin',headers:{Accept:'text/plain'}});
       const text=await response.text();
       if(!response.ok) throw new Error(text||`Could not load ${path}`);
       files[path]=text;
     }));
-    state.vcCodeVersion=version; state.vcCodeFiles=files; state.vcCodePath=paths[0]||null; state.vcDetailTab='code'; render();
+    return files;
+  }
+
+  async function loadVcVersionCode(version) {
+    if(!state.activeArtifact) return;
+    vcJavaReview = null;
+    const artifact = state.activeArtifact;
+    const project = state.project;
+    const session = sessionVersion;
+    const files = await fetchVcVersionFiles(project, artifact.kind, artifact.name, version);
+    if (artifact !== state.activeArtifact || project !== state.project || session !== sessionVersion || vcJavaReview || state.view !== 'vc') return;
+    state.vcCodeVersion=version; state.vcCodeFiles=files; state.vcCodePath=Object.keys(files)[0]||null; state.vcDetailTab='code'; render();
+  }
+
+  function currentVcJavaReview() {
+    if (!vcJavaReview || !state.userInfo?.administrator || state.view !== 'vc'
+        || state.project !== vcJavaReview.project || sessionVersion !== vcJavaReview.session
+        || state.activeArtifact?.kind !== 'ws.java' || state.activeArtifact.name !== vcJavaReview.name) return null;
+    return vcJavaReview;
+  }
+
+  function javaTrustUrl(review, environment) {
+    const query = new URLSearchParams({ name:review.name, version:review.version, environment });
+    return `/api/admin/projects/${encodeURIComponent(review.project)}/java-trust?${query}`;
+  }
+
+  async function reviewJavaVersion(version) {
+    const artifact = state.activeArtifact;
+    if (!state.userInfo?.administrator || artifact?.kind !== 'ws.java' || !version) return;
+    const review = {project:state.project, name:artifact.name, version, session:sessionVersion, packageIndex:-1};
+    vcJavaReview = review;
+    state.vcCodeVersion=version; state.vcCodeFiles={}; state.vcCodePath=null; state.vcDetailTab='code';
+    render();
+    try {
+      const [files, stage, production] = await Promise.all([
+        fetchVcVersionFiles(review.project, 'ws.java', review.name, version),
+        jaliApi(javaTrustUrl(review, 'STAGE')),
+        jaliApi(javaTrustUrl(review, 'PRODUCTION'))
+      ]);
+      if (currentVcJavaReview() !== review) return;
+      const valid = (status, environment) => status?.success && status.environment === environment
+        && status.name === review.name && status.version === version && /^[a-f0-9]{64}$/i.test(status.digest)
+        && typeof status.approved === 'boolean' && Array.isArray(status.dependencies);
+      if (!valid(stage, 'STAGE') || !valid(production, 'PRODUCTION') || stage.digest !== production.digest) {
+        throw new Error('Java version details changed while loading. Reopen the review.');
+      }
+      if (!Object.keys(files).length) throw new Error('The exact Java module source is unavailable.');
+      state.vcCodeFiles = files;
+      state.vcCodePath = Object.keys(files)[0];
+      review.statuses = [stage, production];
+      review.dependencies = stage.dependencies;
+    } catch (error) {
+      if (currentVcJavaReview() !== review) return;
+      review.error = error.message || 'Could not load the Java execution review.';
+    }
+    render();
+  }
+
+  async function inspectJavaReviewSource(field) {
+    const review = currentVcJavaReview();
+    if (!review?.statuses) return;
+    const index = Number(field.value);
+    if (index === -1) {
+      review.packageFiles = null;
+      review.packageIndex = -1;
+      state.vcCodePath = Object.keys(state.vcCodeFiles)[0];
+      render();
+      $('#vc-review-source')?.focus();
+      return;
+    }
+    const dependency = review.dependencies[index];
+    if (!dependency) return;
+    field.disabled = true;
+    try {
+      const files = await fetchVcVersionFiles(review.project, 'ws.package', dependency.name, dependency.version);
+      if (currentVcJavaReview() !== review || !field.isConnected) return;
+      if (!Object.keys(files).length) throw new Error('The exact pinned package source is unavailable.');
+      review.packageFiles = files;
+      review.packageIndex = index;
+      state.vcCodePath = Object.keys(files)[0];
+    } catch (error) {
+      if (currentVcJavaReview() !== review || !field.isConnected) return;
+      toast(error.message || 'Could not read the pinned package.', 'error');
+    }
+    render();
+    $('#vc-review-source')?.focus();
+  }
+
+  async function saveJavaTrust(environment) {
+    const review = currentVcJavaReview();
+    const status = review?.statuses?.find(item => item.environment === environment);
+    if (!status || status.builtIn || review.pending || (!status.approved && !review.confirmed)) return;
+    const approved = !status.approved;
+    review.pending = true;
+    review.confirmed = false;
+    render();
+    try {
+      await jaliApi(javaTrustUrl(review, environment), {method:'PUT', body:JSON.stringify({digest:status.digest, approved})});
+      if (currentVcJavaReview() !== review) return;
+      status.approved = approved;
+      const label = environment === 'STAGE' ? 'Stage' : 'Production';
+      toast(approved ? `Java execution approved for ${label}.` : `Java execution approval revoked for ${label}.`, 'success');
+    } catch (error) {
+      if (currentVcJavaReview() !== review) return;
+      if (error.status === 409) {
+        review.error = error.message || 'The Java version needs a fresh review.';
+      } else {
+        toast(error.message || 'Could not update Java execution approval.', 'error');
+      }
+    } finally {
+      if (currentVcJavaReview() === review) {
+        review.pending = false;
+        render();
+      }
+    }
   }
 
   async function refreshEnvironmentArtifacts() {
@@ -6972,8 +7724,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
 
     const backdrop = target.closest('.modal-backdrop');
-    if (backdrop && target === backdrop && modalRoot?.contains(backdrop)
-        && !backdrop.classList.contains('mandatory-password-backdrop')) {
+    if (backdrop && target === backdrop && modalRoot?.contains(backdrop)) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
       closeModal(true);
       return;
@@ -6993,6 +7744,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     if (languageAction) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
       if (state.view === 'login' && signInPending) return;
+      if ($('#jali-password-change-form[aria-busy=true]')) return;
       const username = state.view === 'login' ? $('#login-user')?.value : undefined;
       state.locale = state.locale === 'en' ? 'fa' : 'en';
       localStorage.setItem('jali-locale', state.locale);
@@ -7013,7 +7765,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }, true);
 
   document.addEventListener('keydown', e => {
-    if (e.key === 'Tab' && (isAdminView() || $('.mandatory-password-backdrop'))) {
+    if (activeAuthenticationDialog?.open) return;
+    if (e.key === 'Tab') {
       const dialog = $('#modal-root [role=dialog]');
       if (!dialog) return;
       const items = $$('button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]', dialog)
@@ -7030,7 +7783,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     }
     if (e.key !== 'Escape') return;
     const modalRoot = $('#modal-root');
-    if (modalRoot?.querySelector('.modal-backdrop:not(.mandatory-password-backdrop)')) {
+    if (modalRoot?.querySelector('.modal-backdrop')) {
       e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
       closeModal(true);
     }
@@ -7041,8 +7794,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
     const action=e.target.closest('[data-action]');
     if (!action) return;
     const a=action.dataset.action;
-    const intercept=new Set(['execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','clear-developer-filters','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
-    if (!intercept.has(a) && !['open-deps','close-deps','remove-dep'].includes(a)) return;
+    const intercept=new Set(['execute-command','command-search-open-result','set-accent','save-settings','refresh-settings','setting-section','refresh-docs','docs-mode','docs-section','docs-search-open','clear-docs-search','refresh-project-docs','search-filter','search-open-result','refresh-workspace-search','save-preferences','open-db-definition-in-query','commit-sql-script','login','logout','installation','profile','change-password','save-own-password','load-admin-access','refresh-admin-access','access-tab','clear-developer-filters','new-dev-user','create-dev-user','edit-dev-user','save-dev-user','manage-user-access','edit-project-permissions','back-to-project-access','save-user-project-access','reset-dev-password','save-dev-password','new-custom-role','edit-custom-role','create-custom-role','save-custom-role','ack-log','new-service','create-service-folder','edit-service','new-shared-artifact','create-shared-artifact','open-shared-artifact','edit-shared-artifact','commit-shared-artifact','discard-shared-artifact','add-shared-file','create-shared-file','remove-shared-file','select-shared-file','suggest-shared-import','confirm-shared-import','suggest-java-package-imports','test-service','run-service-test','refresh-service-metadata','add-java-input','remove-java-input','select-package-file','add-java-class','create-java-package-class','remove-package-file','create-artifact-folder','create-source-file','confirm-source-commit','archive-project','select-project','project-workspace','refresh-projects','db-refresh','db-env','builder-refresh','open-artifact','edit-artifact','open-service-artifact','select-source-file','new-artifact','new-source-file','set-root-page','commit-artifact','commit-service','choose-dep','pin-dep','select-vc-artifact','select-vc-category','select-vc-detail-tab','select-vc-code-file','close-vc-tab','vc-view-code','toggle-vc-folder','refresh-artifacts','activate-stage-version','stage-plan','select-deploy-environment','select-deploy-category','select-deploy-artifact','promote-production-artifact','promote-production-all','refresh-environments','execute-stage-deployment','refresh-deployments','verify-deployment','open-vc-source','open-vc-service','open-vc-library','open-db-object','new-project','new-project-confirm','template-import','template-export','template-browse','refresh-server-logs','builder-kind','install-back','install-connect-db','install-check-status','install-check-migrations','install-apply-migrations','install-next-admin','install-create-admin','install-complete','install-finish-login','discard-artifact','discard-service','show-dependency-graph','acknowledge-dependency','db-object-tab','db-browse-data','db-page-prev','db-page-next','run-query','show-suggestions','insert-suggestion','validate-sql','new-query-tab','select-query-tab','close-query-tab','undo-query','redo-query','undo-db-code','redo-db-code','format-sql','add-db-schema','db-open-query','insert-db-row','save-db-insert','save-db-row','delete-db-row','db-object-history','inspect-db-version','refresh-database-history','inspect-database-history','open-stage','open-prod','file-select','file-open-selected','file-back','file-forward','file-up','file-breadcrumb','file-refresh','file-mode','file-open-writable','file-upload','file-new-folder','file-create-folder','file-rename-selected','file-rename-selected-confirm','file-delete-selected','file-download-selected']);
+    if (!intercept.has(a) && !['open-deps','close-deps','remove-dep','review-java-execution','save-java-trust','open-active-java-module'].includes(a)) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
     const pending = pendingAdminActions.has(a);
     if (pending && action.disabled) return;
@@ -7068,13 +7821,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
           break;
         case 'set-accent': updateAppearancePreference('accent',action.dataset.accent); render(); break;
         case 'setting-section':
-          state.settingsSection = action.dataset.name || 'General';
-          render();
-          if (state.settingsSection === databaseBackupSection) await requestDatabaseBackup();
-          else if (!state.settingsConfig && !['Appearance','Localization','About'].includes(state.settingsSection)) {
-            try { await loadSettings(); } catch (_) { }
-            if (state.view === 'settings' && state.settingsSection !== databaseBackupSection) render();
-          }
+          await setView('settings', { settingsSection: action.dataset.name });
+          if (document.activeElement === document.body) $('.settings-nav button[aria-current="true"]')?.focus();
           break;
         case 'refresh-docs': await refreshDocumentation(); break;
         case 'refresh-project-docs': try { await loadProjectDocumentation(true); state.projectDocsError=''; render(); toast('Project documentation regenerated from Stage metadata.','success'); } catch(error) { state.projectDocsError=error.message; render(); toast(error.message,'error'); } break;
@@ -7091,7 +7839,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'login': await signInFromForm(); break;
         case 'logout': await signOutFromWorkbench(); break;
         case 'profile':
-          openModal('Jali User',`<div class="profile-card"><span class="avatar-mini">${esc(userInitials())}</span><div><b>${esc(state.userInfo?.displayName||state.userInfo?.username||'')}</b><small>${state.userInfo?.administrator?'Local main administrator':'Developer account'}</small></div></div><div class="notice-box">${state.userInfo?.administrator?'This administrator identity is stored in the local Jali configuration.':'This developer identity is stored in JaliSystemDB.'}</div><div class="profile-actions"><button data-action="change-password">Change password</button><button data-action="logout">Sign out</button></div>`,btn('Close','close-modal','secondary'));
+          openModal(adminCopy('Jali account','حساب جالی'),`<div class="profile-card"><span class="avatar-mini" aria-hidden="true">${esc(userInitials())}</span><div><b>${esc(state.userInfo?.displayName||state.userInfo?.username||'')}</b><small>${esc(state.userInfo?.administrator ? adminCopy('Local owner','مالک محلی') : adminCopy('Developer account','حساب توسعه‌دهنده'))}</small></div></div><div class="profile-actions"><button type="button" data-open-account-security>${esc(adminCopy('Account security','امنیت حساب'))}</button><button type="button" data-action="change-password">${esc(adminCopy('Change password','تغییر گذرواژه'))}</button><button type="button" data-action="logout">${esc(adminCopy('Sign out','خروج'))}</button></div>`,btn(esc(adminCopy('Close','بستن')),'close-modal','secondary'));
           break;
         case 'change-password': openOwnPasswordDialog(); break;
         case 'save-own-password': await saveOwnPassword(); break;
@@ -7160,6 +7908,11 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
           break;
         }
         case 'open-service-artifact': await openServiceInEditor(action.dataset.kind,action.dataset.name); break;
+        case 'open-active-java-module': {
+          const selected = state.activeArtifact;
+          if (selected?.kind === 'ws.java' && selected.activeVersion) await openServiceInEditor(selected.kind, selected.name, selected.activeVersion);
+          break;
+        }
         case 'edit-service': await beginArtifactEdit(); break;
         case 'test-service': openServiceTestDialog(); break;
         case 'run-service-test': await runServiceTest(); break;
@@ -7208,7 +7961,7 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'new-service': {
           if (!permissionAllows('webservice:write')) { toast('Your project access profile does not allow Web Service changes.','error'); break; }
           if (state.serviceTab==='packages') {
-            openModal('Create Custom Java Package',`<label>Package artifact name<input id="new-package-name" placeholder="SharedUtilities"></label><label>Java package namespace<input id="new-package-package" placeholder="com.myapp.shared"></label><label>Purpose<textarea id="new-package-purpose" rows="3" placeholder="Reusable business logic, models or utilities"></textarea></label><div class="notice-line">Jali creates a versioned Java library with an initial Example class. Add more classes after creation. The package is compiled when committed and can be selected by Java Modules.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-service-folder">Create package</button>`);
+            openModal('Create Custom Java Package',`<label>Package artifact name<input id="new-package-name" placeholder="SharedUtilities"></label><label>Java package namespace<input id="new-package-package" placeholder="com.myapp.shared"></label><label>Purpose<textarea id="new-package-purpose" rows="3" placeholder="Reusable business logic, models or utilities"></textarea></label><div class="notice-line">Jali creates a versioned Java library with an initial Example class. Java modules can pin a package version for the owner to review before execution.</div>`,`${btn('Cancel','close-modal','secondary')}<button class="primary" data-action="create-service-folder">Create package</button>`);
             break;
           }
           await refreshServiceMetadata();
@@ -7251,6 +8004,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'select-vc-detail-tab': state.vcDetailTab=['versions','dependencies','code'].includes(action.dataset.tab)?action.dataset.tab:'versions'; render(); break;
         case 'select-vc-code-file': state.vcCodePath=action.dataset.path; render(); break;
         case 'vc-view-code': await loadVcVersionCode(action.dataset.version); break;
+        case 'review-java-execution': await reviewJavaVersion(action.dataset.version); break;
+        case 'save-java-trust': await saveJavaTrust(action.dataset.environment); break;
         case 'close-vc-tab': {
           const key=`${action.dataset.kind}|${action.dataset.name}`;
           state.vcOpenTabs=state.vcOpenTabs.filter(tab=>tab!==key);
@@ -7392,20 +8147,31 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
         case 'inspect-db-version': await showDbVersionSource(action.dataset.version);break;
         case 'refresh-database-history': await refreshDatabaseHistory(); render(); break;
         case 'inspect-database-history': await inspectDatabaseHistory(action.dataset.kind, action.dataset.artifactName, action.dataset.version); break;
+        case 'new-project':
+          if (state.userInfo?.administrator && !state.userInfo.mustChangePassword) projectModal();
+          break;
         case 'new-project-confirm': {
+          if (!state.userInfo?.administrator || state.userInfo.mustChangePassword) break;
           const code=$('#new-project-code')?.value?.trim()||'';
           const name=$('#new-project-name')?.value?.trim()||'';
           const stagePort=Number($('#new-project-stage-port')?.value||0);
           const prodPort=Number($('#new-project-prod-port')?.value||0);
           const stageContext=$('#new-project-stage-context')?.value?.trim()||'';
           const prodContext=$('#new-project-prod-context')?.value?.trim()||'';
-          if(!code||!name||!stagePort||!prodPort||!stageContext||!prodContext){toast('Complete all required project fields.','warning');break;}
+          const projectError = $('#new-project-error');
+          if (!projectError) break;
+          if (!code || !name || !stageContext || !prodContext || ![stagePort,prodPort].every(port => Number.isInteger(port) && port >= 1 && port <= 65535)) {
+            projectError.textContent = adminCopy('Complete the required fields and use port numbers from 1 to 65,535.', 'فیلدهای الزامی را کامل کنید و شمارهٔ درگاه را بین ۱ تا ۶۵۵۳۵ وارد کنید.');
+            break;
+          }
+          projectError.textContent = '';
           let result;
           try {
             result = await jaliApi('/api/projects', { method:'POST', body:JSON.stringify({code,name,stagePort,prodPort,stageContext,prodContext,rootPage:'Home'}) });
           } catch (error) {
-            if (error.payload?.error !== 'project_database_permission_required') throw error;
-            toast(adminCopy('The SQL Server administrator needs to authorize creation of the Stage and Production databases. Your project details are still here.', 'مدیر SQL Server باید اجازهٔ ساخت پایگاه‌های دادهٔ مرحله و پروداکشن را بدهد. اطلاعات واردشدهٔ پروژه حفظ شده است.'), 'error');
+            projectError.textContent = error.payload?.error === 'project_database_permission_required'
+              ? adminCopy('The SQL Server administrator needs to authorize creation of the Stage and Production databases. Your project details are still here.', 'مدیر SQL Server باید اجازهٔ ساخت پایگاه‌های دادهٔ مرحله و پروداکشن را بدهد. اطلاعات واردشدهٔ پروژه حفظ شده است.')
+              : error.message;
             break;
           }
           const createdCode = result.project?.code || code;
@@ -7443,8 +8209,8 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
 
     e.preventDefault();
     try {
-      if (view === 'settings' && trigger.dataset.settingsSection === 'Security') state.settingsSection = 'Security';
-      await setView(view);
+      await setView(view, { settingsSection: trigger.dataset.settingsSection });
+      if (document.activeElement === document.body) $('#workspace-view')?.focus({ preventScroll: true });
     } catch (error) {
       console.error('Workbench navigation failed:', error);
       toast(error.message || `Could not open ${view}.`, 'error');
@@ -7495,6 +8261,18 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
   }, true);
 
   document.addEventListener('change', async e => {
+    if (e.target.id === 'vc-review-source') {
+      await inspectJavaReviewSource(e.target);
+      return;
+    }
+    if (e.target.id === 'vc-java-reviewed') {
+      const review = currentVcJavaReview();
+      if (review && !review.pending) {
+        review.confirmed = e.target.checked;
+        $$('[data-action="save-java-trust"][data-review-required]').forEach(button => { button.disabled = !review.confirmed; });
+      }
+      return;
+    }
     if(e.target.id==='project-select') {
       try { await switchWorkspaceProject(e.target.value); }
       catch (error) { toast(error.message || 'Could not open the selected project.', 'error'); }

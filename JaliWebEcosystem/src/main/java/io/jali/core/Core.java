@@ -240,7 +240,7 @@ public final class Core implements AutoCloseable {
         // --------------------------------------------
 
         HTTP http =
-                new HTTP();
+                new HTTP(() -> configuration.getSecurityInt("rateLimit.global.requestsPerMinute", 600));
 
 
         // --------------------------------------------

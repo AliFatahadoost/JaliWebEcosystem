@@ -3,18 +3,24 @@ package io.jali.logging;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jali.core.Core;
 import io.jali.database.Database;
+import io.jali.http.HTTP;
 
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -103,6 +109,7 @@ public final class AuditLog implements Core.Subsystem {
     private static final int MAX_QUERY_LIMIT = 1000;
 
     private static final long SHUTDOWN_WAIT_MILLISECONDS = 5000;
+    private static final String REQUEST_CORRELATION = "jali.audit.correlationId";
 
     private final LinkedBlockingQueue<QueuedEvent> eventQueue =
             new LinkedBlockingQueue<>(QUEUE_CAPACITY);
@@ -253,6 +260,17 @@ public final class AuditLog implements Core.Subsystem {
         }
 
         return accepted;
+    }
+
+    /** Shares one server-generated identifier among audit events recorded for a request. */
+    public static String correlationId(HTTP.Request request) {
+        if (request == null) return UUID.randomUUID().toString();
+        String correlation = request.attribute(REQUEST_CORRELATION, String.class);
+        if (correlation == null) {
+            correlation = UUID.randomUUID().toString();
+            request.setAttribute(REQUEST_CORRELATION, correlation);
+        }
+        return correlation;
     }
 
     /**
@@ -706,7 +724,7 @@ public final class AuditLog implements Core.Subsystem {
         String normalized = key
                 .replace("_", "")
                 .replace("-", "")
-                .toLowerCase();
+                .toLowerCase(Locale.ROOT);
 
         return normalized.contains("password")
                 || normalized.contains("passwd")
@@ -716,7 +734,19 @@ public final class AuditLog implements Core.Subsystem {
                 || normalized.contains("cookie")
                 || normalized.contains("credential")
                 || normalized.contains("privatekey")
-                || normalized.contains("apikey");
+                || normalized.contains("apikey")
+                || normalized.contains("recoverycode")
+                || normalized.contains("mfacode")
+                || normalized.contains("totp")
+                || normalized.contains("otpauth")
+                || normalized.contains("sessionid")
+                || normalized.contains("challengeid")
+                || normalized.contains("stepupproof")
+                || normalized.contains("verifier")
+                || normalized.contains("connectionstring")
+                || normalized.contains("jdbcurl")
+                || normalized.equals("seed")
+                || normalized.equals("otp");
     }
 
     /*
@@ -907,6 +937,79 @@ public final class AuditLog implements Core.Subsystem {
         );
     }
 
+    /** Reads only public audit metadata. Large details and client IPs stay in the database. */
+    List<SecurityEvent> securityPage(Instant since, Long beforeEventId, String category,
+                                    String outcome, String searchTerm, int limit) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT TOP (?) EventId, EventTime, Severity, Category, Action, ActorId, ActorName,
+                        ProjectCode, ResourceType, ResourceId, Outcome, CorrelationId
+                FROM [Audit].[Events]
+                WHERE EventTime >= ? AND (Category = N'SECURITY' OR
+                    (Category = N'DEPLOYMENT' AND Action IN
+                        (N'PRODUCTION_ARTIFACT_PROMOTED', N'PRODUCTION_STAGE_SET_PROMOTED')))
+                """);
+        List<Object> parameters = new ArrayList<>();
+        parameters.add(limit);
+        parameters.add(Timestamp.from(since));
+        if (beforeEventId != null) {
+            sql.append(" AND EventId < ?");
+            parameters.add(beforeEventId);
+        }
+        if (category != null) {
+            sql.append(" AND Category = ?");
+            parameters.add(category);
+        }
+        if (outcome != null) {
+            sql.append(" AND Outcome = ?");
+            parameters.add(outcome);
+        }
+        if (searchTerm != null) {
+            sql.append("""
+                     AND (CHARINDEX(?, Action) > 0 OR CHARINDEX(?, ActorName) > 0
+                        OR CHARINDEX(?, ProjectCode) > 0 OR CHARINDEX(?, ResourceId) > 0
+                        OR CorrelationId = ?)
+                    """);
+            for (int i = 0; i < 5; i++) parameters.add(searchTerm);
+        }
+        sql.append(" ORDER BY EventId DESC");
+        return database.querySystem(limit, sql.toString(), parameters.toArray()).stream()
+                .map(AuditLog::securityEvent).toList();
+    }
+
+    private static SecurityEvent securityEvent(Map<String, Object> row) {
+        return new SecurityEvent(
+                Long.toString(toLong(getColumn(row, "EventId"))),
+                toInstant(getColumn(row, "EventTime")).toString(),
+                toSeverity(getColumn(row, "Severity")),
+                stringValue(getColumn(row, "Category")),
+                stringValue(getColumn(row, "Action")),
+                nullableInt(getColumn(row, "ActorId")),
+                stringValue(getColumn(row, "ActorName")),
+                stringValue(getColumn(row, "ProjectCode")),
+                stringValue(getColumn(row, "ResourceType")),
+                stringValue(getColumn(row, "ResourceId")),
+                stringValue(getColumn(row, "Outcome")),
+                stringValue(getColumn(row, "CorrelationId"))
+        );
+    }
+
+    int pruneSecurityEvents(Instant before, int maximum) {
+        return database.updateSystem("""
+                ;WITH expired AS (
+                    SELECT TOP (?) EventId
+                    FROM [Audit].[Events]
+                    WHERE Category = N'SECURITY' AND EventTime < ?
+                    ORDER BY EventTime, EventId
+                )
+                DELETE FROM expired
+                """, maximum, Timestamp.from(before));
+    }
+
+    public record SecurityEvent(String id, String occurredAt, Severity severity, String category,
+                                String action, Integer actorId, String actorName, String projectCode,
+                                String resourceType, String resourceId, String outcome, String correlationId) {
+    }
+
     /**
      * Converts a JDBC result into a public audit record.
      */
@@ -1087,16 +1190,19 @@ public final class AuditLog implements Core.Subsystem {
         }
 
         if (value instanceof LocalDateTime dateTime) {
-            return dateTime.toInstant(
-                    java.time.ZoneOffset.UTC
-            );
+            return dateTime.atZone(ZoneId.systemDefault()).toInstant();
         }
 
         if (value == null) {
             return Instant.EPOCH;
         }
 
-        return Instant.parse(value.toString());
+        // JDBC normalizes SQL Server datetime2 values to local date-time strings.
+        // Interpret them in the same zone the driver used to bind the Timestamp.
+        TemporalAccessor parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(
+                value.toString(), OffsetDateTime::from, LocalDateTime::from);
+        if (parsed instanceof OffsetDateTime dateTime) return dateTime.toInstant();
+        return ((LocalDateTime) parsed).atZone(ZoneId.systemDefault()).toInstant();
     }
 
     private static Severity toSeverity(Object value) {

@@ -15,6 +15,7 @@ import io.jali.config.PublishedServiceCors;
 import io.jali.core.Core;
 import io.jali.database.Database;
 import io.jali.http.HTTP;
+import io.jali.logging.AuditLog;
 import io.jali.projects.Projects;
 import io.jali.projects.Projects.ProjectInfo;
 import io.jali.utils.JaliContext;
@@ -32,12 +33,15 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
@@ -47,10 +51,12 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -94,6 +100,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             "/api/projects/{projectCode}/webservices/compatibility";
     private static final String TEST_ROUTE =
             "/api/projects/{projectCode}/webservices/{kind}/{artifactName}/test";
+    private static final String JAVA_TRUST_ROUTE = "/api/admin/projects/{projectCode}/java-trust";
     private static final String RUNTIME_ROUTE =
             "/stage/{projectCode}/api/{servicePath}";
 
@@ -147,6 +154,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             """;
 
     private static final List<String> METHODS = List.of("GET", "POST", "PUT", "PATCH", "DELETE");
+    private static final Set<String> PROJECT_TOKEN_COOKIES = Set.of("REQUEST_TOKEN", "request_token", "token");
     private static final List<String> DEFAULT_HOOKS = List.of(
             "authenticate",
             "authorizationAccessPage",
@@ -167,6 +175,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
     private final DependencyGraph dependencyGraph;
     private final Authentication authentication;
     private final Authorization authorization;
+    private final AuditLog audit;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final Map<String, CompiledModule> compiledModules = new ConcurrentHashMap<>();
     /** Projects whose default request hooks have already been checked/upgraded in this JVM. */
@@ -183,7 +192,8 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             ArtifactStore artifactStore,
             DependencyGraph dependencyGraph,
             Authentication authentication,
-            Authorization authorization
+            Authorization authorization,
+            AuditLog audit
     ) {
         this.database = Objects.requireNonNull(database, "Database is required.");
         this.projects = Objects.requireNonNull(projects, "Projects is required.");
@@ -191,6 +201,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         this.dependencyGraph = Objects.requireNonNull(dependencyGraph, "DependencyGraph is required.");
         this.authentication = Objects.requireNonNull(authentication, "Authentication is required.");
         this.authorization = Objects.requireNonNull(authorization, "Authorization is required.");
+        this.audit = Objects.requireNonNull(audit, "AuditLog is required.");
     }
 
     @Override
@@ -222,6 +233,8 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             register(http, added, "GET", PROCEDURES_ROUTE, this::handleListProcedures);
             register(http, added, "GET", COMPATIBILITY_ROUTE, this::handleCompatibility);
             register(http, added, "POST", TEST_ROUTE, this::handleTest);
+            register(http, added, "GET", JAVA_TRUST_ROUTE, this::handleJavaTrust);
+            register(http, added, "PUT", JAVA_TRUST_ROUTE, this::handleJavaTrust);
             for (String method : METHODS) {
                 register(http, added, method, RUNTIME_ROUTE, this::handleRuntime);
             }
@@ -262,6 +275,154 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         return running.get();
     }
 
+    public boolean isJavaVersionTrusted(String projectCode, String name, String version,
+                                        Database.Environment environment) {
+        return isJavaVersionTrusted(projectCode, name, version, environment,
+                artifactStore.readFiles(projectCode, ArtifactKind.JAVA_MODULE, name, version));
+    }
+
+    public boolean isJavaVersionTrusted(String projectCode, String name, String version,
+                                        Database.Environment environment, Map<String, byte[]> files) {
+        List<JavaPackageSource> packages = resolveJavaPackageSources(projectCode, parseDefinitionFile(files, "module.json"));
+        return isJavaTrusted(javaTrustKey(projectCode, name, version, environment),
+                javaExecutionDigest(files, packages), packages.isEmpty() && isBuiltInJavaHook(name, files));
+    }
+
+    private synchronized HTTP.Response handleJavaTrust(HTTP.Request request) {
+        HTTP.Listener listener = core.panelListener();
+        if (listener == null || request.localAddress() == null
+                || request.localAddress().getPort() != listener.address().getPort()
+                || request.remoteAddress() == null || request.remoteAddress().getAddress() == null
+                || !request.remoteAddress().getAddress().isLoopbackAddress()) {
+            return exceptionResponse(new ServiceException(403, "management_listener_required",
+                    "Use the local Workbench listener to review Java execution."));
+        }
+        Session session = authentication.currentSession(request);
+        if (session == null) {
+            return exceptionResponse(new ServiceException(401, "authentication_required", "Sign in to continue."));
+        }
+        if (!session.administrator() || session.mustChangePassword()) {
+            return exceptionResponse(new ServiceException(403, "local_owner_required",
+                    "Only the local owner may review Java execution."));
+        }
+
+        try {
+            ProjectInfo project = requireProject(request.pathParam("projectCode"));
+            if (!request.queryParameters().keySet().equals(Set.of("name", "version", "environment"))
+                    || request.queryParameters().values().stream().anyMatch(values -> values.size() != 1)) {
+                throw new IllegalArgumentException("Choose a Java artifact, version, and environment.");
+            }
+            String name = request.queryParam("name");
+            String version = request.queryParam("version");
+            if (!JAVA_CLASS_NAME.matcher(name).matches() || !isProductionVersion(version)) {
+                throw new IllegalArgumentException("Choose an exact Java Module version.");
+            }
+            Database.Environment environment = Database.Environment.valueOf(request.queryParam("environment"));
+            if (artifactStore.getVersion(project.code(), ArtifactKind.JAVA_MODULE, name, version).isEmpty()) {
+                throw new ServiceException(404, "java_module_version_not_found", "The committed Java version does not exist.");
+            }
+            Map<String, byte[]> files = artifactStore.readFiles(project.code(), ArtifactKind.JAVA_MODULE, name, version);
+            List<JavaPackageSource> packages = resolveJavaPackageSources(
+                    project.code(), parseDefinitionFile(files, "module.json"));
+            String digest = javaExecutionDigest(files, packages);
+            String key = javaTrustKey(project.code(), name, version, environment);
+            boolean builtIn = packages.isEmpty() && isBuiltInJavaHook(name, files);
+            boolean approved = isJavaTrusted(key, digest, builtIn);
+            if ("PUT".equals(request.method())) {
+                if (!request.hasJsonContentType()) {
+                    throw new ServiceException(415, "json_content_type_required", "Send the approval as application/json.");
+                }
+                JavaTrustChange change = request.json(JavaTrustChange.class);
+                if (change == null || change.approved() == null || change.digest() == null
+                        || !change.digest().matches("[0-9a-f]{64}")) {
+                    throw new IllegalArgumentException("Confirm the reviewed Java version digest and approval state.");
+                }
+                if (!digest.equals(change.digest())) {
+                    throw new ServiceException(409, "java_review_changed", "The Java source changed. Review the current files again.");
+                }
+                if (builtIn) {
+                    throw new ServiceException(409, "built_in_java_hook", "The exact engine-provided hook is built in.");
+                }
+                String savedDigest = core.configuration().getSecurityProperty(key, "");
+                if (change.approved() && !approved) {
+                    compileSources(name, files, packages, false);
+                    core.configuration().setSecurityProperty(key, digest);
+                    approved = true;
+                } else if (!change.approved() && !savedDigest.isEmpty()) {
+                    core.configuration().removeSecurityProperty(key);
+                    approved = false;
+                }
+                if (!savedDigest.equals(approved ? digest : "")) {
+                    audit.record(AuditLog.Severity.INFO, "SECURITY", "JAVA_MODULE_TRUST_CHANGED",
+                            session.userId(), session.displayName(), project.code(), "ARTIFACT",
+                            "ws.java/" + name + "/" + version + "/" + environment.name(), "SUCCESS",
+                            null, AuditLog.correlationId(request), Map.of("approved", approved));
+                }
+            }
+            return HTTP.Response.json(Map.of(
+                    "success", true, "name", name, "version", version, "environment", environment.name(),
+                    "digest", digest, "approved", approved, "builtIn", builtIn,
+                    "dependencies", packages.stream().map(item -> Map.of(
+                            "name", item.artifactName(), "version", item.version())).toList()
+            )).withHeader("Cache-Control", "no-store");
+        } catch (ServiceException exception) {
+            return exceptionResponse(exception).withHeader("Cache-Control", "no-store");
+        } catch (HTTP.HttpException exception) {
+            return badRequest("invalid_java_review", "Send a valid Java execution review.");
+        } catch (IllegalArgumentException exception) {
+            return badRequest("invalid_java_review", safeMessage(exception));
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.warning("Jali could not access Java execution approvals.");
+            return exceptionResponse(new ServiceException(503, "java_review_unavailable",
+                    "Java execution approvals are temporarily unavailable."));
+        }
+    }
+
+    private boolean isJavaTrusted(String key, String digest, boolean builtIn) {
+        return builtIn || digest.equals(core.configuration().getSecurityProperty(key, ""));
+    }
+
+    private static String javaTrustKey(String projectCode, String name, String version, Database.Environment environment) {
+        MessageDigest digest = sha256();
+        for (String part : List.of(projectCode.toUpperCase(Locale.ROOT), name, version, environment.name())) {
+            digestField(digest, part.getBytes(StandardCharsets.UTF_8));
+        }
+        return "java.trust." + HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static String javaExecutionDigest(Map<String, byte[]> files, List<JavaPackageSource> packages) {
+        MessageDigest digest = sha256();
+        digestFiles(digest, files);
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(packages.size()).array());
+        packages.stream().sorted(Comparator.comparing(JavaPackageSource::artifactName)).forEach(item -> {
+            digestField(digest, item.artifactName().getBytes(StandardCharsets.UTF_8));
+            digestField(digest, item.version().getBytes(StandardCharsets.UTF_8));
+            digestFiles(digest, item.files());
+        });
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static void digestFiles(MessageDigest digest, Map<String, byte[]> files) {
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(files.size()).array());
+        files.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            digestField(digest, entry.getKey().getBytes(StandardCharsets.UTF_8));
+            digestField(digest, entry.getValue());
+        });
+    }
+
+    private static void digestField(MessageDigest digest, byte[] bytes) {
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+        digest.update(bytes);
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("The Java runtime does not provide SHA-256.", exception);
+        }
+    }
+
     /**
      * Validates a Web Service artifact before ArtifactStore publishes its
      * immutable version, and returns the dependency edges that must be pinned
@@ -288,14 +449,14 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             Map<String, Object> definition = parseDefinitionFile(files, "module.json");
             validateJavaDefinition(projectCode, artifactName, definition, files, true);
             List<JavaPackageSource> packages = resolveJavaPackageSources(projectCode, definition);
-            validateJavaSourceFiles(projectCode, artifactName, files, definition, packages, true);
+            validateJavaSourceFiles(artifactName, files, definition, packages);
             return packages.stream()
                     .map(item -> new ArtifactDependency(ArtifactKind.JAVA_PACKAGE, item.artifactName(), item.version()))
                     .toList();
         }
         if (kind == ArtifactKind.JAVA_PACKAGE) {
             Map<String, Object> definition = parseDefinitionFile(files, "package.json");
-            validateJavaPackageFiles(projectCode, artifactName, files, definition, true);
+            validateJavaPackageFiles(projectCode, artifactName, files, definition);
             return List.of();
         }
         if (kind == ArtifactKind.JAVASCRIPT_LIBRARY || kind == ArtifactKind.CSS_LIBRARY) {
@@ -425,7 +586,8 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         if (cors.preflight() && !METHODS.contains(method)) {
             return cors.decorate(HTTP.Response.json(403, Map.of("error", "cors_method_denied")));
         }
-        return cors.decorate(executeProductionRuntime(project, request, projectPath,
+        return cors.decorate(executeProductionRuntime(project,
+                request.withoutCookie(Authentication.SESSION_COOKIE_NAME), projectPath,
                 productionVersions, method, cors.preflight()));
     }
 
@@ -693,7 +855,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
 
             ExecutionResult result = executeService(
                     project.code(), match.kind(), match.name(), match.version(), match.files(),
-                    request, null, null,
+                    request.withoutCookie(Authentication.SESSION_COOKIE_NAME), null, null,
                     authenticationRequired(definition), false
             );
             HTTP.Response response = HTTP.Response.json(
@@ -938,17 +1100,10 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
                 continue;
             }
 
-            String source = defaultHookSource(hook);
-            Map<String, byte[]> files = new LinkedHashMap<>();
-            files.put("module.json", ("{\n"
-                    + "  \"name\": \"" + hook + "\",\n"
-                    + "  \"purpose\": \"Default project request hook. Fill in the project policy when ready.\",\n"
-                    + "  \"type\": \"hook\",\n"
-                    + "  \"hook\": \"" + hook + "\",\n"
-                    + "  \"query\": \"SELECT 1 AS ready\",\n"
-                    + "  \"inputs\": []\n"
-                    + "}\n").getBytes(StandardCharsets.UTF_8));
-            files.put("src/" + hook + ".java", source.getBytes(StandardCharsets.UTF_8));
+            if (!artifactStore.listVersions(projectCode, ArtifactKind.JAVA_MODULE, hook).isEmpty()) {
+                defaultHookChecks.add(checkKey);
+                continue;
+            }
 
             artifactStore.commit(projectCode, ArtifactKind.JAVA_MODULE, hook,
                     new ArtifactStore.CommitRequest(
@@ -956,11 +1111,35 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
                             "Default request hook for " + hook + ". Replace the permissive starter logic with project policy.",
                             null,
                             "Jali System",
-                            files,
+                            defaultHookFiles(hook, defaultHookSource(hook)),
                             List.of()
                     ));
             defaultHookChecks.add(checkKey);
         }
+    }
+
+    private static Map<String, byte[]> defaultHookFiles(String hook, String source) {
+        String metadata = "{\n"
+                + "  \"name\": \"" + hook + "\",\n"
+                + "  \"purpose\": \"Default project request hook. Fill in the project policy when ready.\",\n"
+                + "  \"type\": \"hook\",\n"
+                + "  \"hook\": \"" + hook + "\",\n"
+                + "  \"query\": \"SELECT 1 AS ready\",\n"
+                + "  \"inputs\": []\n"
+                + "}\n";
+        return Map.of("module.json", metadata.getBytes(StandardCharsets.UTF_8),
+                "src/" + hook + ".java", source.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static boolean isBuiltInJavaHook(String name, Map<String, byte[]> files) {
+        if (!DEFAULT_HOOKS.contains(name)) return false;
+        return sameFiles(defaultHookFiles(name, defaultHookSource(name)), files)
+                || sameFiles(defaultHookFiles(name, legacyDefaultHookSource(name)), files);
+    }
+
+    private static boolean sameFiles(Map<String, byte[]> expected, Map<String, byte[]> actual) {
+        return expected.keySet().equals(actual.keySet()) && expected.entrySet().stream()
+                .allMatch(entry -> Arrays.equals(entry.getValue(), actual.get(entry.getKey())));
     }
 
     /**
@@ -969,18 +1148,10 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
      */
     private void upgradePristinePageAuthorizationHook(String projectCode, ArtifactVersion active) {
         try {
-            String sourcePath = "src/authorizationAccessPage.java";
-            Map<String, byte[]> files = artifactStore.readFiles(
-                    projectCode, ArtifactKind.JAVA_MODULE, "authorizationAccessPage", active.version());
-            byte[] sourceBytes = files.get(sourcePath);
-            if (sourceBytes == null) return;
-
-            String currentSource = new String(sourceBytes, StandardCharsets.UTF_8).replace("\r\n", "\n");
-            String legacySource = legacyDefaultHookSource("authorizationAccessPage").replace("\r\n", "\n");
-            if (!currentSource.equals(legacySource)) return;
-
-            Map<String, byte[]> upgradedFiles = new LinkedHashMap<>(files);
-            upgradedFiles.put(sourcePath, defaultHookSource("authorizationAccessPage").getBytes(StandardCharsets.UTF_8));
+            String hook = "authorizationAccessPage";
+            Map<String, byte[]> files = artifactStore.readFiles(projectCode, ArtifactKind.JAVA_MODULE, hook, active.version());
+            if (!active.dependencies().isEmpty() || !sameFiles(defaultHookFiles(hook, legacyDefaultHookSource(hook)), files)) return;
+            Map<String, byte[]> upgradedFiles = defaultHookFiles(hook, defaultHookSource(hook));
             artifactStore.commit(projectCode, ArtifactKind.JAVA_MODULE, "authorizationAccessPage",
                     new ArtifactStore.CommitRequest(
                             "Expose Page HTML and context in authorizationAccessPage",
@@ -1066,14 +1237,14 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         Optional<ArtifactVersion> active = artifactStore.getActiveArtifact(
                 projectCode, ArtifactKind.JAVA_MODULE, hookName);
         if (active.isEmpty()) {
-            // Recreate a removed default hook, but do not perform starter checks on every request.
+            // Recreate a removed starter only when the hook has no committed history.
             defaultHookChecks.remove(checkKey);
             ensureDefaultHooks(projectCode);
         }
         ArtifactVersion version = artifactStore.getActiveArtifact(
                 projectCode, ArtifactKind.JAVA_MODULE, hookName)
-                .orElseThrow(() -> new ServiceException(500, "default_hook_missing",
-                        "Required Java request hook is missing: " + hookName));
+                .orElseThrow(() -> new ServiceException(503, "java_hook_inactive",
+                        "The owner must review and activate the required Java request hook."));
         Map<String, byte[]> files = artifactStore.readFiles(
                 projectCode, ArtifactKind.JAVA_MODULE, hookName, version.version());
         CompiledModule compiled = compiledModule(projectCode, hookName, version.version(), files);
@@ -1282,12 +1453,10 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
     }
 
     private void validateJavaSourceFiles(
-            String projectCode,
             String artifactName,
             Map<String, byte[]> files,
             Map<String, Object> definition,
-            List<JavaPackageSource> packages,
-            boolean compile
+            List<JavaPackageSource> packages
     ) {
         String sourcePath = "src/" + artifactName + ".java";
         byte[] sourceBytes = files.get(sourcePath);
@@ -1304,9 +1473,6 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             throw new IllegalArgumentException(
                     "The generated Query constant was changed. Edit the Query field in the Web Services panel instead."
             );
-        }
-        if (compile) {
-            compileSources(projectCode, artifactName, "validation", files, false);
         }
     }
 
@@ -1426,8 +1592,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             String projectCode,
             String artifactName,
             Map<String, byte[]> files,
-            Map<String, Object> definition,
-            boolean compile
+            Map<String, Object> definition
     ) {
         if (!artifactName.equals(string(definition.get("name")))) {
             throw new IllegalArgumentException("package.json name must match the package artifact name.");
@@ -1477,9 +1642,6 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         }
         if (totalBytes > 900_000) {
             throw new IllegalArgumentException("Custom package Java sources exceed the 900 KB limit.");
-        }
-        if (compile) {
-            compileSources(projectCode, "package-" + artifactName, "validation", files, false);
         }
     }
 
@@ -1677,65 +1839,62 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
             String artifactName,
             String version,
             Map<String, byte[]> files
-    ) throws Exception {
-        String key = projectCode.toUpperCase(Locale.ROOT) + "|" + artifactName + "|" + version;
-        CompiledModule cached = compiledModules.get(key);
-        if (cached != null) return cached;
+    ) {
+        List<JavaPackageSource> packages = resolveJavaPackageSources(projectCode, parseDefinitionFile(files, "module.json"));
+        return trustedCompiledModule(projectCode, artifactName, version, Database.Environment.STAGE, files, packages);
+    }
 
-        CompiledModule compiled = compileSources(projectCode, artifactName, version, files, true);
-        CompiledModule previous = compiledModules.putIfAbsent(key, compiled);
-        if (previous != null) {
-            compiled.close();
-            return previous;
+    private CompiledModule trustedCompiledModule(
+            String projectCode,
+            String artifactName,
+            String version,
+            Database.Environment environment,
+            Map<String, byte[]> files,
+            List<JavaPackageSource> packages
+    ) {
+        String scope = javaTrustKey(projectCode, artifactName, version, environment);
+        String digest = javaExecutionDigest(files, packages);
+        boolean builtIn = packages.isEmpty() && isBuiltInJavaHook(artifactName, files);
+        if (!isJavaTrusted(scope, digest, builtIn)) {
+            throw new ServiceException(503, "java_module_trust_required",
+                    "The owner must review this exact Java Module version before it can run in " + environment.name() + ".");
+        }
+        CompiledModule compiled = compiledModules.computeIfAbsent(scope + ":" + digest,
+                ignored -> compileSources(artifactName, files, packages, true));
+        // A revocation may have arrived while this version was compiling.
+        if (!isJavaTrusted(scope, digest, builtIn)) {
+            throw new ServiceException(503, "java_module_trust_required", "Java execution approval was revoked.");
         }
         return compiled;
     }
 
     private CompiledModule compileSources(
-            String projectCode,
             String artifactName,
-            String version,
             Map<String, byte[]> files,
+            List<JavaPackageSource> packages,
             boolean retainClassLoader
-    ) {
-        return compileSources(projectCode, artifactName, version, files, retainClassLoader, null);
-    }
-
-    private CompiledModule compileSources(
-            String projectCode,
-            String artifactName,
-            String version,
-            Map<String, byte[]> files,
-            boolean retainClassLoader,
-            List<JavaPackageSource> resolvedPackages
     ) {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             throw new IllegalStateException("Java Module execution requires a JDK with the Java compiler, not a JRE-only runtime.");
         }
+        Path moduleRoot = null;
+        URLClassLoader loader = null;
+        boolean keepOutput = false;
         try {
-            Path moduleRoot = compileRoot.resolve(safePathSegment(projectCode))
-                    .resolve(safePathSegment(artifactName) + "-" + safePathSegment(version));
-            moduleRoot = moduleRoot.toAbsolutePath().normalize();
-            if (!moduleRoot.startsWith(compileRoot)) throw new IllegalArgumentException("Invalid module compilation path.");
-            if (Files.exists(moduleRoot, LinkOption.NOFOLLOW_LINKS)) deleteTree(moduleRoot);
-            Files.createDirectories(moduleRoot);
+            moduleRoot = Files.createTempDirectory(compileRoot, "java-");
             Path sourceRoot = moduleRoot.resolve("src");
             Path outputRoot = moduleRoot.resolve("classes");
             Files.createDirectories(sourceRoot);
             Files.createDirectories(outputRoot);
 
             Map<String, byte[]> compilationFiles = new LinkedHashMap<>(files);
-            if (files.containsKey("module.json")) {
-                Map<String, Object> moduleDefinition = parseDefinitionFile(files, "module.json");
-                List<JavaPackageSource> packageSources = resolvedPackages == null
-                        ? resolveJavaPackageSources(projectCode, moduleDefinition)
-                        : resolvedPackages;
-                for (JavaPackageSource dependency : packageSources) {
-                    for (Map.Entry<String, byte[]> source : dependency.files().entrySet()) {
-                        if (!source.getKey().toLowerCase(Locale.ROOT).endsWith(".java")) continue;
-                        String mergedPath = "__jali_packages/" + dependency.artifactName() + "/" + source.getKey();
-                        compilationFiles.put(mergedPath, source.getValue());
+            for (JavaPackageSource dependency : packages) {
+                for (Map.Entry<String, byte[]> source : dependency.files().entrySet()) {
+                    if (!source.getKey().toLowerCase(Locale.ROOT).endsWith(".java")) continue;
+                    String mergedPath = "__jali_packages/" + dependency.artifactName() + "/" + source.getKey();
+                    if (compilationFiles.putIfAbsent(mergedPath, source.getValue()) != null) {
+                        throw new IllegalArgumentException("Java package and module source paths overlap.");
                     }
                 }
             }
@@ -1751,7 +1910,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
                 Path destination = sourceRoot.resolve(relativePath).normalize();
                 if (!destination.startsWith(sourceRoot)) throw new IllegalArgumentException("Java source escaped its compilation directory.");
                 Files.createDirectories(destination.getParent());
-                Files.write(destination, entry.getValue());
+                Files.write(destination, entry.getValue(), java.nio.file.StandardOpenOption.CREATE_NEW);
                 javaSources.add(destination);
             }
             if (javaSources.isEmpty()) throw new IllegalArgumentException("Java artifact has no .java source files.");
@@ -1761,6 +1920,8 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
                 Iterable<? extends JavaFileObject> units = manager.getJavaFileObjectsFromPaths(javaSources);
                 List<String> options = List.of(
                         "--release", "17",
+                        "-proc:none",
+                        "-sourcepath", sourceRoot.toString(),
                         "-encoding", "UTF-8",
                         "-classpath", System.getProperty("java.class.path", ""),
                         "-d", outputRoot.toString()
@@ -1776,26 +1937,31 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
                 }
             }
 
-            if (!retainClassLoader) {
-                deleteTree(moduleRoot);
-                return CompiledModule.validationOnly();
-            }
-
-            URLClassLoader loader = new URLClassLoader(
+            loader = new URLClassLoader(
                     new URL[]{outputRoot.toUri().toURL()}, JaliModule.class.getClassLoader());
-            Class<?> type = Class.forName("io.jali.project.modules." + artifactName, true, loader);
-            if (!JaliModule.class.isAssignableFrom(type)) {
-                loader.close();
-                throw new IllegalArgumentException("Compiled module does not extend JaliModule.");
+            Class<?> type = Class.forName("io.jali.project.modules." + artifactName, false, loader);
+            if (type.getClassLoader() != loader || !JaliModule.class.isAssignableFrom(type)) {
+                throw new IllegalArgumentException("The reviewed files must define the expected JaliModule class.");
             }
             @SuppressWarnings("unchecked")
             java.lang.reflect.Constructor<? extends JaliModule> constructor =
                     (java.lang.reflect.Constructor<? extends JaliModule>) type.getConstructor(JaliContext.class);
+            if (!retainClassLoader) return null;
+            keepOutput = true;
             return new CompiledModule(loader, constructor, moduleRoot);
         } catch (IllegalArgumentException exception) {
             throw exception;
         } catch (Exception exception) {
             throw new IllegalArgumentException("Unable to compile or load the Java Module.", exception);
+        } finally {
+            if (!keepOutput) {
+                try {
+                    if (loader != null) loader.close();
+                    deleteTree(moduleRoot);
+                } catch (IOException exception) {
+                    LOGGER.fine("Could not clean up Java compilation output.");
+                }
+            }
         }
     }
 
@@ -2606,18 +2772,7 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         try {
             Map<String, Object> definition = parseDefinitionFile(files, "module.json");
             List<JavaPackageSource> packages = resolveJavaPackageSources(projectCode, definition, productionVersions);
-            String packageKey = packages.stream().map(item -> item.artifactName() + "=" + item.version())
-                    .sorted().reduce((first, second) -> first + ";" + second).orElse("");
-            String key = projectCode.toUpperCase(Locale.ROOT) + "|PRODUCTION|" + artifactName + "|" + version + "|" + packageKey;
-            CompiledModule cached = compiledModules.get(key);
-            if (cached != null) return cached;
-            CompiledModule compiled = compileSources(projectCode, artifactName, version + "-prod", files, true, packages);
-            CompiledModule previous = compiledModules.putIfAbsent(key, compiled);
-            if (previous != null) {
-                compiled.close();
-                return previous;
-            }
-            return compiled;
+            return trustedCompiledModule(projectCode, artifactName, version, Database.Environment.PRODUCTION, files, packages);
         } catch (Exception exception) {
             if (exception instanceof ServiceException serviceException) throw serviceException;
             throw new ServiceException(500, "production_java_module_compile_failed",
@@ -2822,13 +2977,12 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         }
         String header = request.header("X-Request-Token");
         if (header != null && !header.isBlank()) return header.trim();
-        String cookie = request.header("Cookie");
-        if (cookie != null) {
+        for (String cookie : request.headers().getOrDefault("Cookie", List.of())) {
             for (String part : cookie.split(";")) {
                 int equals = part.indexOf('=');
                 if (equals <= 0) continue;
                 String name = part.substring(0, equals).trim();
-                if (List.of("REQUEST_TOKEN", "request_token", "token", "jali_session").contains(name)) {
+                if (PROJECT_TOKEN_COOKIES.contains(name)) {
                     return part.substring(equals + 1).trim();
                 }
             }
@@ -2968,13 +3122,6 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
         return message == null || message.isBlank() ? "The requested operation failed." : message;
     }
 
-    private static String safePathSegment(String value) {
-        if (value == null || !value.matches("[A-Za-z0-9._-]{1,100}")) {
-            throw new IllegalArgumentException("Invalid path segment.");
-        }
-        return value;
-    }
-
     private static void deleteTree(Path root) throws IOException {
         if (root == null || !Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return;
         if (Files.isSymbolicLink(root)) throw new IOException("Refusing to delete a symbolic link.");
@@ -3027,6 +3174,8 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
     private record JavaPackageSource(String artifactName, String version, String packageName,
                                      Map<String, byte[]> files) { }
 
+    private record JavaTrustChange(String digest, Boolean approved) { }
+
     private record RequestData(Map<String, Object> inputs, Map<String, Object> body,
                                Map<String, List<String>> url, byte[] rawBody, String token) { }
 
@@ -3048,9 +3197,12 @@ public final class WebServices implements Core.Subsystem, AutoCloseable {
     private record CompiledModule(URLClassLoader classLoader,
                                   java.lang.reflect.Constructor<? extends JaliModule> constructor,
                                   Path compilationDirectory) implements AutoCloseable {
-        private static CompiledModule validationOnly() { return new CompiledModule(null, null, null); }
         @Override public void close() throws IOException {
-            if (classLoader != null) classLoader.close();
+            try {
+                classLoader.close();
+            } finally {
+                deleteTree(compilationDirectory);
+            }
         }
     }
 

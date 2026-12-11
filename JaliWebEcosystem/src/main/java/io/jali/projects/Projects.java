@@ -10,6 +10,7 @@ import io.jali.authorization.Authorization;
 import io.jali.core.Core;
 
 import io.jali.database.Database;
+import io.jali.database.SqlIdentities;
 
 import io.jali.http.HTTP;
 
@@ -38,9 +39,6 @@ import java.util.Properties;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
-
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import java.util.stream.Stream;
 
@@ -174,10 +172,6 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
 
     private static final int MAX_PROJECTS_QUERY_ROWS =
             10000;
-
-    private static final Pattern DATABASE_NAME_PATTERN =
-            Pattern.compile("(?i)(;databaseName=)[^;]*");
-
 
     // ========================================================
     // API ROUTES
@@ -516,6 +510,15 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
     public ProjectInfo createProject(
             ProjectDefinition definition
     ) {
+        return createProject(definition, true);
+    }
+
+    /** Template imports write the imported schema only to databases created by the import. */
+    public ProjectInfo createProjectForImport(ProjectDefinition definition) {
+        return createProject(definition, false);
+    }
+
+    private ProjectInfo createProject(ProjectDefinition definition, boolean allowPreprovisioned) {
 
         ensureRunning();
 
@@ -590,60 +593,29 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
             validateContextAvailability(project);
 
 
-            // ----------------------------------------
-            // DATABASE NAME VALIDATION
-            // ----------------------------------------
+            SqlIdentities.ProjectConnections connections = projectConnections(code, productionDatabase, stageDatabase);
+            if (connections.preprovisioned()) {
+                if (!allowPreprovisioned) {
+                    throw new ProjectException("template_requires_new_databases",
+                            "Configure managed database creation for the new project before importing a template.");
+                }
+                ensureDatabaseNamesUnassigned(productionDatabase, stageDatabase);
+            } else {
+                String productionLogin = connections.explicit()
+                        ? SqlIdentities.quotedManagedLogin(connections.production().username()) : null;
+                String stageLogin = connections.explicit()
+                        ? SqlIdentities.quotedManagedLogin(connections.stage().username()) : null;
+                ensureDatabaseNamesAvailable(productionDatabase, stageDatabase);
+                createSqlDatabase(productionDatabase);
+                productionDatabaseCreated = true;
+                createSqlDatabase(stageDatabase);
+                stageDatabaseCreated = true;
+                initializeManagedDatabase(productionDatabase, productionLogin);
+                initializeManagedDatabase(stageDatabase, stageLogin);
+            }
 
-            ensureDatabaseNamesAvailable(
-                    productionDatabase,
-                    stageDatabase
-            );
-
-
-            // ----------------------------------------
-            // CREATE PRODUCTION DATABASE
-            // ----------------------------------------
-
-            createSqlDatabase(
-                    productionDatabase
-            );
-
-            productionDatabaseCreated = true;
-
-
-            // ----------------------------------------
-            // CREATE STAGE DATABASE
-            // ----------------------------------------
-
-            createSqlDatabase(
-                    stageDatabase
-            );
-
-            stageDatabaseCreated = true;
-
-
-            // ----------------------------------------
-            // CREATE SECURITY SCHEMA
-            // ----------------------------------------
-
-            createSecuritySchema(
-                    productionDatabase
-            );
-
-            createSecuritySchema(
-                    stageDatabase
-            );
-
-
-            // ----------------------------------------
-            // REGISTER CONNECTION POOLS
-            // ----------------------------------------
-
-            registerDatabasePools(
-                    code,
-                    productionDatabase,
-                    stageDatabase
-            );
+            database.registerProjectDatabases(code, connections.production(), connections.stage(),
+                    connections.explicit() ? productionDatabase : null, connections.explicit() ? stageDatabase : null);
 
             poolsRegistered = true;
 
@@ -850,6 +822,10 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
                 throw projectException;
             }
 
+            if (exception instanceof SqlIdentities.IdentityException identityException) {
+                throw new ProjectException("project_database_identity_required", identityException.getMessage(),
+                        identityException);
+            }
 
             throw new ProjectException(
                     "project_creation_failed",
@@ -1237,7 +1213,7 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
     ) {
 
         List<Map<String, Object>> existing =
-                database.querySystem(
+                    database.queryProvisioning(
                         10,
                         """
                         SELECT name
@@ -1255,6 +1231,23 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
                     "database_name_conflict",
                     "One or more generated database names are already in use."
             );
+        }
+    }
+
+    private void ensureDatabaseNamesUnassigned(String productionDatabase, String stageDatabase) {
+        List<Map<String, Object>> existing = database.querySystem(1, """
+                SELECT 1 AS Used
+                WHERE LOWER(DB_NAME()) IN (LOWER(?), LOWER(?))
+                   OR EXISTS (
+                       SELECT 1 FROM Projects.Projects
+                       WHERE LOWER(DbName) IN (LOWER(?), LOWER(?))
+                          OR LOWER(CONCAT(?, DbName)) IN (LOWER(?), LOWER(?))
+                   )
+                """, productionDatabase, stageDatabase, productionDatabase, stageDatabase,
+                STAGE_DATABASE_PREFIX, productionDatabase, stageDatabase);
+        if (!existing.isEmpty()) {
+            throw new ProjectException("database_name_conflict",
+                    "One or more generated database names are already assigned to Jali.");
         }
     }
 
@@ -1411,7 +1404,7 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
 
 
         try {
-            database.executeSystem(sql);
+            database.executeProvisioning(sql);
         } catch (Database.DatabaseException exception) {
             // SQL Server error 262 is CREATE DATABASE permission denied.
             if (exception.getCause() instanceof SQLException sqlFailure && sqlFailure.getErrorCode() == 262) {
@@ -1440,22 +1433,19 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
      * Future migrations will create tables and procedures
      * inside this schema.
      */
-    private void createSecuritySchema(
-            String databaseName
-    ) {
-
-        validateDatabaseIdentifier(databaseName);
-
-
-        String sql =
-                "EXEC "
-                + quoteIdentifier(databaseName)
-                + ".sys.sp_executesql "
-                + "N'IF SCHEMA_ID(N''security'') IS NULL "
-                + "EXEC(N''CREATE SCHEMA [security]'')'";
-
-
-        database.executeSystem(sql);
+    private void initializeManagedDatabase(String databaseName, String quotedLogin) {
+        String execute = "EXEC " + quoteIdentifier(databaseName) + ".sys.sp_executesql ?";
+        database.executeProvisioning(execute,
+                "IF SCHEMA_ID(N'security') IS NULL EXEC(N'CREATE SCHEMA [security]')");
+        if (quotedLogin != null) {
+            // This path applies only to new databases in explicitly managed mode.
+            // The already provisioned SQL login receives permissions in this database only.
+            database.executeProvisioning(execute, "CREATE USER " + quotedLogin + " FOR LOGIN " + quotedLogin);
+            database.executeProvisioning(execute, "ALTER ROLE [db_datareader] ADD MEMBER " + quotedLogin);
+            database.executeProvisioning(execute, "ALTER ROLE [db_datawriter] ADD MEMBER " + quotedLogin);
+            database.executeProvisioning(execute, "ALTER ROLE [db_ddladmin] ADD MEMBER " + quotedLogin);
+            database.executeProvisioning(execute, "GRANT EXECUTE TO " + quotedLogin);
+        }
     }
 
 
@@ -1463,148 +1453,18 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
     // DATABASE POOL REGISTRATION
     // ========================================================
 
-    /**
-     * Registers independent production and stage pools.
-     *
-     * Both use the configured SQL Server credentials.
-     *
-     * The database name is changed in the JDBC URL.
-     *
-     * Project connection credentials may be separated
-     * in a future project-specific database configuration.
-     */
     private void registerDatabasePools(
             String projectCode,
             String productionDatabase,
             String stageDatabase
     ) {
-
-        String baseUrl =
-                core.configuration().getPanelProperty(
-                        "systemDb.url",
-                        ""
-                );
-
-
-        String username =
-                core.configuration().getPanelProperty(
-                        "systemDb.user",
-                        ""
-                );
-
-
-        String password =
-                core.configuration().getPanelProperty(
-                        "systemDb.pass",
-                        ""
-                );
-
-
-        if (baseUrl.isBlank()
-                || username.isBlank()) {
-
-            throw new ProjectException(
-                    "database_configuration_incomplete",
-                    "The SQL Server connection configuration is incomplete."
-            );
-        }
-
-
-        String productionUrl =
-                databaseUrlFor(
-                        baseUrl,
-                        productionDatabase
-                );
-
-
-        String stageUrl =
-                databaseUrlFor(
-                        baseUrl,
-                        stageDatabase
-                );
-
-
-        Database.DatabaseConfig productionConfig =
-                new Database.DatabaseConfig(
-                        productionUrl,
-                        username,
-                        password
-                );
-
-
-        Database.DatabaseConfig stageConfig =
-                new Database.DatabaseConfig(
-                        stageUrl,
-                        username,
-                        password
-                );
-
-
-        database.registerProjectDatabases(
-                projectCode,
-                productionConfig,
-                stageConfig
-        );
+        SqlIdentities.ProjectConnections connections = projectConnections(projectCode, productionDatabase, stageDatabase);
+        database.registerProjectDatabases(projectCode, connections.production(), connections.stage(),
+                connections.explicit() ? productionDatabase : null, connections.explicit() ? stageDatabase : null);
     }
 
-
-    // ========================================================
-    // JDBC URL GENERATION
-    // ========================================================
-
-    /**
-     * Generates a JDBC URL targeting a particular database.
-     *
-     * An existing databaseName property is replaced.
-     *
-     * Otherwise, a new property is appended.
-     *
-     * The original SQL Server host, encryption settings
-     * and other connection properties are preserved.
-     */
-    private static String databaseUrlFor(
-            String baseUrl,
-            String databaseName
-    ) {
-
-        validateDatabaseIdentifier(databaseName);
-
-
-        if (baseUrl == null
-                || !baseUrl.toLowerCase().startsWith(
-                        "jdbc:sqlserver://"
-                )) {
-
-            throw new IllegalArgumentException(
-                    "Invalid SQL Server JDBC URL."
-            );
-        }
-
-
-        Matcher matcher =
-                DATABASE_NAME_PATTERN.matcher(baseUrl);
-
-
-        if (matcher.find()) {
-
-            return matcher.replaceFirst(
-                    Matcher.quoteReplacement(
-                            matcher.group(1) + databaseName
-                    )
-            );
-        }
-
-
-        String separator =
-                baseUrl.endsWith(";")
-                        ? ""
-                        : ";";
-
-
-        return baseUrl
-                + separator
-                + "databaseName="
-                + databaseName;
+    private SqlIdentities.ProjectConnections projectConnections(String projectCode, String production, String stage) {
+        return new SqlIdentities(core.configuration()).project(projectCode, production, stage);
     }
 
 
@@ -1664,14 +1524,14 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
                 quoteIdentifier(databaseName);
 
 
-        database.executeSystem(
+        database.executeProvisioning(
                 "ALTER DATABASE "
                 + quoted
                 + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
         );
 
 
-        database.executeSystem(
+        database.executeProvisioning(
                 "DROP DATABASE " + quoted
         );
 
@@ -2405,6 +2265,10 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
         projectLock.lock();
         try {
             validateProjectCode(project.code());
+            if (new SqlIdentities(core.configuration()).projectUsesPreprovisionedDatabases(project.code())) {
+                throw new ProjectException("project_rollback_preprovisioned_database",
+                        "Jali cannot drop databases provided by your SQL Server administrator.");
+            }
             Path root = projectsDirectory.resolve(project.code()).toAbsolutePath().normalize();
             if (!root.startsWith(projectsDirectory.toAbsolutePath().normalize())
                     || root.equals(projectsDirectory.toAbsolutePath().normalize())
@@ -3331,7 +3195,8 @@ public final class Projects implements Core.Subsystem, AutoCloseable {
 
         } catch (ProjectException exception) {
 
-            if ("project_database_permission_required".equals(exception.code())) {
+            if ("project_database_permission_required".equals(exception.code())
+                    || "project_database_identity_required".equals(exception.code())) {
                 return HTTP.Response.json(409, Map.of(
                         "error", exception.code(), "message", exception.getMessage()));
             }

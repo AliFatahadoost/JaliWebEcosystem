@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -31,6 +32,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.LinkedHashSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -320,10 +322,7 @@ public final class Database implements Core.Subsystem, AutoCloseable {
         public String toString() {
 
             return "DatabaseConfig{"
-                    + "jdbcUrl='" + jdbcUrl + '\''
-                    + ", username='" + username + '\''
-                    + ", password='[REDACTED]'"
-                    + ", maximumPoolSize=" + maximumPoolSize
+                    + "maximumPoolSize=" + maximumPoolSize
                     + '}';
         }
     }
@@ -480,6 +479,7 @@ public final class Database implements Core.Subsystem, AutoCloseable {
 
 
             connectSystemDatabase(config);
+            core.configuration().protectLegacyDatabaseCredentials();
 
 
             LOGGER.info(
@@ -700,6 +700,17 @@ public final class Database implements Core.Subsystem, AutoCloseable {
             DatabaseConfig stageConfig
     ) {
 
+        registerProjectDatabases(projectCode, productionConfig, stageConfig, null, null);
+    }
+
+    public synchronized void registerProjectDatabases(
+            String projectCode,
+            DatabaseConfig productionConfig,
+            DatabaseConfig stageConfig,
+            String expectedProductionCatalog,
+            String expectedStageCatalog
+    ) {
+
         ensureRunning();
 
         validateProjectCode(projectCode);
@@ -735,9 +746,14 @@ public final class Database implements Core.Subsystem, AutoCloseable {
                     );
 
 
-            testPool(productionCandidate);
-
-            testPool(stageCandidate);
+            String systemCatalog = null;
+            if (expectedProductionCatalog != null || expectedStageCatalog != null) {
+                try (Connection systemConnection = requireSystemPool().getConnection()) {
+                    systemCatalog = systemConnection.getCatalog();
+                }
+            }
+            testProjectPool(productionCandidate, expectedProductionCatalog, expectedStageCatalog, systemCatalog);
+            testProjectPool(stageCandidate, expectedStageCatalog, expectedProductionCatalog, systemCatalog);
 
 
             ProjectPools replacement =
@@ -976,6 +992,58 @@ public final class Database implements Core.Subsystem, AutoCloseable {
                 sql,
                 parameters
         );
+    }
+
+    /** Runs a project lifecycle command without adding the provisioning account to a pool. */
+    public boolean executeProvisioning(String sql, Object... parameters) {
+        return withPrivilegedConnection(new SqlIdentities(core.configuration()).provisioning(),
+                connection -> executeCommand(connection, DEFAULT_QUERY_TIMEOUT, sql, parameters));
+    }
+
+    /** Reads the provisioning account's database inventory before project creation. */
+    public List<Map<String, Object>> queryProvisioning(int maxRows, String sql, Object... parameters) {
+        return withPrivilegedConnection(new SqlIdentities(core.configuration()).provisioning(),
+                connection -> executeQuery(connection, DEFAULT_QUERY_TIMEOUT, maxRows, sql, parameters));
+    }
+
+    boolean executeMigration(String sql, Object... parameters) {
+        return withPrivilegedConnection(new SqlIdentities(core.configuration()).migrations(),
+                connection -> executeCommand(connection, DEFAULT_QUERY_TIMEOUT, sql, parameters));
+    }
+
+    int updateMigration(String sql, Object... parameters) {
+        return withPrivilegedConnection(new SqlIdentities(core.configuration()).migrations(),
+                connection -> executeUpdate(connection, DEFAULT_QUERY_TIMEOUT, sql, parameters));
+    }
+
+    List<Map<String, Object>> queryMigration(int maxRows, String sql, Object... parameters) {
+        return withPrivilegedConnection(new SqlIdentities(core.configuration()).migrations(),
+                connection -> executeQuery(connection, DEFAULT_QUERY_TIMEOUT, maxRows, sql, parameters));
+    }
+
+    @FunctionalInterface
+    private interface PrivilegedConnectionWork<T> {
+        T execute(Connection connection) throws SQLException;
+    }
+
+    private <T> T withPrivilegedConnection(DatabaseConfig config, PrivilegedConnectionWork<T> work) {
+        try (Connection connection = config == null ? requireSystemPool().getConnection() : openIsolated(config)) {
+            return work.execute(connection);
+        } catch (SQLException exception) {
+            throw new DatabaseException("Database maintenance operation failed.", exception);
+        }
+    }
+
+    private static Connection openIsolated(DatabaseConfig config) throws SQLException {
+        Properties properties = new Properties();
+        properties.setProperty("user", config.username);
+        properties.setProperty("password", config.password);
+        properties.setProperty("loginTimeout", Integer.toString(Math.max(3, config.connectionTimeoutMs / 1000)));
+        try {
+            return DriverManager.getConnection(config.jdbcUrl, properties);
+        } finally {
+            properties.clear();
+        }
     }
 
     /**
@@ -2427,6 +2495,45 @@ public final class Database implements Core.Subsystem, AutoCloseable {
     // CONNECTION TESTING
     // ========================================================
 
+    private static void testProjectPool(HikariDataSource pool, String expectedCatalog, String otherCatalog,
+                                        String systemCatalog) throws SQLException {
+        if (expectedCatalog == null) {
+            testPool(pool);
+            return;
+        }
+
+        try (Connection connection = pool.getConnection()) {
+            if (!expectedCatalog.equalsIgnoreCase(connection.getCatalog())) {
+                throw new SQLException("The project login connected to a different SQL Server database.");
+            }
+
+            String isolationCheck = """
+                    SELECT CASE WHEN ISNULL(HAS_DBACCESS(?), 0) = 0
+                                 AND ISNULL(HAS_DBACCESS(?), 0) = 0
+                                 AND IS_SRVROLEMEMBER('sysadmin') = 0
+                                 AND IS_SRVROLEMEMBER('securityadmin') = 0
+                                 AND IS_SRVROLEMEMBER('dbcreator') = 0
+                                 AND HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER') = 0
+                                 AND HAS_PERMS_BY_NAME(NULL, NULL, 'CREATE ANY DATABASE') = 0
+                                 AND HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY DATABASE') = 0
+                                 AND HAS_PERMS_BY_NAME(NULL, NULL, 'CONNECT ANY DATABASE') = 0
+                                 AND HAS_PERMS_BY_NAME(NULL, NULL, 'SELECT ALL USER SECURABLES') = 0
+                                 AND HAS_PERMS_BY_NAME(NULL, NULL, 'IMPERSONATE ANY LOGIN') = 0
+                                THEN 1 ELSE 0 END
+                    """;
+            try (PreparedStatement statement = connection.prepareStatement(isolationCheck)) {
+                statement.setQueryTimeout(5);
+                statement.setString(1, otherCatalog);
+                statement.setString(2, systemCatalog);
+                try (ResultSet result = statement.executeQuery()) {
+                    if (!result.next() || result.getInt(1) != 1) {
+                        throw new SQLException("Each dedicated project login must be limited to its own project database.");
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Tests whether a pool can obtain a working connection.
      */
@@ -2682,15 +2789,7 @@ public final class Database implements Core.Subsystem, AutoCloseable {
         }
 
 
-        if (jdbcUrl.matches(
-                "(?is).*;(?:user|password)\\s*=.*"
-        )) {
-
-            throw new IllegalArgumentException(
-                    "Place credentials in separate configuration fields, "
-                    + "not inside the JDBC URL."
-            );
-        }
+        SqlConnectionPolicy.validate(jdbcUrl);
 
 
         if (username == null || username.isBlank()) {

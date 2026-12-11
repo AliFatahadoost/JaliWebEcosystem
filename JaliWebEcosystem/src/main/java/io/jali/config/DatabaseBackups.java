@@ -2,6 +2,7 @@ package io.jali.config;
 
 import io.jali.core.Core;
 import io.jali.database.Database;
+import io.jali.logging.AuditLog;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +36,7 @@ public final class DatabaseBackups implements Core.Subsystem {
     private static final Settings DEFAULTS = new Settings(false, "", 24, 30);
 
     private final Database database;
+    private final AuditLog audit;
     private Map<String, String> state = new LinkedHashMap<>();
     private ScheduledExecutorService executor;
     private Path stateFile;
@@ -42,8 +44,9 @@ public final class DatabaseBackups implements Core.Subsystem {
     private boolean running;
     private boolean unreadable;
 
-    public DatabaseBackups(Database database) {
+    public DatabaseBackups(Database database, AuditLog audit) {
         this.database = Objects.requireNonNull(database);
+        this.audit = Objects.requireNonNull(audit);
     }
 
     @Override
@@ -133,7 +136,7 @@ public final class DatabaseBackups implements Core.Subsystem {
         return status();
     }
 
-    public synchronized Map<String, Object> runNow() throws IOException {
+    synchronized Map<String, Object> runNow(BackupActor actor) throws IOException {
         requireIdle();
         Settings settings = settings();
         if (settings.folder().isBlank()) {
@@ -146,7 +149,8 @@ public final class DatabaseBackups implements Core.Subsystem {
         Instant now = Instant.now();
         markStarted(settings, now);
         ScheduledExecutorService worker = executor;
-        worker.execute(() -> runBackup(worker, settings));
+        recordAudit(actor, "DATABASE_BACKUP_REQUESTED", "SUCCESS");
+        worker.execute(() -> runBackup(worker, settings, actor));
         return status();
     }
 
@@ -168,7 +172,7 @@ public final class DatabaseBackups implements Core.Subsystem {
             }
             worker = executor;
         }
-        runBackup(worker, settings);
+        runBackup(worker, settings, new BackupActor(null, "SYSTEM", null, AuditLog.correlationId(null)));
     }
 
     private void markStarted(Settings settings, Instant now) throws IOException {
@@ -182,7 +186,7 @@ public final class DatabaseBackups implements Core.Subsystem {
         running = true;
     }
 
-    private void runBackup(ScheduledExecutorService worker, Settings settings) {
+    private void runBackup(ScheduledExecutorService worker, Settings settings, BackupActor actor) {
         String error = null;
         try {
             Path directory = managedDirectory(settings.folder());
@@ -219,9 +223,16 @@ public final class DatabaseBackups implements Core.Subsystem {
                             state.put("lastError", error);
                         }
                     }
+                    recordAudit(actor, "DATABASE_BACKUP_COMPLETED", error == null ? "SUCCESS" : "FAILED");
                 }
             }
         }
+    }
+
+    private void recordAudit(BackupActor actor, String action, String outcome) {
+        audit.record("SUCCESS".equals(outcome) ? AuditLog.Severity.INFO : AuditLog.Severity.WARNING,
+                "SECURITY", action, actor.id(), actor.name(), null, "DATABASE_BACKUP", "SYSTEM_DATABASE",
+                outcome, actor.sourceIp(), actor.correlationId(), Map.of());
     }
 
     private synchronized void recordBackup(ScheduledExecutorService worker, Settings settings, Path directory,
@@ -359,4 +370,6 @@ public final class DatabaseBackups implements Core.Subsystem {
             Objects.requireNonNull(folder);
         }
     }
+
+    record BackupActor(Integer id, String name, String sourceIp, String correlationId) { }
 }

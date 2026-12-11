@@ -703,18 +703,26 @@ public final class VersionControl implements Core.Subsystem {
                             dependencies
                     );
 
-            ArtifactStore.ArtifactVersion committed = artifactStore.commit(
-                    projectCode,
-                    kind,
-                    artifactName,
-                    commitRequest
-            );
+            boolean activate = kind != ArtifactStore.ArtifactKind.JAVA_MODULE;
+            ArtifactStore.ArtifactVersion committed;
+            if (activate) {
+                committed = artifactStore.commit(projectCode, kind, artifactName, commitRequest);
+            } else if (input.parentVersion() != null && !input.parentVersion().isBlank()) {
+                String parentVersion = input.parentVersion().strip();
+                if (artifactStore.getVersion(projectCode, kind, artifactName, parentVersion).isEmpty()) {
+                    return badRequest("java_parent_version_not_found", "The Java version used as the base for this edit no longer exists.");
+                }
+                committed = artifactStore.commitInactive(projectCode, kind, artifactName, commitRequest, parentVersion);
+            } else {
+                committed = artifactStore.commitInactive(projectCode, kind, artifactName, commitRequest);
+            }
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("success", true);
-            response.put("message", "Artifact version committed.");
+            response.put("message", activate ? "Artifact version committed."
+                    : "Java Module committed. The owner reviews this version in Version Control before Stage activation.");
             response.put("version", committed);
-            response.put("stageUpdatedAutomatically", true);
+            response.put("stageUpdatedAutomatically", activate);
             response.put("indexSync", synchronizeArtifactIndex(projectCode));
             return HTTP.Response.json(201, response);
         } catch (IllegalArgumentException exception) {
@@ -768,6 +776,17 @@ public final class VersionControl implements Core.Subsystem {
                     projectCode, kind, artifactName, requestedVersion).orElse(null);
             if (requestedArtifact == null) {
                 return notFound("artifact_version_not_found");
+            }
+            if (kind == ArtifactStore.ArtifactKind.JAVA_MODULE) {
+                if (!session.administrator()) return forbidden();
+                if (webServices == null || !webServices.isRunning()) return internalError("webservices_unavailable");
+                if (!webServices.isJavaVersionTrusted(projectCode, artifactName, requestedVersion,
+                        Database.Environment.STAGE)) {
+                    return HTTP.Response.json(409, Map.of(
+                            "error", "java_module_owner_approval_required",
+                            "message", "Approve this exact Java Module version for Stage in Version Control before activating it."
+                    ));
+                }
             }
             String currentVersion = artifactStore.getActiveVersion(projectCode, kind, artifactName).orElse(null);
             boolean databaseSchemaApplied = false;
@@ -1268,7 +1287,8 @@ public final class VersionControl implements Core.Subsystem {
             String message,
             String purpose,
             Map<String, String> files,
-            List<DependencyInput> dependencies
+            List<DependencyInput> dependencies,
+            String parentVersion
     ) {
     }
 

@@ -97,18 +97,6 @@ public final class DatabaseWorkbench implements Core.Subsystem {
     private static final Pattern WORD_PATTERN =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
-    /**
-     * Matches three-part or four-part unquoted identifiers in the neutralized
-     * SQL text. Bracketed identifiers are represented by a stable marker by
-     * the scanner, so this also catches [OtherDb].[dbo].[Users].
-     */
-    private static final Pattern CROSS_DATABASE_PATTERN = Pattern.compile(
-            "(?i)\\b(?:FROM|JOIN|APPLY)\\s+"
-                    + "(?:[A-Za-z_][A-Za-z0-9_]*|Q)\\s*\\.\\s*"
-                    + "(?:[A-Za-z_][A-Za-z0-9_]*|Q)?\\s*\\.\\s*"
-                    + "(?:[A-Za-z_][A-Za-z0-9_]*|Q)"
-    );
-
     private static final String OBJECT_DEFINITION_SQL = """
             SELECT
                 o.type_desc AS ObjectType,
@@ -257,8 +245,7 @@ public final class DatabaseWorkbench implements Core.Subsystem {
 
         String validationError = validateReadOnlyQuery(input.sql());
         if (validationError != null) {
-            auditQuery(access, request, input.sql(), "REJECTED", 0L, 0,
-                    validationError);
+            auditQuery(access, request, "REJECTED", 0L, 0);
             return HTTP.Response.json(400, Map.of(
                     "success", false,
                     "error", "read_only_query_required",
@@ -283,8 +270,7 @@ public final class DatabaseWorkbench implements Core.Subsystem {
                     : List.copyOf(rows.get(0).keySet());
             boolean capped = rows.size() >= maxRows;
 
-            auditQuery(access, request, input.sql(), "SUCCEEDED", elapsedMs,
-                    rows.size(), capped ? "Result may be capped at the requested row limit." : null);
+            auditQuery(access, request, "SUCCEEDED", elapsedMs, rows.size());
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("success", true);
@@ -304,7 +290,7 @@ public final class DatabaseWorkbench implements Core.Subsystem {
         } catch (RuntimeException exception) {
             long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
             String safe = safeError(exception);
-            auditQuery(access, request, input.sql(), "FAILED", elapsedMs, 0, safe);
+            auditQuery(access, request, "FAILED", elapsedMs, 0);
             LOGGER.log(Level.WARNING, "Read-only project query failed for "
                     + access.projectCode() + "/" + access.environment(), exception);
             return HTTP.Response.json(503, Map.of(
@@ -658,20 +644,10 @@ public final class DatabaseWorkbench implements Core.Subsystem {
     private void auditQuery(
             Access access,
             HTTP.Request request,
-            String sql,
             String outcome,
             long elapsedMs,
-            int rowCount,
-            String note
+            int rowCount
     ) {
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("environment", access.environment().name());
-        details.put("sql", truncate(sql, 12_000));
-        details.put("rowCount", rowCount);
-        details.put("elapsedMs", elapsedMs);
-        if (note != null && !note.isBlank()) {
-            details.put("note", truncate(note, 1000));
-        }
         String clientIp = clientIp(request);
         auditLog.record(
                 outcome.equals("SUCCEEDED") ? Severity.INFO : Severity.WARNING,
@@ -685,8 +661,8 @@ public final class DatabaseWorkbench implements Core.Subsystem {
                 access.environment().name(),
                 outcome,
                 clientIp,
-                null,
-                details
+                AuditLog.correlationId(request),
+                Map.of("environment", access.environment().name(), "rowCount", rowCount, "elapsedMs", elapsedMs)
         );
     }
 
@@ -735,7 +711,7 @@ public final class DatabaseWorkbench implements Core.Subsystem {
                 return "Extended stored procedures are not allowed in the query editor.";
             }
         }
-        if (CROSS_DATABASE_PATTERN.matcher(neutral).find()) {
+        if (DatabaseStageDesigner.containsCrossDatabaseReference(neutral)) {
             return "Cross-database and linked-server object references are not allowed. The query is restricted to the selected project database.";
         }
         return null;
@@ -823,7 +799,7 @@ public final class DatabaseWorkbench implements Core.Subsystem {
                 neutral.append(' ');
             } else if (c == '"') {
                 inDouble = true;
-                neutral.append(' ');
+                neutral.append('Q');
             } else if (c == '[') {
                 inBracket = true;
                 neutral.append('Q');

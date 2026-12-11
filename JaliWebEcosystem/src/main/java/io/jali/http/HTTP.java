@@ -1,5 +1,9 @@
 package io.jali.http;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import com.sun.net.httpserver.Headers;
@@ -28,6 +32,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.LinkedHashMap;
@@ -41,6 +46,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -136,7 +142,11 @@ public final class HTTP implements AutoCloseable {
             Logger.getLogger(HTTP.class.getName());
 
     private static final ObjectMapper JSON =
-            new ObjectMapper();
+            new ObjectMapper(JsonFactory.builder()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(100).build())
+                    .build())
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** Shared request-body ceiling; file uploads use a 16 MiB per-file limit. */
     private static final int DEFAULT_MAX_BODY_SIZE =
@@ -145,14 +155,24 @@ public final class HTTP implements AutoCloseable {
     private static final int MAX_THREAD_QUEUE =
             512;
 
+    static {
+        // The JDK reads these before it parses the first request. Explicit JVM settings take precedence.
+        System.getProperties().putIfAbsent("jdk.httpserver.maxConnections", "256");
+        System.getProperties().putIfAbsent("sun.net.httpserver.maxReqTime", "60");
+        System.getProperties().putIfAbsent("sun.net.httpserver.maxReqHeaders", "128");
+        System.getProperties().putIfAbsent("sun.net.httpserver.maxReqHeaderSize", "49152");
+    }
+
 
     // ========================================================
     // STATE
     // ========================================================
 
-    private final ThreadPoolExecutor executor;
+    private final ThreadPoolExecutor managementExecutor;
+    private final ThreadPoolExecutor publishedExecutor;
 
     private final int maxRequestBodyBytes;
+    private final RequestGuard requestGuard;
 
     private final CopyOnWriteArrayList<Route> routes =
             new CopyOnWriteArrayList<>();
@@ -177,7 +197,11 @@ public final class HTTP implements AutoCloseable {
      * Default maximum request body: 16 MB, matching the runtime file-upload limit.
      */
     public HTTP() {
+        this(() -> 600);
+    }
 
+    /** Creates the shared transport with a live, per-peer request budget. */
+    public HTTP(IntSupplier requestsPerMinute) {
         this(
                 DEFAULT_MAX_BODY_SIZE,
                 Math.max(
@@ -186,7 +210,8 @@ public final class HTTP implements AutoCloseable {
                                 16,
                                 Runtime.getRuntime().availableProcessors()
                         )
-                )
+                ),
+                requestsPerMinute
         );
     }
 
@@ -201,6 +226,10 @@ public final class HTTP implements AutoCloseable {
             int maxRequestBodyBytes,
             int workerCount
     ) {
+        this(maxRequestBodyBytes, workerCount, () -> 600);
+    }
+
+    private HTTP(int maxRequestBodyBytes, int workerCount, IntSupplier requestsPerMinute) {
 
         if (maxRequestBodyBytes < 1
                 || maxRequestBodyBytes > 64 * 1024 * 1024) {
@@ -218,8 +247,10 @@ public final class HTTP implements AutoCloseable {
         }
 
         this.maxRequestBodyBytes = maxRequestBodyBytes;
+        this.requestGuard = new RequestGuard(Objects.requireNonNull(requestsPerMinute));
 
-        this.executor = createExecutor(workerCount);
+        this.managementExecutor = createExecutor(Math.min(4, workerCount), "management");
+        this.publishedExecutor = createExecutor(workerCount, "published");
     }
 
 
@@ -265,7 +296,7 @@ public final class HTTP implements AutoCloseable {
         String normalizedMethod =
                 method.toUpperCase(Locale.ROOT);
 
-        if (!normalizedMethod.matches("[A-Z]+")) {
+        if (!RequestGuard.METHODS.contains(normalizedMethod)) {
 
             throw new IllegalArgumentException(
                     "Invalid HTTP method."
@@ -627,7 +658,7 @@ public final class HTTP implements AutoCloseable {
 
         try {
 
-            server.setExecutor(executor);
+            server.setExecutor(listenerHandler == null ? managementExecutor : publishedExecutor);
 
             server.createContext(
                     "/",
@@ -754,13 +785,6 @@ public final class HTTP implements AutoCloseable {
      */
     private void dispatch(
             HttpExchange exchange,
-            boolean secure
-    ) {
-        dispatch(exchange, secure, null);
-    }
-
-    private void dispatch(
-            HttpExchange exchange,
             boolean secure,
             Handler listenerHandler
     ) {
@@ -769,14 +793,18 @@ public final class HTTP implements AutoCloseable {
 
             applySecurityHeaders(exchange);
 
+            Response rejected = requestGuard.inspect(exchange, listenerHandler == null);
+            if (rejected != null) {
+                sendResponse(exchange, rejected, "HEAD".equals(exchange.getRequestMethod()));
+                return;
+            }
 
             // --------------------------------------------
             // METHOD
             // --------------------------------------------
 
-            String method =
-                    exchange.getRequestMethod()
-                            .toUpperCase(Locale.ROOT);
+            String method = exchange.getRequestMethod();
+            boolean headOnly = "HEAD".equals(method);
 
 
             // --------------------------------------------
@@ -819,7 +847,7 @@ public final class HTTP implements AutoCloseable {
                                             "method_not_allowed"
                                     )
                             ),
-                            false
+                            headOnly
                     );
 
                 } else {
@@ -833,7 +861,7 @@ public final class HTTP implements AutoCloseable {
                                             "not_found"
                                     )
                             ),
-                            false
+                            headOnly
                     );
                 }
 
@@ -845,8 +873,9 @@ public final class HTTP implements AutoCloseable {
             // REQUEST BODY
             // --------------------------------------------
 
-            byte[] body =
-                    readRequestBody(exchange);
+            Map<String, List<String>> query = parseQuery(exchange.getRequestURI());
+            byte[] body = readRequestBody(exchange,
+                    RequestGuard.bodyLimit(path, listenerHandler == null, maxRequestBodyBytes));
 
 
             // --------------------------------------------
@@ -858,7 +887,7 @@ public final class HTTP implements AutoCloseable {
                             method,
                             path,
                             match.parameters,
-                            parseQuery(exchange.getRequestURI()),
+                            query,
                             copyHeaders(exchange.getRequestHeaders()),
                             body,
                             exchange.getRemoteAddress(),
@@ -920,7 +949,7 @@ public final class HTTP implements AutoCloseable {
             sendResponse(
                     exchange,
                     response,
-                    "HEAD".equals(method)
+                    headOnly
             );
 
         } catch (HttpException exception) {
@@ -1275,6 +1304,9 @@ public final class HTTP implements AutoCloseable {
 
         String[] rawSegments =
                 rawPath.split("/", -1);
+        if (rawSegments.length > 257) {
+            throw new HttpException(414, "too_many_path_segments", "Request path has too many segments.");
+        }
 
 
         StringBuilder result =
@@ -1325,7 +1357,7 @@ public final class HTTP implements AutoCloseable {
                     || decoded.equals("..")
                     || decoded.contains("/")
                     || decoded.contains("\\")
-                    || decoded.indexOf('\0') >= 0) {
+                    || decoded.chars().anyMatch(Character::isISOControl)) {
 
                 throw new HttpException(
                         400,
@@ -1373,7 +1405,11 @@ public final class HTTP implements AutoCloseable {
 
         try {
 
-            for (String pair : query.split("&")) {
+            String[] pairs = query.split("&");
+            if (pairs.length > 256) {
+                throw new HttpException(400, "too_many_query_parameters", "The request has too many query parameters.");
+            }
+            for (String pair : pairs) {
 
                 String[] parts =
                         pair.split("=", 2);
@@ -1458,7 +1494,8 @@ public final class HTTP implements AutoCloseable {
      * The maximum configured body size is enforced.
      */
     private byte[] readRequestBody(
-            HttpExchange exchange
+            HttpExchange exchange,
+            int bodyLimit
     ) throws IOException, HttpException {
 
         String contentLength =
@@ -1474,7 +1511,7 @@ public final class HTTP implements AutoCloseable {
                         Long.parseLong(contentLength);
 
                 if (length < 0
-                        || length > maxRequestBodyBytes) {
+                        || length > bodyLimit) {
 
                     throw new HttpException(
                             413,
@@ -1501,11 +1538,11 @@ public final class HTTP implements AutoCloseable {
 
             byte[] body =
                     input.readNBytes(
-                            maxRequestBodyBytes + 1
+                            bodyLimit + 1
                     );
 
 
-            if (body.length > maxRequestBodyBytes) {
+            if (body.length > bodyLimit) {
 
                 throw new HttpException(
                         413,
@@ -1675,8 +1712,8 @@ public final class HTTP implements AutoCloseable {
                                     "error", error,
                                     "message", message
                             )
-                    ),
-                    false
+                    ).withHeader("Connection", "close"),
+                    "HEAD".equals(exchange.getRequestMethod())
             );
 
         } catch (IOException exception) {
@@ -1695,13 +1732,11 @@ public final class HTTP implements AutoCloseable {
     // ========================================================
 
     /**
-     * Creates a shared bounded HTTP worker pool.
-     *
-     * A shared executor allows all Jali listeners to use
-     * the same controlled amount of worker resources.
+     * Creates a bounded pool so a busy published listener cannot consume management workers.
      */
     private static ThreadPoolExecutor createExecutor(
-            int workerCount
+            int workerCount,
+            String lane
     ) {
 
         AtomicInteger counter =
@@ -1712,7 +1747,7 @@ public final class HTTP implements AutoCloseable {
 
             Thread thread = new Thread(
                     task,
-                    "jali-http-" + counter.getAndIncrement()
+                    "jali-http-" + lane + "-" + counter.getAndIncrement()
             );
 
             thread.setDaemon(false);
@@ -1737,7 +1772,7 @@ public final class HTTP implements AutoCloseable {
 
                 factory,
 
-                new ThreadPoolExecutor.CallerRunsPolicy()
+                new ThreadPoolExecutor.AbortPolicy()
         );
     }
 
@@ -1812,7 +1847,7 @@ public final class HTTP implements AutoCloseable {
     // ========================================================
 
     /**
-     * Stops all HTTP/HTTPS listeners and the worker pool.
+     * Stops all HTTP/HTTPS listeners and both worker pools.
      *
      * This method is safe to call more than once.
      */
@@ -1839,22 +1874,19 @@ public final class HTTP implements AutoCloseable {
         listeners.clear();
 
 
-        executor.shutdown();
+        managementExecutor.shutdown();
+        publishedExecutor.shutdown();
 
 
         try {
 
-            if (!executor.awaitTermination(
-                    5,
-                    TimeUnit.SECONDS
-            )) {
-
-                executor.shutdownNow();
-            }
+            if (!managementExecutor.awaitTermination(5, TimeUnit.SECONDS)) managementExecutor.shutdownNow();
+            if (!publishedExecutor.awaitTermination(5, TimeUnit.SECONDS)) publishedExecutor.shutdownNow();
 
         } catch (InterruptedException exception) {
 
-            executor.shutdownNow();
+            managementExecutor.shutdownNow();
+            publishedExecutor.shutdownNow();
 
             Thread.currentThread().interrupt();
         }
@@ -2096,6 +2128,49 @@ public final class HTTP implements AutoCloseable {
             return headers;
         }
 
+        /** Returns a request copy that omits a reserved cookie before project dispatch. */
+        public Request withoutCookie(String name) {
+            Objects.requireNonNull(name);
+            List<String> cookies = headers.get("Cookie");
+            if (cookies == null) return this;
+
+            List<String> remaining = new ArrayList<>(cookies.size());
+            boolean removed = false;
+            for (String cookieHeader : cookies) {
+                List<String> parts = new ArrayList<>();
+                for (String part : cookieHeader.split(";")) {
+                    int separator = part.indexOf('=');
+                    if (separator >= 0 && part.substring(0, separator).strip().equals(name)) {
+                        removed = true;
+                    } else if (!part.isBlank()) {
+                        parts.add(part.strip());
+                    }
+                }
+                if (!parts.isEmpty()) remaining.add(String.join("; ", parts));
+            }
+            if (!removed) return this;
+
+            Map<String, List<String>> sanitized = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            sanitized.putAll(headers);
+            if (remaining.isEmpty()) sanitized.remove("Cookie");
+            else sanitized.put("Cookie", List.copyOf(remaining));
+            return new Request(this, Collections.unmodifiableMap(sanitized));
+        }
+
+        private Request(Request original, Map<String, List<String>> headers) {
+            this.method = original.method;
+            this.path = original.path;
+            this.pathParameters = original.pathParameters;
+            this.queryParameters = original.queryParameters;
+            this.headers = headers;
+            this.body = original.body;
+            this.remoteAddress = original.remoteAddress;
+            this.localAddress = original.localAddress;
+            this.secure = original.secure;
+            this.uri = original.uri;
+            this.attributes.putAll(original.attributes);
+        }
+
 
         public byte[] body() {
 
@@ -2280,6 +2355,20 @@ public final class HTTP implements AutoCloseable {
             return status;
         }
 
+        public String header(String name) {
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                if (header.getKey().equalsIgnoreCase(name)) return header.getValue();
+            }
+            return null;
+        }
+
+        public Response withoutHeader(String name) {
+            if (header(name) == null) return this;
+            Map<String, String> updated = new LinkedHashMap<>(headers);
+            updated.keySet().removeIf(key -> key.equalsIgnoreCase(name));
+            return new Response(status, contentType, body, updated);
+        }
+
 
         public static Response json(
                 Object value
@@ -2427,6 +2516,7 @@ public final class HTTP implements AutoCloseable {
 
             Map<String, String> updated =
                     new LinkedHashMap<>(headers);
+            updated.keySet().removeIf(key -> key.equalsIgnoreCase(name));
 
 
             updated.put(
@@ -2448,9 +2538,7 @@ public final class HTTP implements AutoCloseable {
                 String value
         ) {
 
-            if (value == null
-                    || value.indexOf('\r') >= 0
-                    || value.indexOf('\n') >= 0) {
+            if (value == null || value.chars().anyMatch(c -> (c < ' ' && c != '\t') || c == 127)) {
 
                 throw new IllegalArgumentException(
                         "Invalid HTTP header value."

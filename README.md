@@ -305,6 +305,40 @@ Before sharing a template, review user-authored source code for secrets. Automat
 
 Jali's project Production listeners are distinct from the local management panel. Do not expose the management port directly to the public Internet as a substitute for configuring a secure deployment.
 
+### Request firewall and rate limits
+
+- The request firewall validates the HTTP method, target, headers, framing and body before dispatch. JSON parsing rejects duplicate fields and trailing values. Management and published listeners have separate bounded worker pools and traffic budgets.
+- `rateLimit.global.requestsPerMinute` defaults to 600 per direct peer in each traffic group. Sign-in uses the existing account limit and also starts an IP cooldown after repeated failures across accounts. A cooldown returns HTTP 429 with `Retry-After`. The default sign-in settings allow five failures per account and 15 per peer within five minutes.
+- Peer identity comes from the network connection. Clients behind a reverse proxy share the proxy's request budget. Configure any client-level controls for proxied published traffic at that proxy.
+
+### Protecting local SQL credentials
+
+- On Windows, run Jali under the same Windows account each time. Jali uses that account's DPAPI profile to protect database passwords. `panel.properties` keeps a `jali-secret:dpapi-v1:` envelope. Windows PowerShell uses private pipes to call the operating-system provider. The password is never a command-line argument.
+- On POSIX systems, supply a 32-byte AES key via the absolute path in `JALI_SECRET_KEY_FILE`. Provision this key through your OS service credential mechanism and keep it outside the Jali home and Git checkout. The key file must be a regular, non-symlink file with permissions `0400` or `0600`. For example, systemd can use `LoadCredentialEncrypted=jali-secret-key:/etc/credstore.encrypted/jali-secret-key.cred` and `Environment=JALI_SECRET_KEY_FILE=%d/jali-secret-key`. The credential payload must be 32 random binary bytes. Jali uses authenticated encryption and binds each protected value to its purpose.
+- On startup, Jali confirms the configured System Database connection, protects legacy passwords, checks that the same provider can open the protected values, then atomically replaces the configuration. If validation or protection fails, startup stops and the existing configuration is left available for repair. A new installation verifies the connection before saving its protected password.
+- Keep `jali-home/config` restricted to the service account. Keep an authorized way to recover or rotate the original SQL credentials alongside your recovery procedure. DPAPI envelopes require the originating Windows profile. POSIX envelopes require the separately managed credential key. Both must be available before reusing a protected configuration after migration. Historical backups made before migration may contain old plaintext values and require access controls or credential rotation.
+- Non-loopback SQL endpoints require encryption and certificate validation. Use `encrypt=true;trustServerCertificate=false` with the matching server certificate in the JVM trust store, or use the driver's strict mode. The loopback setup can use a development self-signed certificate. Configure SQL credentials separately from the JDBC URL.
+
+### Dedicated SQL Server identities
+
+The default `sql.identity.mode=local-compatible` preserves existing loopback installations. For a hardened installation, put `sql.identity.mode=separated` in the private `jali-home/config/panel.properties` file. Configure `systemDb.user` and `systemDb.pass` for the System Database runtime login. This login needs access to the System Database metadata and application tables, including read access to the migration history.
+
+Configure `sql.identity.migrations.username` and `sql.identity.migrations.password` for an account that can apply the bundled schema migrations and write their history in the System Database. When Jali manages database creation, configure `sql.identity.provisioning.username` and `sql.identity.provisioning.password` for a separate account allowed to create and initialize the new databases. Jali opens short-lived connections for these operations. Review the included migration scripts when granting permissions to the migration account.
+
+Assign distinct logins and passwords to each project environment. Replace `MY_PROJECT` in the private property names with the project's uppercase code.
+
+```properties
+sql.identity.project.MY_PROJECT.databaseMode=preprovisioned
+sql.identity.project.MY_PROJECT.stage.username=jali_my_project_stage
+sql.identity.project.MY_PROJECT.stage.password=<provide privately>
+sql.identity.project.MY_PROJECT.production.username=jali_my_project_production
+sql.identity.project.MY_PROJECT.production.password=<provide privately>
+```
+
+With `preprovisioned`, the SQL administrator creates both databases and maps each login only into its own database before the project is created in Jali. Jali validates the destination and refuses project logins with broad server permissions. Give each login the database-local permissions its workflows need. The Stage editor and Production deployment both need to modify their assigned databases. The live Production runtime uses the Production connection. Template imports require fresh, managed databases.
+
+With `managed`, the SQL administrator creates the dedicated logins before project creation. Jali uses the provisioning login to create the two databases, initializes their reserved `security` schema, and grants each mapped user database-local reader, writer, DDL, and execute privileges. Jali applies no server-wide grants. Restart Jali after updating the private identity settings.
+
 ## Repository structure
 
 ```text

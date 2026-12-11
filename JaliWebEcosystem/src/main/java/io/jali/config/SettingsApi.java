@@ -111,7 +111,8 @@ public final class SettingsApi implements Core.Subsystem {
             DatabaseBackups.Settings settings = new DatabaseBackups.Settings(
                     enabled, folder.strip(), intervalHours, retentionDays);
             Map<String, Object> status = backups.save(settings);
-            auditBackup(request, "DATABASE_BACKUP_SETTINGS_SAVED", Map.of(
+            Session actor = authentication.currentSession(request);
+            recordSettingsAudit(request, actor, "DATABASE_BACKUP_SETTINGS_SAVED", "databaseBackup", Map.of(
                     "enabled", enabled, "intervalHours", intervalHours, "retentionDays", retentionDays));
             return backupResponse(200, status);
         } catch (HTTP.HttpException | IllegalArgumentException exception) {
@@ -133,8 +134,10 @@ public final class SettingsApi implements Core.Subsystem {
             if (request.json(Map.class) == null) {
                 return error(400, "invalid_backup_request", "Send a JSON object to start a backup.");
             }
-            Map<String, Object> status = backups.runNow();
-            auditBackup(request, "DATABASE_BACKUP_REQUESTED", Map.of());
+            Session actor = authentication.currentSession(request);
+            if (actor == null) return error(401, "authentication_required", "Sign in to manage Jali settings.");
+            Map<String, Object> status = backups.runNow(new DatabaseBackups.BackupActor(
+                    actor.userId(), actor.displayName(), actor.sourceIp(), AuditLog.correlationId(request)));
             return backupResponse(202, status);
         } catch (HTTP.HttpException | IllegalArgumentException exception) {
             return error(400, "invalid_backup_request", safeMessage(exception));
@@ -156,12 +159,11 @@ public final class SettingsApi implements Core.Subsystem {
         return null;
     }
 
-    private void auditBackup(HTTP.Request request, String action, Map<String, Object> details) {
-        Session session = authentication.currentSession(request);
-        if (session != null) {
-            auditLog.recordSecurity(AuditLog.Severity.INFO, action, session.userId(), session.displayName(),
-                    request.remoteAddress().getAddress().getHostAddress(), "SUCCESS", details);
-        }
+    private void recordSettingsAudit(HTTP.Request request, Session actor, String action, String setting,
+                                     Map<String, Object> details) {
+        if (actor == null) return;
+        auditLog.record(AuditLog.Severity.INFO, "SECURITY", action, actor.userId(), actor.displayName(),
+                null, "SETTING", setting, "SUCCESS", actor.sourceIp(), AuditLog.correlationId(request), details);
     }
 
     private static HTTP.Response backupResponse(int status, Map<String, Object> backup) {
@@ -319,9 +321,12 @@ public final class SettingsApi implements Core.Subsystem {
             return error(500, "settings_save_failed", "Jali could not safely write the configuration files.");
         }
         if (updatedOrigins != null) {
-            auditLog.recordSecurity(AuditLog.Severity.INFO, "PUBLISHED_SERVICE_ORIGINS_UPDATED",
-                    actor.userId(), actor.username(), actor.sourceIp(), "SUCCESS",
+            recordSettingsAudit(request, actor, "PUBLISHED_SERVICE_ORIGINS_UPDATED", "publishedServiceOrigins",
                     Map.of("originCount", updatedOrigins.size()));
+        }
+        if (!changed.isEmpty()) {
+            recordSettingsAudit(request, actor, "ENGINE_SETTINGS_UPDATED", "engineSettings",
+                    Map.of("changed", changed));
         }
 
         Map<String, Object> result = new LinkedHashMap<>();

@@ -1,186 +1,29 @@
 @reference "tailwindcss";
 
-/* Scoped to the administration shell and the shared sign-in screen. */
-.jali-admin,
-.jali-sign-in {
-  --admin-bg: #10131d;
-  --admin-sidebar: #151927;
-  --admin-card: #1a1f2e;
-  --admin-inset: #141825;
-  --admin-line: #30364a;
-  --admin-strong: #f3f5ff;
-  --admin-text: #d3d9ee;
-  --admin-muted: #a4afcc;
-  --admin-accent: #b6a8ff;
-  --admin-accent-ink: #1a123a;
-  --admin-accent-soft: #2a2449;
-  --admin-hover: #232a3d;
-  --admin-bad: #ffb1b8;
-  --admin-warn: #f5cb83;
-  --admin-good: #9ce0be;
-  --admin-radius: 0.875rem;
-  --admin-shadow: 0 16px 46px #06071155;
-  color: var(--admin-text);
-  background: var(--admin-bg);
-  font-size: calc(0.875rem * var(--font-scale, 1));
-}
-
-html[data-theme="light"] :is(.jali-admin,.jali-sign-in) {
-  --admin-bg: #f4f5fb;
-  --admin-sidebar: #fcfcff;
-  --admin-card: #ffffff;
-  --admin-inset: #f5f6fc;
-  --admin-line: #dce0ee;
-  --admin-strong: #181c30;
-  --admin-text: #383f59;
-  --admin-muted: #596584;
-  --admin-accent: #5943b7;
-  --admin-accent-ink: #ffffff;
-  --admin-accent-soft: #ece7ff;
-  --admin-hover: #edf0fa;
-  --admin-bad: #a02538;
-  --admin-warn: #80541a;
-  --admin-good: #236a4d;
-  --admin-shadow: 0 16px 46px #1e285a13;
-}
-
-.jali-admin {
-  @apply grid h-full overflow-hidden;
-  grid-template-columns: minmax(13rem, 15.5rem) minmax(0, 1fr);
-  grid-template-areas: "sidebar content";
-}
-
-.jali-admin[data-sidebar="right"] { grid-template-columns: minmax(0, 1fr) minmax(13rem, 15.5rem); grid-template-areas: "content sidebar"; }
-.jali-admin-sidebar {
-  @apply flex min-h-0 flex-col gap-5 px-4 py-5;
-  grid-area: sidebar;
-  background: var(--admin-sidebar);
-  border-inline-end: 1px solid var(--admin-line);
-}
-.jali-admin[data-sidebar="right"] .jali-admin-sidebar { border-inline-start: 1px solid var(--admin-line); border-inline-end: 0; }
-
-.jali-admin-brand,
-.jali-admin-account {
-  @apply flex w-full min-w-0 items-center gap-3 text-start;
-  border: 0;
-  background: transparent;
-  color: var(--admin-strong);
-}
-.jali-admin-brand { padding: 0.25rem 0.375rem; }
-.jali-admin-brand strong { @apply block text-lg font-semibold; line-height: 1.15; }
-.jali-admin-brand small,
-.jali-admin-account small { @apply block; margin-top: 0.125rem; color: var(--admin-muted); font-size: 0.75rem; }
-
-.jali-admin-brand-icon {
-  @apply grid size-10 shrink-0 place-items-center;
-  color: #22174a;
-  background: linear-gradient(150deg,#dcd0ff,#a990f6);
-  border-radius: 0.75rem;
-  box-shadow: inset 0 1px 0 #ffffff66;
-}
-
-.jali-admin-project {
-  @apply flex flex-col gap-1 px-2.5 py-2;
-  border: 1px solid var(--admin-line);
-  border-radius: 0.65rem;
-  background: var(--admin-inset);
-  font-size: 0.75rem;
-  color: var(--admin-muted);
-}
-.jali-admin-project select {
-  @apply min-w-0 w-full;
-  color: var(--admin-strong);
-  background: var(--admin-inset);
-  border: 0;
-  padding: 0.25rem 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-
-.jali-admin-navigation { @apply min-h-0 flex-1 overflow-y-auto pe-1; scrollbar-width: thin; }
-.jali-admin-nav-group + .jali-admin-nav-group { @apply mt-4; }
-.jali-admin-nav-group h2 {
-  @apply mx-2 mb-1.5 mt-0 font-semibold;
-  font-size: 0.75rem;
-  color: var(--admin-muted);
-}
-.jali-admin-nav-link {
-  @apply flex w-full items-center gap-2.5 text-start;
-  min-height: 2.25rem;
-  padding: 0.375rem 0.625rem;
-  border: 1px solid transparent;
-  border-radius: 0.55rem;
-  background: transparent;
-  color: var(--admin-text);
-  font-size: 0.8125rem;
-}
-.jali-admin-nav-link svg { @apply shrink-0; color: var(--admin-muted); }
-.jali-admin-nav-link:hover { background: var(--admin-hover); }
-.jali-admin-nav-link[aria-current="page"] {
-  color: var(--admin-accent);
-  border-color: color-mix(in srgb,var(--admin-accent) 24%,transparent);
-  background: var(--admin-accent-soft);
-  font-weight: 650;
-}
-.jali-admin-nav-link[aria-current="page"] svg { color: currentColor; }
-
-.jali-admin-account {
-  border-top: 1px solid var(--admin-line);
-  padding: 0.75rem 0.375rem 0;
-}
-.jali-admin-account > span:nth-child(2) { @apply min-w-0 flex-1; }
-.jali-admin-account strong { @apply block truncate; font-size: 0.8125rem; }
-.jali-admin-account > svg { @apply shrink-0; color: var(--admin-muted); }
-.jali-admin-avatar {
-  @apply grid size-9 shrink-0 place-items-center rounded-full font-semibold;
-  background: var(--admin-accent-soft);
-  color: var(--admin-accent);
-}
-
-.jali-admin-main { @apply flex min-h-0 min-w-0 flex-col; grid-area: content; }
-.jali-admin-topbar {
-  @apply flex shrink-0 flex-wrap items-center justify-between gap-3;
-  min-height: 4.25rem;
-  padding: 0.75rem clamp(1rem, 3vw, 2.5rem);
-  background: var(--admin-sidebar);
-  border-bottom: 1px solid var(--admin-line);
-}
-.jali-admin-breadcrumb,
-.jali-admin-topbar-tools { @apply flex items-center gap-2.5; }
-.jali-admin-breadcrumb { color: var(--admin-muted); }
-.jali-admin-breadcrumb strong { color: var(--admin-strong); }
-.jali-admin-breadcrumb button { padding: 0; background: transparent; border: 0; color: inherit; }
-.jali-admin-breadcrumb button:hover { color: var(--admin-accent); }
-.jali-admin-command {
-  @apply flex items-center gap-2 px-2.5;
-  width: min(18rem, 27vw);
-  height: 2.375rem;
-  color: var(--admin-muted);
-  background: var(--admin-inset);
-  border: 1px solid var(--admin-line);
-  border-radius: 0.55rem;
-}
-.jali-admin-command svg { @apply shrink-0; }
-.jali-admin-command input { @apply min-w-0 flex-1; font-size: 0.8125rem; color: var(--admin-text); }
-.jali-admin-command input::placeholder { color: var(--admin-muted); }
-.jali-admin-command kbd { color: var(--admin-muted); font-size: 0.6875rem; }
-.jali-admin-icon-button {
-  @apply grid size-9 shrink-0 place-items-center rounded-lg font-semibold;
-  color: var(--admin-text);
-  background: transparent;
-  border: 1px solid var(--admin-line);
-  font-size: 0.75rem;
-}
-.jali-admin-icon-button:hover { color: var(--admin-accent); background: var(--admin-hover); }
-.jali-admin-mobile-account, .jali-admin-mobile-search { display: none; }
-
-.jali-admin-content {
-  @apply min-h-0 min-w-0 flex-1 overflow-auto;
-  padding: clamp(1.25rem, 3vw, 2.5rem);
+/* Management views share the Workbench surface and tokens. */
+.owner-tools {
+  container: owner-tools / inline-size;
+  min-inline-size: 0;
+  padding: clamp(0.875rem, 2vw, 1.5rem);
   scrollbar-gutter: stable;
 }
+.jali-admin-brand-icon {
+  @apply grid size-10 shrink-0 place-items-center rounded-lg;
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+}
+
+.jali-admin-icon-button {
+  @apply grid size-9 shrink-0 place-items-center rounded-lg font-semibold;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
+}
+.jali-admin-icon-button:hover { color: var(--accent-bright); background: var(--side-hover); }
+
 .jali-admin-heading,
-.jali-admin .view-heading {
+.owner-tools .view-heading {
   @apply flex flex-wrap items-end justify-between gap-4;
   margin: 0 0 1.5rem;
   padding: 0;
@@ -188,70 +31,70 @@ html[data-theme="light"] :is(.jali-admin,.jali-sign-in) {
   background: transparent;
   border: 0;
 }
-.jali-admin .view-heading .breadcrumbs { display: none; }
-.jali-admin :is(.jali-admin-heading,.view-heading) h1 {
+.owner-tools .view-heading .breadcrumbs { display: none; }
+.owner-tools :is(.jali-admin-heading,.view-heading) h1 {
   margin: 0;
-  color: var(--admin-strong);
-  font-size: clamp(1.65rem,3vw,2.4rem);
+  color: var(--text-strong);
+  font-size: clamp(1.4rem, 2.5vw, 1.9rem);
   font-weight: 650;
   letter-spacing: -0.035em;
   line-height: 1.15;
 }
-.jali-admin :is(.jali-admin-heading,.view-heading) p { margin: 0.5rem 0 0; color: var(--admin-muted); font-size: 0.875rem; }
-.jali-admin-heading-actions { @apply flex items-center gap-2; }
-.jali-admin :is(.primary,.secondary,.tool-btn),
+.owner-tools :is(.jali-admin-heading,.view-heading) p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.875rem; }
+.jali-admin-heading-actions { @apply flex flex-wrap items-center gap-2; }
+.owner-tools :is(.primary,.secondary,.tool-btn),
 .jali-sign-in .primary {
   @apply inline-flex items-center justify-center gap-2;
   height: auto;
   min-height: 2.375rem;
   padding: 0.5rem 0.875rem;
-  color: var(--admin-strong);
-  background: var(--admin-inset);
-  border: 1px solid var(--admin-line);
+  color: var(--text-strong);
+  background: var(--editor);
+  border: 1px solid var(--line);
   border-radius: 0.55rem;
   font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.3;
   white-space: normal;
 }
-.jali-admin :is(.primary,.secondary,.tool-btn):hover { background: var(--admin-hover); }
-.jali-admin .primary,
-.jali-sign-in .primary { color: var(--admin-accent-ink); background: var(--admin-accent); border-color: var(--admin-accent); }
-.jali-admin .primary:hover,
-.jali-sign-in .primary:hover { color: var(--admin-accent-ink); background: color-mix(in srgb,var(--admin-accent) 90%,var(--admin-bg)); }
-.jali-admin .danger { color: var(--admin-bad); }
+.owner-tools :is(.primary,.secondary,.tool-btn):hover { background: var(--side-hover); }
+.owner-tools .primary,
+.jali-sign-in .primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+.owner-tools .primary:hover,
+.jali-sign-in .primary:hover { color: #fff; background: color-mix(in srgb,var(--accent) 92%,white); }
+.owner-tools .danger { color: var(--red); }
 
 .jali-admin-metrics { @apply mb-5 grid grid-cols-3 gap-3.5; }
 .jali-admin-overview-grid { @apply grid gap-4; grid-template-columns: minmax(0,1.35fr) minmax(0,1fr); }
 .jali-admin-security-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .jali-admin-card {
   min-width: 0;
-  color: var(--admin-text);
-  background: var(--admin-card);
-  border: 1px solid var(--admin-line);
-  border-radius: var(--admin-radius);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
 }
 .jali-admin-metric { @apply flex items-start gap-3 p-4; }
 .jali-admin-tile-icon {
   @apply grid size-9 shrink-0 place-items-center rounded-lg;
-  color: var(--admin-accent);
-  background: var(--admin-accent-soft);
+  color: var(--accent-bright);
+  background: var(--accent-soft);
 }
-.jali-admin-metric h2 { margin: 0; font-size: 0.8125rem; color: var(--admin-muted); font-weight: 600; }
-.jali-admin-metric strong { display: block; margin: 0.125rem 0; color: var(--admin-strong); font-size: 1.75rem; letter-spacing: -0.035em; line-height: 1.2; }
-.jali-admin-metric p { margin: 0; color: var(--admin-muted); font-size: 0.75rem; }
+.jali-admin-metric h2 { margin: 0; font-size: 0.8125rem; color: var(--muted); font-weight: 600; }
+.jali-admin-metric strong { display: block; margin: 0.125rem 0; color: var(--text-strong); font-size: 1.75rem; letter-spacing: -0.035em; line-height: 1.2; }
+.jali-admin-metric p { margin: 0; color: var(--muted); font-size: 0.75rem; }
 .jali-admin-project-card,
 .jali-admin-shortcuts { @apply p-5; }
 .jali-admin-card-heading { @apply mb-4 flex items-center gap-3; }
 .jali-admin-card-heading h2,
-.jali-admin-shortcuts > h2 { margin: 0; color: var(--admin-strong); font-size: 1rem; text-wrap: balance; }
-.jali-admin-card-heading p { margin: 0.25rem 0 0; color: var(--admin-muted); overflow-wrap: anywhere; }
+.jali-admin-shortcuts > h2 { margin: 0; color: var(--text-strong); font-size: 1rem; text-wrap: balance; }
+.jali-admin-card-heading p { margin: 0.25rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .jali-admin-facts { margin: 0; }
-.jali-admin-facts > div { @apply flex items-start justify-between gap-3; padding: 0.75rem 0; border-top: 1px solid var(--admin-line); }
-.jali-admin-facts dt { color: var(--admin-muted); }
+.jali-admin-facts > div { @apply flex items-start justify-between gap-3; padding: 0.75rem 0; border-top: 1px solid var(--line); }
+.jali-admin-facts dt { color: var(--muted); }
 .jali-admin-facts dt small { @apply mt-0.5 block; font-size: 0.75rem; }
-.jali-admin-facts dd { margin: 0; color: var(--admin-strong); font-weight: 600; text-align: end; overflow-wrap: anywhere; }
-.jali-admin-empty-text { margin: 1.25rem 0; color: var(--admin-muted); }
+.jali-admin-facts dd { margin: 0; color: var(--text-strong); font-weight: 600; text-align: end; overflow-wrap: anywhere; }
+.jali-admin-empty-text { margin: 1.25rem 0; color: var(--muted); }
 .jali-admin-card-actions { @apply mt-3 flex flex-wrap gap-2; }
 .jali-admin-shortcuts > h2 { @apply mb-2.5; }
 .jali-admin-shortcut {
@@ -259,62 +102,62 @@ html[data-theme="light"] :is(.jali-admin,.jali-sign-in) {
   min-height: 3.75rem;
   padding: 0.625rem 0;
   border: 0;
-  border-top: 1px solid var(--admin-line);
+  border-top: 1px solid var(--line);
   background: transparent;
-  color: var(--admin-strong);
+  color: var(--text-strong);
 }
-.jali-admin-shortcut:hover { color: var(--admin-accent); }
+.jali-admin-shortcut:hover { color: var(--accent-bright); }
 .jali-admin-shortcut > span:nth-child(2) { @apply min-w-0 flex-1; }
 .jali-admin-shortcut strong, .jali-admin-shortcut small { @apply block; }
-.jali-admin-shortcut small { color: var(--admin-muted); font-size: 0.75rem; }
-.jali-admin-shortcut > svg { @apply shrink-0; color: var(--admin-muted); }
+.jali-admin-shortcut small { color: var(--muted); font-size: 0.75rem; }
+.jali-admin-shortcut > svg { @apply shrink-0; color: var(--muted); }
 html[dir="rtl"] .jali-admin-shortcut > svg { transform: scaleX(-1); }
 
-.jali-admin :is(.workbench-panel,.notice-box,.settings-layout,.project-detail-strip) {
+.owner-tools :is(.workbench-panel,.notice-box,.settings-layout,.project-detail-strip) {
   margin-inline: 0;
-  color: var(--admin-text);
-  background: var(--admin-card);
-  border: 1px solid var(--admin-line);
-  border-radius: var(--admin-radius);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
 }
-.jali-admin :is(.workbench-panel,.settings-layout,.project-detail-strip) { margin-top: 0; margin-bottom: 1rem; }
-.jali-admin .notice-box { padding: 0.875rem 1rem; font-size: 0.8125rem; }
-.jali-admin .notice-box.warning { color: var(--admin-warn); }
-.jali-admin .table-panel { overflow: auto; }
-.jali-admin .table-toolbar { min-height: 3.5rem; padding: 0.75rem 1rem; gap: 0.625rem; }
-.jali-admin .table-toolbar b { color: var(--admin-strong); font-size: 0.875rem; }
-.jali-admin .table-toolbar small { color: var(--admin-muted); font-size: 0.75rem; }
-.jali-admin .data-table { width: 100%; }
-.jali-admin .data-table :is(th,td) { color: var(--admin-text); border-color: var(--admin-line); padding: 0.65rem 0.875rem; font-size: 0.8125rem; }
-.jali-admin .data-table th { color: var(--admin-muted); background: var(--admin-inset); font-size: 0.75rem; }
-.jali-admin .data-table :is(td b,td strong) { color: var(--admin-strong); }
-.jali-admin .data-table td small { color: var(--admin-muted); }
-.jali-admin .row-actions { @apply flex flex-wrap gap-1.5; min-width: 8rem; }
-.jali-admin .row-actions .tool-btn { min-height: 2rem; padding: 0.35rem 0.5rem; font-size: 0.75rem; }
-.jali-admin .segmented { margin-inline: 0; border-color: var(--admin-line); }
-.jali-admin .segmented button {
+.owner-tools :is(.workbench-panel,.settings-layout,.project-detail-strip) { margin-top: 0; margin-bottom: 1rem; }
+.owner-tools .notice-box { padding: 0.875rem 1rem; font-size: 0.8125rem; }
+.owner-tools .notice-box.warning { color: var(--yellow); }
+.owner-tools .table-panel { overflow: auto; }
+.owner-tools .table-toolbar { min-height: 3.5rem; flex-wrap: wrap; padding: 0.75rem 1rem; gap: 0.625rem; }
+.owner-tools .table-toolbar b { color: var(--text-strong); font-size: 0.875rem; }
+.owner-tools .table-toolbar small { color: var(--muted); font-size: 0.75rem; }
+.owner-tools .data-table { width: 100%; }
+.owner-tools .data-table :is(th,td) { color: var(--text); border-color: var(--line); padding: 0.65rem 0.875rem; font-size: 0.8125rem; }
+.owner-tools .data-table th { color: var(--muted); background: var(--editor); font-size: 0.75rem; }
+.owner-tools .data-table :is(td b,td strong) { color: var(--text-strong); }
+.owner-tools .data-table td small { color: var(--muted); }
+.owner-tools .row-actions { @apply flex flex-wrap gap-1.5; min-width: 8rem; }
+.owner-tools .row-actions .tool-btn { min-height: 2rem; padding: 0.35rem 0.5rem; font-size: 0.75rem; }
+.owner-tools .segmented { margin-inline: 0; border-color: var(--line); }
+.owner-tools .segmented button {
   min-height: 2.375rem;
   padding: 0.5rem 0.75rem;
-  color: var(--admin-muted);
+  color: var(--muted);
   font-size: 0.8125rem;
 }
-.jali-admin .segmented .selected { color: var(--admin-accent); background: var(--admin-accent-soft); }
-.jali-admin .chip { font-size: 0.6875rem; }
-.jali-admin :is(.compact-search,.settings-content input,.settings-content select,.server-log-toolbar input,.server-log-toolbar select,.developer-account-filters input,.developer-account-filters select) {
+.owner-tools .segmented .selected { color: var(--accent-bright); background: var(--accent-soft); }
+.owner-tools .chip { font-size: 0.6875rem; }
+.owner-tools :is(.compact-search,.settings-content input,.settings-content select,.server-log-toolbar input,.server-log-toolbar select,.developer-account-filters input,.developer-account-filters select) {
   min-height: 2.375rem;
   padding: 0.5rem 0.625rem;
-  color: var(--admin-strong);
-  background: var(--admin-inset);
-  border: 1px solid var(--admin-line);
+  color: var(--text-strong);
+  background: var(--editor);
+  border: 1px solid var(--line);
   border-radius: 0.5rem;
   font-size: 0.8125rem;
 }
-.jali-admin :is(input,textarea)::placeholder { color: var(--admin-muted); }
+.owner-tools :is(input,textarea)::placeholder { color: var(--muted); }
 
-.developer-accounts .table-toolbar { border-color: var(--admin-line); }
+.developer-accounts .table-toolbar { border-color: var(--line); }
 .developer-accounts .table-toolbar h2 {
   margin: 0;
-  color: var(--admin-strong);
+  color: var(--text-strong);
   font-size: 0.9375rem;
   font-weight: 650;
 }
@@ -322,14 +165,14 @@ html[dir="rtl"] .jali-admin-shortcut > svg { transform: scaleX(-1); }
 .developer-account-filters label {
   @apply grid min-w-0 flex-1 gap-1;
   flex-basis: 10rem;
-  color: var(--admin-text);
+  color: var(--text);
   font-size: 0.8125rem;
 }
 .developer-account-filters label:first-child { flex-basis: 15rem; flex-grow: 2; }
 .developer-account-filters :is(input,select) { @apply min-w-0 w-full; }
 .developer-account-summary {
   @apply flex flex-wrap items-center justify-between gap-2 px-4 py-3;
-  color: var(--admin-muted);
+  color: var(--muted);
   font-size: 0.8125rem;
 }
 .developer-account-summary p { margin: 0; }
@@ -337,48 +180,55 @@ html[dir="rtl"] .jali-admin-shortcut > svg { transform: scaleX(-1); }
 .developer-accounts .table-scroll { overflow-x: auto; }
 .developer-accounts .data-table :is(th, .user-cell) { text-align: start; }
 .developer-accounts .data-table tbody tr:hover { background: transparent; }
-.jali-admin .developer-accounts :is(input,select,.table-scroll):focus-visible {
-  outline: 2px solid var(--admin-accent);
+.owner-tools .developer-accounts :is(input,select,.table-scroll):focus-visible {
+  outline: 2px solid var(--accent-bright);
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
-  .jali-admin .developer-accounts :is(input,select,button) { min-height: 2.75rem; }
+  .owner-tools .developer-accounts :is(input,select,button) { min-height: 2.75rem; }
 }
 
-.jali-admin .settings-layout { min-height: auto; }
-.jali-admin .settings-nav { background: var(--admin-inset); border-color: var(--admin-line); }
-.jali-admin .settings-nav button { min-height: 2.5rem; font-size: 0.8125rem; color: var(--admin-text); }
-.jali-admin .settings-nav button.active { color: var(--admin-accent); background: var(--admin-accent-soft); }
-.jali-admin .settings-content { padding: 1.25rem; }
-.jali-admin .settings-content :is(h2,b) { color: var(--admin-strong); font-size: 0.9375rem; }
-.jali-admin .settings-content :is(p,small,.setting-readonly) { color: var(--admin-muted); font-size: 0.8125rem; }
-.jali-admin .settings-row { gap: 0.75rem; padding: 0.75rem 0; border-color: var(--admin-line); }
+.owner-tools .settings-layout { min-height: auto; }
+.owner-tools .settings-nav { background: var(--editor); border: 0; border-inline-end: 1px solid var(--line); }
+.owner-tools .settings-nav button {
+  min-height: 2.5rem;
+  font-size: 0.8125rem;
+  color: var(--text);
+  text-align: start;
+  border: 0;
+  border-inline-start: 2px solid transparent;
+}
+.owner-tools .settings-nav button.active { color: var(--text-strong); background: var(--accent-soft); border-inline-start-color: var(--accent-bright); }
+.owner-tools .settings-content { padding: 1.25rem; }
+.owner-tools .settings-content :is(h2,b) { color: var(--text-strong); font-size: 0.9375rem; }
+.owner-tools .settings-content :is(p,small,.setting-readonly) { color: var(--muted); font-size: 0.8125rem; }
+.owner-tools .settings-row { gap: 0.75rem; padding: 0.75rem 0; border-color: var(--line); }
 .published-service-origins { flex-wrap: wrap; align-items: flex-start; }
 .published-service-origins > div { flex: 1 1 14rem; }
-.jali-admin .published-service-origins textarea {
+.owner-tools .published-service-origins textarea {
   flex: 1 1 16rem;
   min-inline-size: 0;
   max-inline-size: 100%;
   resize: vertical;
   padding: 0.625rem;
-  color: var(--admin-strong);
-  background: var(--admin-inset);
-  border: 1px solid var(--admin-line);
+  color: var(--text-strong);
+  background: var(--editor);
+  border: 1px solid var(--line);
   border-radius: 0.5rem;
   font-size: 0.8125rem;
 }
-.jali-admin .published-service-origins textarea:focus-visible { outline: 2px solid var(--admin-accent); outline-offset: 2px; }
-.jali-admin #database-backup-enabled {
+.owner-tools .published-service-origins textarea:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 2px; }
+.owner-tools #database-backup-enabled {
   appearance: auto;
-  accent-color: var(--admin-accent);
+  accent-color: var(--accent-bright);
   inline-size: 1.125rem;
   block-size: 1.125rem;
   min-inline-size: 1.125rem;
   min-block-size: 1.125rem;
   padding: 0;
 }
-.jali-admin #database-backup-section :is(input, button):focus-visible {
-  outline: 2px solid var(--admin-accent);
+.owner-tools #database-backup-section :is(input, button):focus-visible {
+  outline: 2px solid var(--accent-bright);
   outline-offset: 2px;
 }
 .database-backup-actions { @apply flex flex-wrap items-center gap-2 pt-4; }
@@ -387,45 +237,46 @@ html[dir="rtl"] .jali-admin-shortcut > svg { transform: scaleX(-1); }
 .database-backup-metrics {
   @apply flex flex-wrap gap-x-6 gap-y-3;
   margin: 1rem 0 0;
-  color: var(--admin-muted);
+  color: var(--muted);
   font-size: 0.8125rem;
 }
-.database-backup-metrics dd { margin: 0.25rem 0 0; color: var(--admin-strong); }
+.database-backup-metrics dd { margin: 0.25rem 0 0; color: var(--text-strong); }
 @media (pointer: coarse) {
   .database-backup-actions button { min-height: 2.75rem; }
 }
-.jali-admin :is(.server-log-status,.server-log-toolbar,.server-log-entry) { background: var(--admin-card); border-color: var(--admin-line); }
-.jali-admin :is(.server-log-status,.server-log-toolbar) { padding: 0.875rem 1rem; }
-.jali-admin :is(.server-log-status b,.server-log-source,.server-log-message) { color: var(--admin-strong); }
-.jali-admin .server-log-entry { padding: 0.75rem 1rem; }
-.jali-admin .server-log-message { font-size: 0.8125rem; }
+.owner-tools :is(.server-log-status,.server-log-toolbar,.server-log-entry) { background: var(--panel); border-color: var(--line); }
+.owner-tools :is(.server-log-status,.server-log-toolbar) { padding: 0.875rem 1rem; }
+.owner-tools :is(.server-log-status b,.server-log-source,.server-log-message) { color: var(--text-strong); }
+.owner-tools .server-log-entry { padding: 0.75rem 1rem; }
+.owner-tools .server-log-message { font-size: 0.8125rem; }
 
 .jali-sign-in {
-  @apply grid min-h-full place-items-center overflow-auto p-5;
+  @apply grid h-full place-items-center overflow-auto p-5;
   max-height: 100%;
-  background-image: radial-gradient(ellipse at 50% 20%,var(--admin-accent-soft),transparent 65%);
+  background: var(--editor);
+  font-size: calc(0.875rem * var(--font-scale, 1));
 }
 .jali-sign-in-card {
   width: min(100%, 27rem);
   padding: clamp(1.25rem, 5vw, 2.25rem);
-  background: var(--admin-card);
-  border: 1px solid var(--admin-line);
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: 1rem;
-  box-shadow: var(--admin-shadow);
+  box-shadow: var(--shadow);
 }
-.jali-sign-in-brand { @apply mb-7 flex items-center gap-3; color: var(--admin-strong); }
+.jali-sign-in-brand { @apply mb-7 flex items-center gap-3; color: var(--text-strong); }
 .jali-sign-in-brand strong { font-size: 1.0625rem; }
 .jali-sign-in-language { margin-inline-start: auto; }
-.jali-sign-in h1 { margin: 0; color: var(--admin-strong); font-size: 1.9rem; font-weight: 650; letter-spacing: -0.035em; line-height: 1.25; }
-.jali-sign-in-card > p { margin: 0.45rem 0 1.5rem; color: var(--admin-muted); }
-.jali-sign-in label { display: block; margin: 0.75rem 0 0.375rem; color: var(--admin-strong); font-size: 0.875rem; font-weight: 600; }
+.jali-sign-in h1 { margin: 0; color: var(--text-strong); font-size: 1.9rem; font-weight: 650; letter-spacing: -0.035em; line-height: 1.25; }
+.jali-sign-in-card > p { margin: 0.45rem 0 1.5rem; color: var(--muted); }
+.jali-sign-in label { display: block; margin: 0.75rem 0 0.375rem; color: var(--text-strong); font-size: 0.875rem; font-weight: 600; }
 .jali-sign-in input {
   width: 100%;
   min-height: 2.75rem;
   padding: 0.65rem 0.75rem;
-  color: var(--admin-strong);
-  background: var(--admin-inset);
-  border: 1px solid var(--admin-line);
+  color: var(--text-strong);
+  background: var(--editor);
+  border: 1px solid var(--line);
   border-radius: 0.55rem;
   font-size: 1rem;
 }
@@ -433,49 +284,43 @@ html[dir="rtl"] .jali-admin-shortcut > svg { transform: scaleX(-1); }
 .jali-sign-in-password .jali-admin-icon-button { height: 2.75rem; }
 .jali-sign-in .primary { @apply mt-5 w-full; min-height: 2.75rem; }
 .jali-sign-in .primary:disabled { cursor: progress; opacity: 0.7; }
-.jali-sign-in-error { margin: 0.75rem 0 0; color: var(--admin-bad); }
-.jali-sign-in-footer { @apply mt-6 flex flex-wrap items-center justify-between gap-2; padding-top: 1rem; border-top: 1px solid var(--admin-line); color: var(--admin-muted); font-size: 0.75rem; }
-.jali-sign-in-footer button { padding: 0.25rem 0; background: transparent; color: var(--admin-accent); border: 0; }
+.jali-sign-in-error { margin: 0.75rem 0 0; color: var(--red); }
+.jali-sign-in-footer { @apply mt-6 flex flex-wrap items-center justify-between gap-2; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.75rem; }
+.jali-sign-in-footer button { padding: 0.25rem 0; background: transparent; color: var(--accent-bright); border: 0; }
 
-#app:has(.jali-admin) ~ #modal-root .modal-window { border-radius: 0.875rem; overflow: hidden; }
-#app:has(.jali-admin) ~ #modal-root .modal-head { min-height: 3.25rem; padding-inline: 1rem; }
-#app:has(.jali-admin) ~ #modal-root .modal-head b { font-size: 1rem; }
-#app:has(.jali-admin) ~ #modal-root .modal-body { font-size: 0.875rem; }
-#app:has(.jali-admin) ~ #modal-root .modal-actions { flex-wrap: wrap; padding: 0.75rem 1rem; }
-#app:has(.jali-admin) ~ #modal-root .modal-actions button { min-height: 2.25rem; border-radius: 0.45rem; }
-.jali-admin button:focus-visible,
-.jali-sign-in :is(button,input):focus-visible { outline: 2px solid var(--admin-accent); outline-offset: 2px; }
-
-@media (max-width: 980px) {
-  .jali-admin-overview-grid { grid-template-columns: minmax(0,1fr); }
-  .jali-admin-command kbd { display: none; }
+.project-registry-scroll { overflow-x: auto; }
+.owner-tools :is(button, .table-panel):focus-visible,
+.project-registry-scroll:focus-visible,
+.jali-sign-in :is(button,input):focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
 }
-@media (max-width: 720px) {
-  .jali-admin, .jali-admin[data-sidebar="right"] {
-    grid-template-columns: minmax(0,1fr);
-    grid-template-rows: auto minmax(0,1fr);
-    grid-template-areas: "sidebar" "content";
+
+#app:has(.workbench) ~ #modal-root .modal-actions {
+  flex-wrap: wrap;
+}
+#app:has(.workbench) ~ #modal-root :is(.modal-body, .modal-body label) { font-size: 0.875rem; }
+#new-project-error:empty { margin: 0; }
+
+@container owner-tools (max-width: 43rem) {
+  .jali-admin-overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .jali-admin-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .owner-tools .settings-layout { display: block; }
+  .owner-tools .settings-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem;
+    padding: 0.375rem;
+    border: 0;
+    border-block-end: 1px solid var(--line);
   }
-  .jali-admin-sidebar, .jali-admin[data-sidebar="right"] .jali-admin-sidebar { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 0.5rem; padding: 0.75rem; border: 0; border-bottom: 1px solid var(--admin-line); }
-  .jali-admin-navigation { display: flex; grid-column: 1 / -1; gap: 0.75rem; overflow-y: hidden; overflow-x: auto; padding: 0.125rem 0.1rem; }
-  .jali-admin-nav-group { display: flex; gap: 0.25rem; }
-  .jali-admin-nav-group + .jali-admin-nav-group { margin: 0; }
-  .jali-admin-nav-group h2, .jali-admin-account { display: none; }
-  .jali-admin-nav-link { width: auto; white-space: nowrap; }
-  .jali-admin-mobile-account { display: grid; }
-  .jali-admin-topbar { min-height: 3.25rem; padding: 0.5rem 0.75rem; }
-  .jali-admin-content { padding: 1.125rem 0.875rem; }
-  .jali-admin-command { width: min(10rem, 28vw); }
-  .jali-admin-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .owner-tools .settings-nav button { width: auto; }
 }
-@media (max-width: 480px) {
-  .jali-admin-topbar-tools { gap: 0.375rem; }
-  .jali-admin-command { display: none; }
-  .jali-admin-mobile-search { display: grid; }
-  .jali-admin-metrics { grid-template-columns: minmax(0,1fr); }
-  .jali-admin .settings-layout { display: block; }
-  .jali-admin .settings-nav { display: flex; flex-wrap: wrap; gap: 0.125rem; padding: 0.375rem; }
-  .jali-admin :is(.settings-row,.table-toolbar) { flex-wrap: wrap; }
-  .jali-admin .view-actions { width: auto; }
+@container owner-tools (max-width: 29rem) {
+  .jali-admin-metrics { grid-template-columns: minmax(0, 1fr); }
+  .owner-tools .settings-content { padding: 1rem; }
+  .owner-tools .settings-row { flex-wrap: wrap; }
+  .owner-tools .settings-row :is(input, select, textarea) { max-inline-size: 100%; }
+  .owner-tools .view-actions { width: auto; }
   .jali-admin-project-card, .jali-admin-shortcuts { padding: 1rem; }
 }

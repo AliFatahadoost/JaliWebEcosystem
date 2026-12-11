@@ -12,7 +12,9 @@ import io.jali.authentication.Authentication;
 import io.jali.authentication.Authentication.Session;
 import io.jali.core.Core;
 import io.jali.database.Database;
+import io.jali.database.DatabaseStageDesigner;
 import io.jali.http.HTTP;
+import io.jali.webservices.WebServices;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -154,15 +156,16 @@ public final class ProjectTemplates implements Core.Subsystem {
         } catch (IllegalArgumentException exception) {
             return error(422, "template_export_rejected", safeMessage(exception));
         } catch (RuntimeException | IOException exception) {
-            return error(500, "template_export_failed", "Jali could not create the project template. " + safeMessage(exception));
+            LOGGER.log(Level.WARNING, "Jali could not create the project template.", exception);
+            return error(500, "template_export_failed", "Jali could not create the project template. Check Server Logs for details.");
         }
     }
 
     private HTTP.Response handleImport(HTTP.Request request) {
         HTTP.Response denied = authorizeAdministrator(request);
         if (denied != null) return denied;
-        String contentType = Objects.toString(request.header("Content-Type"), "").toLowerCase(Locale.ROOT);
-        if (!contentType.startsWith("application/zip") && !contentType.startsWith("application/octet-stream")) {
+        String contentType = Objects.toString(request.header("Content-Type"), "").split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        if (!contentType.equals("application/zip") && !contentType.equals("application/octet-stream")) {
             return error(415, "zip_body_required", "Send the template as a raw ZIP request body (application/zip).");
         }
         byte[] body = request.body();
@@ -191,7 +194,7 @@ public final class ProjectTemplates implements Core.Subsystem {
             if (rootPage.isBlank()) rootPage = bundle.rootPage();
             Projects.ProjectDefinition definition = new Projects.ProjectDefinition(
                     code, name, prodPort, stagePort, prodContext, stageContext, rootPage);
-            created = projects.createProject(definition);
+            created = projects.createProjectForImport(definition);
 
             Map<String, String> importedVersions = importArtifactHistory(created.code(), bundle);
             applyDatabaseSkeleton(created.code(), bundle, Database.Environment.STAGE);
@@ -213,16 +216,28 @@ public final class ProjectTemplates implements Core.Subsystem {
             response.put("databaseRowsImported", false);
             response.put("productionInitialized", bundle.sourceEnvironment().equals("PRODUCTION"));
             response.put("indexRebuilt", indexReport != null && indexReport.successful());
-            response.put("message", bundle.sourceEnvironment().equals("PRODUCTION")
+            long modulesPendingReview = bundle.artifacts().stream()
+                    .filter(artifact -> artifact.kind() == ArtifactKind.JAVA_MODULE && !isBuiltInJavaHook(artifact))
+                    .count();
+            response.put("javaModulesPendingReview", modulesPendingReview);
+            String message = bundle.sourceEnvironment().equals("PRODUCTION")
                     ? "Production template imported. Stage and Production have the same schema; both databases contain no application rows."
-                    : "Stage template imported. Stage has the exported schema; Production remains a fresh, empty project environment.");
+                    : "Stage template imported. Stage has the exported schema; Production remains a fresh, empty project environment.";
+            if (modulesPendingReview > 0) {
+                message += " Imported custom Java modules are inactive. The owner can review them in Version Control.";
+            }
+            response.put("message", message);
             return HTTP.Response.json(201, response).withHeader("Cache-Control", "no-store");
+        } catch (Projects.ProjectException exception) {
+            rollback(created);
+            return error(422, exception.code(), exception.getMessage());
         } catch (IllegalArgumentException exception) {
             rollback(created);
             return error(400, "template_import_rejected", safeMessage(exception));
         } catch (RuntimeException | IOException exception) {
             rollback(created);
-            return error(422, "template_import_failed", "The template could not be fully imported. " + safeMessage(exception));
+            LOGGER.log(Level.WARNING, "The project template could not be fully imported.", exception);
+            return error(422, "template_import_failed", "The template could not be fully imported. Check Server Logs for details.");
         }
     }
 
@@ -417,6 +432,10 @@ public final class ProjectTemplates implements Core.Subsystem {
                 String authorName = boundedDefault(string(versionRow.get("authorName")), 128, "Template import");
                 String createdAt = string(versionRow.get("createdAt"));
                 String parentVersion = string(versionRow.get("parentVersion"));
+                String previousVersion = versions.isEmpty() ? "" : versions.get(versions.size() - 1).sourceVersion();
+                if (!parentVersion.equals(previousVersion)) {
+                    throw new IllegalArgumentException("A template artifact has an invalid version lineage: " + name);
+                }
                 versions.add(new TemplateVersion(sourceVersion, message, purpose, authorName,
                         createdAt, parentVersion, dependencies, files));
                 versionNumber++;
@@ -447,37 +466,101 @@ public final class ProjectTemplates implements Core.Subsystem {
         }
 
         Map<String, String> importedVersions = new LinkedHashMap<>();
-        for (TemplateArtifact artifact : bundle.artifacts()) {
-            for (int index = 0; index < artifact.versions().size(); index++) {
-                TemplateVersion source = artifact.versions().get(index);
+        List<TemplateArtifact> importOrder = new ArrayList<>(bundle.artifacts());
+        // Record pending custom hooks before creating any active Pages or services.
+        importOrder.sort(Comparator.comparing(artifact -> artifact.kind() != ArtifactKind.JAVA_MODULE));
+        for (TemplateArtifact artifact : importOrder) {
+            boolean javaModule = artifact.kind() == ArtifactKind.JAVA_MODULE;
+            for (TemplateVersion source : artifact.versions()) {
                 Map<String, byte[]> files = new LinkedHashMap<>();
                 source.files().forEach((path, content) -> files.put(path, content.clone()));
-                Map<String, Object> origin = new LinkedHashMap<>();
-                origin.put("sourceProject", bundle.sourceProjectName());
-                origin.put("sourceEnvironment", bundle.sourceEnvironment());
-                origin.put("sourceVersion", source.sourceVersion());
-                origin.put("sourceCreatedAt", source.createdAt());
-                origin.put("sourceAuthor", source.authorName());
-                try {
-                    files.put("template-origin.json", JSON.writeValueAsBytes(origin));
-                } catch (IOException exception) {
-                    throw new IllegalStateException("Could not serialize template provenance.", exception);
+                if (!javaModule || !WebServices.isBuiltInJavaHook(artifact.name(), files)) {
+                    Map<String, Object> origin = new LinkedHashMap<>();
+                    origin.put("sourceProject", bundle.sourceProjectName());
+                    origin.put("sourceEnvironment", bundle.sourceEnvironment());
+                    origin.put("sourceVersion", source.sourceVersion());
+                    origin.put("sourceCreatedAt", source.createdAt());
+                    origin.put("sourceAuthor", source.authorName());
+                    try {
+                        files.put("template-origin.json", JSON.writeValueAsBytes(origin));
+                    } catch (IOException exception) {
+                        throw new IllegalStateException("Could not serialize template provenance.", exception);
+                    }
                 }
                 List<ArtifactDependency> dependencies = new ArrayList<>();
                 for (ArtifactDependency dependency : source.dependencies()) {
+                    if (javaModule && dependency.kind() == ArtifactKind.JAVA_PACKAGE) continue;
                     String mapped = predictedVersions.get(versionKey(dependency.kind(), dependency.name(), dependency.version()));
                     dependencies.add(new ArtifactDependency(dependency.kind(), dependency.name(), mapped == null ? dependency.version() : mapped));
                 }
-                ArtifactVersion committed = artifactStore.commit(projectCode, artifact.kind(), artifact.name(),
-                        new CommitRequest(source.message(), source.purpose(), null, source.authorName(), files, dependencies));
-                String expected = predictedVersions.get(versionKey(artifact.kind(), artifact.name(), source.sourceVersion()));
+                if (javaModule) dependencies.addAll(remapJavaPackageReferences(files, predictedVersions));
+                CommitRequest request = new CommitRequest(
+                        source.message(), source.purpose(), null, source.authorName(), files, dependencies);
+                ArtifactVersion committed;
+                if (javaModule) {
+                    if (source.parentVersion().isBlank()) {
+                        committed = artifactStore.commitInactive(projectCode, artifact.kind(), artifact.name(), request);
+                    } else {
+                        String parent = importedVersions.get(versionKey(
+                                artifact.kind(), artifact.name(), source.parentVersion()));
+                        committed = artifactStore.commitInactive(projectCode, artifact.kind(), artifact.name(), request, parent);
+                    }
+                } else {
+                    committed = artifactStore.commit(projectCode, artifact.kind(), artifact.name(), request);
+                }
+                String key = versionKey(artifact.kind(), artifact.name(), source.sourceVersion());
+                String expected = predictedVersions.get(key);
                 if (!committed.version().equals(expected)) {
                     throw new IllegalStateException("Jali generated an unexpected version number while importing " + artifact.name() + ".");
                 }
-                importedVersions.put(versionKey(artifact.kind(), artifact.name(), source.sourceVersion()), committed.version());
+                importedVersions.put(key, committed.version());
+            }
+            if (isBuiltInJavaHook(artifact)) {
+                artifactStore.activateVersion(projectCode, artifact.kind(), artifact.name(),
+                        importedVersions.get(versionKey(artifact.kind(), artifact.name(), artifact.selectedVersion())));
             }
         }
         return importedVersions;
+    }
+
+    private static boolean isBuiltInJavaHook(TemplateArtifact artifact) {
+        if (artifact.kind() != ArtifactKind.JAVA_MODULE) return false;
+        TemplateVersion selected = artifact.versions().get(artifact.versions().size() - 1);
+        return WebServices.isBuiltInJavaHook(artifact.name(), selected.files());
+    }
+
+    private static List<ArtifactDependency> remapJavaPackageReferences(
+            Map<String, byte[]> files, Map<String, String> importedVersions) {
+        Map<String, Object> definition = jsonMap(files.get("module.json"));
+        if (definition == null || !(definition.get("packages") instanceof List<?> references) || references.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> rewrittenReferences = new ArrayList<>();
+        List<ArtifactDependency> dependencies = new ArrayList<>();
+        boolean changed = false;
+        for (Object reference : references) {
+            Map<String, Object> item = map(reference);
+            String name = string(item.get("name"));
+            String version = string(item.get("version"));
+            String importedVersion = importedVersions.get(versionKey(ArtifactKind.JAVA_PACKAGE, name, version));
+            if (importedVersion == null) {
+                throw new IllegalArgumentException("The template is missing a Java package version pinned by a Java module."
+                        + (name.isBlank() || version.isBlank() ? "" : " Package " + name + " " + version + "."));
+            }
+            item.put("version", importedVersion);
+            rewrittenReferences.add(item);
+            dependencies.add(new ArtifactDependency(ArtifactKind.JAVA_PACKAGE, name, importedVersion));
+            changed |= !importedVersion.equals(version);
+        }
+        if (changed) {
+            definition.put("packages", rewrittenReferences);
+            try {
+                files.put("module.json", JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(definition));
+            } catch (IOException exception) {
+                throw new IllegalStateException("Could not remap Java package references in template module metadata.", exception);
+            }
+        }
+        return dependencies;
     }
 
     private void applyDatabaseSkeleton(String projectCode, TemplateBundle bundle, Database.Environment environment) {
@@ -515,6 +598,7 @@ public final class ProjectTemplates implements Core.Subsystem {
                 TableSkeleton table = buildTableSkeleton(artifact, schema);
                 tables.add(new DatabaseScript(artifact.kind(), artifact.name(), table.createSql()));
                 for (String migration : table.alterStatements()) {
+                    requireProjectSqlScope(migration);
                     tableMigrations.add(new DatabaseScript(artifact.kind(), artifact.name(), migration));
                 }
                 continue;
@@ -739,7 +823,7 @@ public final class ProjectTemplates implements Core.Subsystem {
         }
         if (!pending.isEmpty()) {
             throw new IllegalArgumentException("Could not apply the schema-only ALTER TABLE migration for "
-                    + pending.get(0).name() + ". " + (lastFailure == null ? "" : safeMessage(lastFailure)), lastFailure);
+                    + pending.get(0).name() + ". Check the table definition and its dependencies.", lastFailure);
         }
     }
 
@@ -763,8 +847,7 @@ public final class ProjectTemplates implements Core.Subsystem {
         }
         if (!pending.isEmpty()) {
             throw new IllegalArgumentException("Could not recreate table structure for "
-                    + pending.get(0).name() + ". Check table references and constraints. "
-                    + (lastFailure == null ? "" : safeMessage(lastFailure)), lastFailure);
+                    + pending.get(0).name() + ". Check table references and constraints.", lastFailure);
         }
     }
 
@@ -788,8 +871,7 @@ public final class ProjectTemplates implements Core.Subsystem {
         }
         if (!pending.isEmpty()) {
             throw new IllegalArgumentException("Could not recreate database object " + pending.get(0).name()
-                    + ". Check its object dependencies and definition. "
-                    + (lastFailure == null ? "" : safeMessage(lastFailure)), lastFailure);
+                    + ". Check its object dependencies and definition.", lastFailure);
         }
     }
 
@@ -801,6 +883,7 @@ public final class ProjectTemplates implements Core.Subsystem {
             String trimmed = batch.trim();
             if (trimmed.isEmpty()) continue;
             if (trimmed.matches("(?is)^SET\\s+(ANSI_NULLS|QUOTED_IDENTIFIER)\\s+(ON|OFF)\\s*;?$")) continue;
+            requireProjectSqlScope(trimmed);
             if (foundDefinition) {
                 throw new IllegalArgumentException("A template database object contains an extra SQL batch. Only its schema definition can be imported.");
             }
@@ -827,6 +910,11 @@ public final class ProjectTemplates implements Core.Subsystem {
         database.executeProjectScriptBatches(projectCode, environment, safeBatches, 100);
     }
 
+    private static void requireProjectSqlScope(String sql) {
+        String scopeError = DatabaseStageDesigner.validateProjectSqlScope(sql);
+        if (scopeError != null) throw new IllegalArgumentException(scopeError);
+    }
+
     private void materializeProductionArtifacts(String projectCode, TemplateBundle bundle, Map<String, String> importedVersions) throws IOException {
         Path projectRoot = projects.getProjectsDirectory().resolve(projectCode).toAbsolutePath().normalize();
         Path productionRoot = projectRoot.resolve("production").normalize();
@@ -835,6 +923,7 @@ public final class ProjectTemplates implements Core.Subsystem {
         Map<String, String> active = new LinkedHashMap<>();
         Map<String, String> appliedDatabaseArtifacts = new LinkedHashMap<>();
         for (TemplateArtifact artifact : bundle.artifacts()) {
+            if (artifact.kind() == ArtifactKind.JAVA_MODULE && !isBuiltInJavaHook(artifact)) continue;
             String newVersion = importedVersions.get(versionKey(artifact.kind(), artifact.name(), artifact.selectedVersion()));
             if (newVersion == null) continue;
             active.put(artifact.kind().id() + "|" + artifact.name(), newVersion);
@@ -914,20 +1003,29 @@ public final class ProjectTemplates implements Core.Subsystem {
 
     private static Map<String, byte[]> readZip(byte[] archive) throws IOException {
         Map<String, byte[]> entries = new LinkedHashMap<>();
+        Set<String> names = new HashSet<>();
         int total = 0;
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive), StandardCharsets.UTF_8)) {
             ZipEntry entry;
             byte[] buffer = new byte[8192];
             while ((entry = zip.getNextEntry()) != null) {
-                if (entry.isDirectory()) continue;
-                if (entries.size() >= MAX_ENTRIES) throw new IllegalArgumentException("The template contains too many ZIP entries.");
-                String name = safeZipEntryName(entry.getName());
-                if (entries.containsKey(name)) throw new IllegalArgumentException("The template ZIP contains a duplicate entry.");
+                if (names.size() >= MAX_ENTRIES) throw new IllegalArgumentException("The template contains too many ZIP entries.");
+                String rawName = entry.getName();
+                String name = safeZipEntryName(entry.isDirectory() ? rawName.substring(0, rawName.length() - 1) : rawName);
+                if (!names.add(name.toLowerCase(Locale.ROOT))) throw new IllegalArgumentException("The template ZIP contains a duplicate entry.");
+                if (entry.isDirectory()) {
+                    if (zip.read() != -1) throw new IllegalArgumentException("A template ZIP directory contains file data.");
+                    zip.closeEntry();
+                    continue;
+                }
                 ByteArrayOutputStream content = new ByteArrayOutputStream();
                 int read;
                 while ((read = zip.read(buffer)) != -1) {
                     total += read;
                     if (total > MAX_UNCOMPRESSED_BYTES) throw new IllegalArgumentException("The template expands beyond the 64 MiB safety limit.");
+                    if (name.startsWith("payload/") && (long) content.size() + read > MAX_FILE_BYTES) {
+                        throw new IllegalArgumentException("A template source file exceeds the per-file size limit.");
+                    }
                     content.write(buffer, 0, read);
                 }
                 entries.put(name, content.toByteArray());

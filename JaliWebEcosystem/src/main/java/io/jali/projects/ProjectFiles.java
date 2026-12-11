@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -42,6 +43,10 @@ public final class ProjectFiles implements Core.Subsystem {
     private static final long MAX_UPLOAD_BYTES = 16L * 1024L * 1024L;
     private static final long MAX_PREVIEW_BYTES = 2L * 1024L * 1024L;
     private static final long MAX_DOWNLOAD_BYTES = 64L * 1024L * 1024L;
+    private static final Set<String> PRIVATE_ROOTS = Set.of("config", "backups", "logs", "tmp");
+    private static final Set<String> PRIVATE_NAMES = Set.of(
+            ".env", ".git", ".htpasswd", "credentials.json", "secrets.json", "secrets.properties", "id_rsa", "id_ed25519");
+    private static final Set<String> PRIVATE_EXTENSIONS = Set.of("key", "pfx", "p12", "jks", "pem", "bak", "trn");
 
     private final Projects projects;
     private final Authentication authentication;
@@ -120,15 +125,16 @@ public final class ProjectFiles implements Core.Subsystem {
             if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
                 return error(404, "directory_not_found", "The requested project folder does not exist.");
             }
+            boolean canWrite = authorization.hasPermission(access.session(), access.projectCode(), "files:write");
             List<Map<String, Object>> entries = new ArrayList<>();
             try (var stream = Files.list(directory)) {
                 for (Path child : stream.sorted(Comparator
                         .comparing((Path path) -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
                         .thenComparing(path -> path.getFileName().toString().toLowerCase(Locale.ROOT))).toList()) {
-                    if (Files.isSymbolicLink(child)) continue;
+                    if (!isVisiblePath(relativeTo(access.projectRoot(), child)) || !isSafeExistingPath(child)) continue;
                     if (!Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
                             && !Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) continue;
-                    entries.add(entry(access.projectRoot(), child));
+                    entries.add(entry(access.projectRoot(), child, canWrite));
                 }
             }
             String normalized = normalizeRelative(relative);
@@ -137,7 +143,7 @@ public final class ProjectFiles implements Core.Subsystem {
                     "projectCode", access.projectCode(),
                     "path", normalized,
                     "parentPath", parent,
-                    "canWrite", isWritableDirectory(normalized),
+                    "canWrite", canWrite && isWritableDirectory(normalized),
                     "entries", entries
             ));
         } catch (IOException | IllegalArgumentException exception) {
@@ -159,7 +165,8 @@ public final class ProjectFiles implements Core.Subsystem {
             if (size > MAX_PREVIEW_BYTES) {
                 return error(413, "preview_too_large", "Files larger than 2 MiB cannot be previewed in the explorer.");
             }
-            byte[] bytes = Files.readAllBytes(file);
+            byte[] bytes = readBoundedFile(file, MAX_PREVIEW_BYTES);
+            if (bytes == null) return error(413, "preview_too_large", "Files larger than 2 MiB cannot be previewed in the explorer.");
             if (!isTextFile(file.getFileName().toString(), bytes)) {
                 return error(415, "binary_preview_not_supported", "This file is binary. Use Download to save it.");
             }
@@ -167,7 +174,7 @@ public final class ProjectFiles implements Core.Subsystem {
             return HTTP.Response.json(Map.of(
                     "path", normalizeRelative(relative),
                     "name", file.getFileName().toString(),
-                    "sizeBytes", size,
+                    "sizeBytes", bytes.length,
                     "contentType", contentType(file.getFileName().toString()),
                     "content", content
             ));
@@ -192,7 +199,9 @@ public final class ProjectFiles implements Core.Subsystem {
             }
             String name = file.getFileName().toString();
             String encoded = URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20");
-            return HTTP.Response.bytes(200, contentType(name), Files.readAllBytes(file))
+            byte[] bytes = readBoundedFile(file, MAX_DOWNLOAD_BYTES);
+            if (bytes == null) return error(413, "download_too_large", "This file exceeds the 64 MiB explorer download limit.");
+            return HTTP.Response.bytes(200, "application/octet-stream", bytes)
                     .withHeader("Content-Disposition", "attachment; filename*=UTF-8''" + encoded)
                     .withHeader("X-Content-Type-Options", "nosniff")
                     .withHeader("Cache-Control", "no-store");
@@ -287,7 +296,7 @@ public final class ProjectFiles implements Core.Subsystem {
             if (source.equals(access.projectRoot().resolve("writable"))) {
                 return error(400, "cannot_rename_writable_root", "The writable/ root folder cannot be renamed.");
             }
-            Path target = source.resolveSibling(newName).normalize();
+            Path target = resolve(access.projectRoot(), join(parentPath(normalizeRelative(relative)), newName), false);
             if (!target.startsWith(access.projectRoot().resolve("writable").normalize())) {
                 return error(400, "invalid_rename_target", "The new name must remain within writable/.");
             }
@@ -324,37 +333,40 @@ public final class ProjectFiles implements Core.Subsystem {
     private Access access(HTTP.Request request, String permission) {
         if (!running.get() || request == null || request.localAddress() == null
                 || request.localAddress().getPort() != panelPort) {
-            return new Access(null, null, null, error(404, "not_found", "The requested endpoint was not found."));
+            return Access.failure(error(404, "not_found", "The requested endpoint was not found."));
         }
         Session session = authentication.currentSession(request);
         if (session == null) {
-            return new Access(null, null, null, error(401, "authentication_required", "Sign in to use the Project File Explorer."));
+            return Access.failure(error(401, "authentication_required", "Sign in to use the Project File Explorer."));
+        }
+        if (session.mustChangePassword()) {
+            return Access.failure(error(403, "password_change_required", "Change your password before using the Project File Explorer."));
         }
         String code = request.pathParam("projectCode");
         if (code == null || !code.matches("[A-Za-z][A-Za-z0-9_]{2,30}")) {
-            return new Access(null, null, null, error(404, "project_not_found", "The requested project was not found."));
+            return Access.failure(error(404, "project_not_found", "The requested project was not found."));
         }
         if (!authorization.hasPermission(session, code, permission)) {
-            return new Access(null, null, null, error(403, "permission_denied", "Your project role does not allow this file operation."));
+            return Access.failure(error(403, "permission_denied", "Your project role does not allow this file operation."));
         }
         try {
             Projects.ProjectInfo project = projects.getProject(code).orElse(null);
-            if (project == null) {
-                return new Access(null, null, null, error(404, "project_not_found", "The requested project was not found."));
+            if (project == null || !project.active()) {
+                return Access.failure(error(404, "project_not_found", "The requested project was not found."));
             }
-            Path projectsRoot = projects.getProjectsDirectory().toAbsolutePath().normalize();
+            Path projectsRoot = projects.getProjectsDirectory().toRealPath();
             Path projectRoot = projectsRoot.resolve(project.code()).normalize();
-            if (!projectRoot.startsWith(projectsRoot) || Files.isSymbolicLink(projectRoot)
+            if (!projectRoot.startsWith(projectsRoot) || !isSafeExistingPath(projectRoot)
                     || !Files.isDirectory(projectRoot, LinkOption.NOFOLLOW_LINKS)) {
-                return new Access(null, null, null, error(404, "project_files_not_found", "The project directory is unavailable."));
+                return Access.failure(error(404, "project_files_not_found", "The project directory is unavailable."));
             }
             return new Access(code, projectRoot, session, null);
-        } catch (RuntimeException exception) {
-            return new Access(null, null, null, error(404, "project_not_found", "The requested project was not found."));
+        } catch (IOException | RuntimeException exception) {
+            return Access.failure(error(404, "project_not_found", "The requested project was not found."));
         }
     }
 
-    private static Map<String, Object> entry(Path root, Path path) throws IOException {
+    private static Map<String, Object> entry(Path root, Path path, boolean canWrite) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         boolean directory = attributes.isDirectory();
         String relative = relativeTo(root, path);
@@ -367,12 +379,13 @@ public final class ProjectFiles implements Core.Subsystem {
         item.put("size", directory ? "" : humanSize(attributes.size()));
         item.put("modifiedAt", attributes.lastModifiedTime().toInstant().toString());
         item.put("extension", extension(path.getFileName().toString()));
-        item.put("canWrite", isWritablePath(relative));
+        item.put("canWrite", canWrite && isWritablePath(relative));
         return item;
     }
 
     private static Path resolve(Path root, String value, boolean mustExist) throws IOException {
         String relative = normalizeRelative(value);
+        if (!isVisiblePath(relative)) throw new IllegalArgumentException("The path is reserved for private project files.");
         Path normalizedRoot = root.toAbsolutePath().normalize();
         Path result = relative.isEmpty() ? normalizedRoot : normalizedRoot.resolve(relative).normalize();
         if (!result.startsWith(normalizedRoot)) throw new IllegalArgumentException("Path escaped project root.");
@@ -385,13 +398,13 @@ public final class ProjectFiles implements Core.Subsystem {
         Path root = projectRoot.toAbsolutePath().normalize();
         Path target = directory.toAbsolutePath().normalize();
         if (!target.startsWith(root)) throw new IllegalArgumentException("Directory escaped project root.");
-        if (Files.isSymbolicLink(root)) throw new IllegalArgumentException("Project root cannot be a symbolic link.");
+        if (!isSafeExistingPath(root)) throw new IllegalArgumentException("Project root must be a physical directory.");
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Project root is not a directory.");
         Path cursor = root;
         for (Path segment : root.relativize(target)) {
             cursor = cursor.resolve(segment);
             if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
-                if (Files.isSymbolicLink(cursor) || !Files.isDirectory(cursor, LinkOption.NOFOLLOW_LINKS)) {
+                if (!isSafeExistingPath(cursor) || !Files.isDirectory(cursor, LinkOption.NOFOLLOW_LINKS)) {
                     throw new IllegalArgumentException("A writable parent is not a safe directory.");
                 }
             } else {
@@ -404,14 +417,36 @@ public final class ProjectFiles implements Core.Subsystem {
         Path safeRoot = root.toAbsolutePath().normalize();
         Path safeTarget = target.toAbsolutePath().normalize();
         if (!safeTarget.startsWith(safeRoot)) throw new IllegalArgumentException("Path escaped project root.");
-        if (Files.isSymbolicLink(safeRoot)) throw new IllegalArgumentException("Project root cannot be a symbolic link.");
+        if (!isSafeExistingPath(safeRoot)) throw new IllegalArgumentException("Project root must be a physical directory.");
         Path cursor = safeRoot;
         for (Path segment : safeRoot.relativize(safeTarget)) {
             cursor = cursor.resolve(segment);
-            if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(cursor)) {
-                throw new IllegalArgumentException("Symbolic links are not allowed in project files.");
+            if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS) && !isSafeExistingPath(cursor)) {
+                throw new IllegalArgumentException("Links and path aliases are not allowed in project files.");
             }
         }
+    }
+
+    private static boolean isSafeExistingPath(Path path) throws IOException {
+        return !Files.isSymbolicLink(path) && path.equals(path.toRealPath());
+    }
+
+    private static byte[] readBoundedFile(Path path, long maxBytes) throws IOException {
+        try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] bytes = input.readNBytes((int) maxBytes + 1);
+            return bytes.length <= maxBytes ? bytes : null;
+        }
+    }
+
+    private static boolean isVisiblePath(String relative) {
+        if (relative.isEmpty()) return true;
+        String[] segments = relative.toLowerCase(Locale.ROOT).split("/");
+        if (PRIVATE_ROOTS.contains(segments[0])) return false;
+        for (String segment : segments) {
+            if (!isSafeName(segment) || PRIVATE_NAMES.contains(segment) || segment.startsWith(".env.")
+                    || PRIVATE_EXTENSIONS.contains(extension(segment))) return false;
+        }
+        return true;
     }
 
     private static void moveIntoPlace(Path temporary, Path target, boolean overwrite) throws IOException {
@@ -476,8 +511,7 @@ public final class ProjectFiles implements Core.Subsystem {
         }
         String[] parts = value.split("/", -1);
         for (String part : parts) {
-            if (part.isBlank() || part.equals(".") || part.equals("..") || part.length() > 160
-                    || part.codePoints().anyMatch(Character::isISOControl)) {
+            if (!isSafeName(part)) {
                 throw new IllegalArgumentException("Invalid project-relative path segment.");
             }
         }
@@ -501,7 +535,7 @@ public final class ProjectFiles implements Core.Subsystem {
         return value != null && !value.isBlank() && value.length() <= 160
                 && !value.equals(".") && !value.equals("..")
                 && value.indexOf('/') < 0 && value.indexOf('\\') < 0
-                && value.indexOf('\0') < 0
+                && value.indexOf(':') < 0 && !value.endsWith(".") && !value.endsWith(" ")
                 && value.codePoints().noneMatch(Character::isISOControl);
     }
 
@@ -528,5 +562,9 @@ public final class ProjectFiles implements Core.Subsystem {
 
     private record Route(String method, String path) { }
 
-    private record Access(String projectCode, Path projectRoot, Session session, HTTP.Response denied) { }
+    private record Access(String projectCode, Path projectRoot, Session session, HTTP.Response denied) {
+        static Access failure(HTTP.Response denied) {
+            return new Access(null, null, null, denied);
+        }
+    }
 }

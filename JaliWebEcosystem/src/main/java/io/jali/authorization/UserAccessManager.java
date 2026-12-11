@@ -1208,13 +1208,33 @@ public final class UserAccessManager implements Core.Subsystem {
                     || request.remoteAddress().getAddress() == null
                     ? null
                     : request.remoteAddress().getAddress().getHostAddress();
-            auditLog.recordSecurity(
+            String projectCode = Objects.toString(details.get("projectCode"), null);
+            Object targetUserId = details.get("targetUserId");
+            Object roleId = details.get("roleId");
+            String resourceType;
+            String resourceId;
+            if (targetUserId != null) {
+                resourceType = projectCode == null ? "ACCOUNT" : "PROJECT_MEMBERSHIP";
+                resourceId = targetUserId.toString();
+            } else if (roleId != null) {
+                resourceType = "ROLE";
+                resourceId = roleId.toString();
+            } else {
+                resourceType = "ACCOUNT";
+                resourceId = Objects.toString(details.getOrDefault("username", actor.username()), null);
+            }
+            auditLog.record(
                     AuditLog.Severity.INFO,
+                    "SECURITY",
                     action,
                     actor.userId(),
                     actor.displayName(),
-                    sourceIp,
+                    projectCode,
+                    resourceType,
+                    resourceId,
                     outcome,
+                    sourceIp,
+                    AuditLog.correlationId(request),
                     details
             );
         } catch (RuntimeException exception) {

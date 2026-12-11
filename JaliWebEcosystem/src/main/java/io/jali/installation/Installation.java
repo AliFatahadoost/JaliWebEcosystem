@@ -208,7 +208,7 @@ public final class Installation implements Core.Subsystem {
      * Connects to the supplied SQL Server database and persists the
      * configuration only after the connection test succeeds.
      */
-    private HTTP.Response handleDatabaseConfiguration(HTTP.Request request) {
+    private synchronized HTTP.Response handleDatabaseConfiguration(HTTP.Request request) {
         HTTP.Response rejected = verifyBootstrapMutation(request);
         if (rejected != null) {
             return rejected;
@@ -236,11 +236,6 @@ public final class Installation implements Core.Subsystem {
             return badRequest("invalid_password", "SQL Server password is required.");
         }
 
-        Configuration configuration = core.configuration();
-        String oldUrl = configuration.getPanelProperty("systemDb.url", "");
-        String oldUsername = configuration.getPanelProperty("systemDb.user", "");
-        String oldPassword = configuration.getPanelProperty("systemDb.pass", "");
-
         try {
             // Constructing the config performs local input validation.
             Database.DatabaseConfig candidate = new Database.DatabaseConfig(
@@ -249,21 +244,9 @@ public final class Installation implements Core.Subsystem {
                     input.password()
             );
 
-            // Persist first, then reload. Database.reloadSystemDatabase()
-            // tests a candidate pool before replacing the current pool.
-            configuration.setPanelProperty("systemDb.url", candidate.jdbcUrl());
-            configuration.setPanelProperty("systemDb.user", candidate.username());
-            configuration.setPanelProperty("systemDb.pass", input.password());
-
             try {
-                database.reloadSystemDatabase();
+                database.connectSystemDatabase(candidate);
             } catch (Exception connectionFailure) {
-                restoreDatabaseConfiguration(
-                        configuration,
-                        oldUrl,
-                        oldUsername,
-                        oldPassword
-                );
                 LOGGER.log(Level.WARNING,
                         "System database connection test failed.",
                         connectionFailure);
@@ -271,6 +254,13 @@ public final class Installation implements Core.Subsystem {
                         "error", "database_connection_failed",
                         "message", "Jali could not connect to the configured SQL Server database. Check the URL, credentials, database name, and network access."
                 ));
+            }
+
+            try {
+                core.configuration().setSystemDatabaseConnection(candidate.jdbcUrl(), candidate.username(), input.password());
+            } catch (IOException | RuntimeException exception) {
+                restoreDatabaseConnection();
+                throw exception;
             }
 
             return HTTP.Response.json(200, Map.of(
@@ -282,24 +272,12 @@ public final class Installation implements Core.Subsystem {
         } catch (IllegalArgumentException exception) {
             return badRequest("invalid_database_configuration", exception.getMessage());
         } catch (IOException exception) {
-            restoreDatabaseConfigurationQuietly(
-                    configuration,
-                    oldUrl,
-                    oldUsername,
-                    oldPassword
-            );
             LOGGER.log(Level.SEVERE, "Could not persist system database configuration.", exception);
             return HTTP.Response.json(500, Map.of(
                     "error", "configuration_write_failed",
                     "message", "The database configuration could not be saved."
             ));
         } catch (Exception exception) {
-            restoreDatabaseConfigurationQuietly(
-                    configuration,
-                    oldUrl,
-                    oldUsername,
-                    oldPassword
-            );
             LOGGER.log(Level.SEVERE, "System database setup failed.", exception);
             return HTTP.Response.json(500, Map.of(
                     "error", "database_setup_failed",
@@ -308,26 +286,9 @@ public final class Installation implements Core.Subsystem {
         }
     }
 
-    private void restoreDatabaseConfiguration(
-            Configuration configuration,
-            String url,
-            String username,
-            String password
-    ) throws IOException {
-        configuration.setPanelProperty("systemDb.url", url);
-        configuration.setPanelProperty("systemDb.user", username);
-        configuration.setPanelProperty("systemDb.pass", password);
-        database.reloadSystemDatabase();
-    }
-
-    private void restoreDatabaseConfigurationQuietly(
-            Configuration configuration,
-            String url,
-            String username,
-            String password
-    ) {
+    private void restoreDatabaseConnection() {
         try {
-            restoreDatabaseConfiguration(configuration, url, username, password);
+            database.reloadSystemDatabase();
         } catch (Exception rollbackFailure) {
             LOGGER.log(Level.SEVERE,
                     "Could not restore the previous system database configuration.",

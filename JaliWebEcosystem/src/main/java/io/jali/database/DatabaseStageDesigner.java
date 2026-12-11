@@ -90,28 +90,23 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
                     + "(?:\\[([^\\]]+)\\]|([A-Za-z_][A-Za-z0-9_$#@]*))(?=\\s|\\(|$)"
     );
     private static final Pattern GO_LINE = Pattern.compile("(?im)^[ \\t]*GO[ \\t]*(?:--.*)?$");
-    // The SQL editor is deliberately project-Stage scoped. The only SQL
-    // commands rejected at this layer are connection-context switching and
-    // creation of another database.
+    // Defense in depth alongside the selected project's scoped SQL principal.
     private static final Pattern UNSAFE_DATABASE_COMMAND = Pattern.compile(
-            "(?i)\\b(?:USE\\s+(?:\\[[^\\]]+\\]|\"(?:\"\"|[^\"])+\"|[A-Za-z_#@][A-Za-z0-9_$#@]*)|CREATE\\s+DATABASE\\b)"
+            "(?i)\\b(?:USE\\s+\\S|(?:CREATE|ALTER|DROP)\\s+(?:DATABASE|LOGIN|SERVER|ENDPOINT|CREDENTIAL|"
+                    + "AVAILABILITY\\s+GROUP|LINKED\\s+SERVER|EXTERNAL\\s+(?:DATA\\s+SOURCE|FILE\\s+FORMAT|LIBRARY|TABLE))\\b|"
+                    + "(?:BACKUP|RESTORE)\\s+(?:DATABASE|LOG)\\b|ALTER\\s+AUTHORIZATION\\s+ON\\s+DATABASE\\b|"
+                    + "SHUTDOWN\\b|RECONFIGURE\\b|SP_CONFIGURE\\b|XP_[A-Z0-9_]+\\b|KILL\\s+\\d|"
+                    + "OPENROWSET\\b|OPENDATASOURCE\\b|OPENQUERY\\b|OPENXML\\b|BULK\\s+INSERT\\b|"
+                    + "EXEC(?:UTE)?\\s+AS\\s+(?:LOGIN|USER)\\b|REVERT\\b|"
+                    + "SET\\s+(?:PARSEONLY|NOEXEC|FMTONLY|QUOTED_IDENTIFIER)\\b)"
     );
+    private static final String SQL_NAME = "[\\p{L}_#][\\p{L}\\p{N}_$#@]*";
     private static final Pattern CROSS_DATABASE_REFERENCE = Pattern.compile(
-            "(?i)(?:(?:FROM|JOIN|APPLY|UPDATE|INTO|REFERENCES|FOR|EXEC(?:UTE)?)\\s+(?:"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)\\s*\\.\\s*"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)\\s*\\.\\s*"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)"
-                    + "|(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)\\s*\\.\\s*\\.\\s*"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)"
-                    + ")|(?:CREATE|ALTER|DROP)\\s+(?:(?:OR\\s+ALTER)\\s+)?"
-                    + "(?:TABLE|VIEW|PROCEDURE|PROC|FUNCTION|TRIGGER|INDEX)\\s+(?:IF\\s+EXISTS\\s+)?"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)\\s*\\.\\s*"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)\\s*\\.\\s*"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)"
-                    + "|(?:CREATE|ALTER|DROP)\\s+(?:(?:OR\\s+ALTER)\\s+)?"
-                    + "(?:TABLE|VIEW|PROCEDURE|PROC|FUNCTION|TRIGGER|INDEX)\\s+(?:IF\\s+EXISTS\\s+)?"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*)\\s*\\.\\s*\\.\\s*"
-                    + "(?:\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#@]*))"
+            "(?i)\\b(?:(?:FROM|JOIN|APPLY|UPDATE|INTO|REFERENCES|FOR|EXEC(?:UTE)?|ON|"
+                    + "MERGE(?:\\s+INTO)?|INSERT(?:\\s+INTO)?|DELETE(?:\\s+FROM)?|TRUNCATE\\s+TABLE)\\s+"
+                    + "|(?:CREATE(?:\\s+OR\\s+ALTER)?|ALTER|DROP)\\s+(?:TABLE|VIEW|PROCEDURE|PROC|FUNCTION|TRIGGER|INDEX|SYNONYM)"
+                    + "\\s+(?:IF\\s+EXISTS\\s+)?)"
+                    + SQL_NAME + "\\s*\\.\\s*(?:" + SQL_NAME + ")?\\s*\\.\\s*" + SQL_NAME
     );
 
     private static final String TABLE_DESIGN_SQL = """
@@ -322,12 +317,12 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
                 && !authorization.hasPermission(access.session(), access.projectCode(), "db:execute")) {
             return forbidden("db:execute");
         }
-        String safetyError = validateDatabaseScriptSafety(sql);
-        if (access.environment() == Database.Environment.STAGE && safetyError != null) {
-            return badRequest("database_scope_restriction", safetyError);
-        }
         List<String> batches;
         try {
+            if (access.environment() == Database.Environment.STAGE) {
+                String safetyError = validateProjectSqlScope(sql);
+                if (safetyError != null) return badRequest("database_scope_restriction", safetyError);
+            }
             batches = splitSqlBatches(sql);
         } catch (IllegalArgumentException exception) {
             return badRequest("invalid_sql_batch", exception.getMessage());
@@ -355,9 +350,8 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
     /**
      * Executes a Stage SQL script. Data/query operations are audited but are
      * not source commits. Persistent database structure changes are versioned
-     * only after SQL Server executes them successfully. The only prohibited
-     * commands are USE and CREATE DATABASE; scripts execute on the selected
-     * project's Stage connection.
+     * only after SQL Server executes them successfully. Scripts run on the
+     * selected project's Stage connection after the scope check.
      */
     private HTTP.Response handleExecuteScript(HTTP.Request request) {
         Access access = authorizeStageWrite(request, true);
@@ -379,7 +373,7 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
             if (sql.indexOf('\0') >= 0) {
                 throw new IllegalArgumentException("The SQL script contains an invalid null character.");
             }
-            String safetyError = validateDatabaseScriptSafety(sql);
+            String safetyError = validateProjectSqlScope(sql);
             if (safetyError != null) throw new IllegalArgumentException(safetyError);
 
             List<String> batches = splitSqlBatches(sql);
@@ -475,13 +469,11 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
             return HTTP.Response.json(200, response);
 
         } catch (IllegalArgumentException exception) {
-            audit(access, request, "SQL_EDITOR_SCRIPT", "unresolved", "REJECTED",
-                    Map.of("error", safeError(exception)));
+            audit(access, request, "SQL_EDITOR_SCRIPT", "unresolved", "REJECTED", Map.of());
             return badRequest("invalid_or_disallowed_stage_script", safeError(exception));
         } catch (RuntimeException exception) {
             LOGGER.log(Level.WARNING, "Stage SQL script failed.", exception);
-            audit(access, request, "SQL_EDITOR_SCRIPT", "unresolved", "FAILED",
-                    Map.of("error", safeError(exception)));
+            audit(access, request, "SQL_EDITOR_SCRIPT", "unresolved", "FAILED", Map.of());
             return serverError("stage_script_failed", safeError(exception));
         }
     }
@@ -548,8 +540,8 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
                     .contains(schema.toLowerCase(java.util.Locale.ROOT));
     }
 
-    private static String validateDatabaseScriptSafety(String sql) {
-        return validateDatabaseScriptSafety(sql, 0);
+    public static String validateProjectSqlScope(String sql) {
+        return validateProjectSqlScope(sql, 0);
     }
 
     /**
@@ -558,37 +550,24 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
      * Opaque variable-built SQL is rejected because its final target cannot
      * be checked before execution.
      */
-    private static String validateDatabaseScriptSafety(String sql, int dynamicDepth) {
+    private static String validateProjectSqlScope(String sql, int dynamicDepth) {
         if (sql == null || sql.isBlank()) return "A SQL script is required.";
         if (sql.length() > MAX_DEFINITION_LENGTH) return "The SQL script exceeds the maximum length.";
+        if (sql.indexOf('\0') >= 0) return "The script contains an invalid null character.";
         if (dynamicDepth > 4) return "Nested dynamic SQL exceeds the allowed inspection depth.";
         List<String> batches = splitSqlBatches(sql);
         for (String batch : batches) {
-            String neutral = neutralizeSqlForSafety(batch);
+            String neutral = neutralizeSqlForSafety(batch, true);
             if (UNSAFE_DATABASE_COMMAND.matcher(neutral).find()) {
-                return "USE and CREATE DATABASE are not allowed in the project SQL editor. Other SQL statements are permitted against the selected Stage database.";
+                return "Connection changes, external sources, and server administration are disabled in the project SQL editor.";
             }
-            // Inspect constant dynamic-SQL literals too, so EXEC(N'USE ...')
-            // cannot bypass the same two-command restriction. Variable-built
-            // dynamic SQL remains the database author's responsibility; it is
-            // not rejected merely because it uses dynamic SQL.
-            String dynamicLiteralError = validateForbiddenCommandsInDynamicLiterals(batch, dynamicDepth);
-            if (dynamicLiteralError != null) return dynamicLiteralError;
-        }
-        return null;
-    }
-
-    private static String validateForbiddenCommandsInDynamicLiterals(String sql, int depth) {
-        if (sql == null || sql.isBlank() || depth >= 4) return null;
-        Pattern dynamicLiteral = Pattern.compile(
-                "(?is)\\bEXEC(?:UTE)?\\s*(?:\\(\\s*N?'((?:''|[^'])*)'\\s*\\)|"
-                        + "(?:(?:SYS|DBO)\\.)?SP_EXECUTESQL\\s+N?'((?:''|[^'])*)')"
-        );
-        Matcher matcher = dynamicLiteral.matcher(sql);
-        while (matcher.find()) {
-            String nested = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
-            String error = validateDatabaseScriptSafety(nested.replace("''", "'"), depth + 1);
-            if (error != null) return error;
+            if (containsCrossDatabaseReference(neutral)) {
+                return "Cross-database and linked-server references are disabled in the selected project database.";
+            }
+            String dbccError = validateDbccScope(batch, neutral);
+            if (dbccError != null) return dbccError;
+            String dynamicError = validateDynamicSqlInvocation(batch, neutral, dynamicDepth);
+            if (dynamicError != null) return dynamicError;
         }
         return null;
     }
@@ -658,7 +637,7 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
             } else {
                 return "Opaque dynamic SQL (EXEC with a variable/expression or sp_executesql with a variable) is not allowed because Jali cannot verify that it stays inside the selected project database. Use a constant SQL string or a normal project-local stored procedure call.";
             }
-            String nestedError = validateDatabaseScriptSafety(nestedSql, depth + 1);
+            String nestedError = validateProjectSqlScope(nestedSql, depth + 1);
             if (nestedError != null) {
                 return "Dynamic SQL was rejected by the project-database safety check: " + nestedError;
             }
@@ -666,54 +645,15 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
         return null;
     }
 
-    /**
-     * Removes comments and string literals while preserving bracketed SQL
-     * identifiers. The cross-database detector needs quoted names such as
-     * [OtherDb].[dbo].[Table] to remain visible, while the general keyword
-     * scanner intentionally removes quoted identifiers (for example [USE]).
-     */
-    private static String preserveBracketedIdentifiersForReferenceCheck(String sql) {
-        StringBuilder out = new StringBuilder(sql.length());
-        boolean single = false;
-        boolean doubleQuoted = false;
-        boolean lineComment = false;
-        int blockDepth = 0;
-        for (int i = 0; i < sql.length(); i++) {
-            char c = sql.charAt(i);
-            char next = i + 1 < sql.length() ? sql.charAt(i + 1) : '\0';
-            if (lineComment) {
-                out.append(c == '\n' || c == '\r' ? c : ' ');
-                if (c == '\n' || c == '\r') lineComment = false;
-                continue;
-            }
-            if (blockDepth > 0) {
-                if (c == '/' && next == '*') { out.append("  "); i++; blockDepth++; }
-                else if (c == '*' && next == '/') { out.append("  "); i++; blockDepth--; }
-                else out.append(c == '\n' || c == '\r' ? c : ' ');
-                continue;
-            }
-            if (single) {
-                out.append(c == '\n' || c == '\r' ? c : ' ');
-                if (c == '\'' && next == '\'') { out.append(' '); i++; }
-                else if (c == '\'') single = false;
-                continue;
-            }
-            if (doubleQuoted) {
-                out.append(c == '\n' || c == '\r' ? c : ' ');
-                if (c == '"' && next == '"') { out.append(' '); i++; }
-                else if (c == '"') doubleQuoted = false;
-                continue;
-            }
-            if (c == '-' && next == '-') { out.append("  "); i++; lineComment = true; continue; }
-            if (c == '/' && next == '*') { out.append("  "); i++; blockDepth = 1; continue; }
-            if (c == '\'') { out.append(' '); single = true; continue; }
-            if (c == '"') { out.append(' '); doubleQuoted = true; continue; }
-            out.append(c);
-        }
-        return out.toString();
+    private static String neutralizeSqlForSafety(String sql) {
+        return neutralizeSqlForSafety(sql, false);
     }
 
-    private static String neutralizeSqlForSafety(String sql) {
+    static boolean containsCrossDatabaseReference(String sql) {
+        return CROSS_DATABASE_REFERENCE.matcher(sql).find();
+    }
+
+    private static String neutralizeSqlForSafety(String sql, boolean markQuotedNames) {
         StringBuilder out = new StringBuilder(sql.length());
         boolean single=false, dbl=false, bracket=false, line=false; int block=0;
         for (int i=0;i<sql.length();i++) {
@@ -726,8 +666,8 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
             if(c=='-'&&n=='-'){line=true;out.append("  ");i++;continue;}
             if(c=='/'&&n=='*'){block=1;out.append("  ");i++;continue;}
             if(c=='\''){single=true;out.append(' ');continue;}
-            if(c=='"'){dbl=true;out.append(' ');continue;}
-            if(c=='['){bracket=true;out.append(' ');continue;}
+            if(c=='"'){dbl=true;out.append(markQuotedNames ? 'Q' : ' ');continue;}
+            if(c=='['){bracket=true;out.append(markQuotedNames ? 'Q' : ' ');continue;}
             out.append(c);
         }
         return out.toString();
@@ -2431,7 +2371,7 @@ public final class DatabaseStageDesigner implements Core.Subsystem {
         auditLog.record(outcome.equals("SUCCEEDED") ? Severity.INFO : Severity.WARNING,
                 "DATABASE", action, access.session().userId(), actorName(access.session()),
                 access.projectCode(), "DATABASE_OBJECT", resource, outcome,
-                clientIp(request), null, details);
+                clientIp(request), AuditLog.correlationId(request), details);
     }
 
     private static String actorName(Session session) {
