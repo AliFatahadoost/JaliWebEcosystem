@@ -4051,7 +4051,24 @@ return Boolean.TRUE;</pre><div class="notice-line">Elements without an <code>acc
       projectSwitch.restoreLocation = true;
       return true;
     }
-    const route = new URLSearchParams(window.location.hash.slice(1));
+    const fragment = window.location.hash.slice(1);
+    if (fragment.startsWith('doc-')) {
+      let anchor;
+      try {
+        anchor = decodeURIComponent(fragment);
+      } catch {
+        return false;
+      }
+      if (state.view !== 'docs' || state.docsMode !== 'ecosystem') {
+        state.docsMode = 'ecosystem';
+        await setView('docs', { fromLocation: true });
+      }
+      if (state.view === 'docs' && window.location.hash.slice(1) === fragment) {
+        document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
+      }
+      return true;
+    }
+    const route = new URLSearchParams(fragment);
     const view = route.get('view') ?? (useDefault ? 'dashboard' : null);
     if (view === null) return false;
     await setView(view, { fromLocation: true, settingsSection: settingsSections.get(route.get('section')) || 'General' });
